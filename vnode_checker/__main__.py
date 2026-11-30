@@ -8,13 +8,13 @@ from uuid import uuid4
 
 import yaml
 
-from . import manifest
-from .config import ROOT, Config, load_config
-from .db import Database
-from .log import configure_log, logger
-from .manual import InstallContext, build_steps, render_manual
-from .nodeclient_api import NodeClient
-from .panel_api import Http, Panel
+from vnode_checker import manifest
+from vnode_checker.config import ROOT, Config, load_config
+from vnode_checker.db import Database
+from vnode_checker.log import configure_log, logger
+from vnode_checker.manual import InstallContext, build_steps, render_manual
+from vnode_checker.nodeclient_api import NodeClient
+from vnode_checker.panel_api import Http, Panel
 
 
 def parse_args() -> argparse.Namespace:
@@ -52,16 +52,16 @@ def parse_args() -> argparse.Namespace:
 def run(args: argparse.Namespace, cfg: Config, panel: Panel, node_client: NodeClient, stamp: str) -> int:
     db = Database(cfg)
     if args.command == "report":
-        from .report import uncovered
+        from vnode_checker.report import uncovered
 
         for script in uncovered(ROOT / "runs", cfg.scripts_root):
             print(script)
         return 0
     if args.command in {"sweep", "verify"}:
-        from .isolation import Stand
-        from .osutil import OperatingSystem
-        from .runner import Runner
-        from .sub_service import SubService
+        from vnode_checker.isolation import Stand
+        from vnode_checker.osutil import OperatingSystem
+        from vnode_checker.runner import Runner
+        from vnode_checker.sub_service import SubService
 
         entries = manifest.load(args.manifest)
         if len({entry.template for entry in entries}) != len(entries):
@@ -114,9 +114,6 @@ def main() -> int:
     try:
         configure_log(ROOT / "runs" / stamp / "checker.log")
         cfg = load_config(args.config)
-        if args.command in {"sweep", "verify", "report"}:
-            # При запуске из vnode_checker/ исходники общего компилятора находятся уровнем выше.
-            sys.path.insert(0, str(ROOT.parent))
         with ExitStack() as stack:
             panel = Panel(cfg)
             stack.callback(panel.close)

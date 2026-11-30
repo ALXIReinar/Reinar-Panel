@@ -151,30 +151,31 @@
   tls: false
   cdn: false
   skip: ''
+  args: [1]
 - template: singbox-shadowsocks-tls-grpc
   install_script: singbox/ss/tls-grpc.sh
   core: singbox
   tls: true
   cdn: false
-  skip: ''
+  skip: unsupported_shadowsocks_inbound_tls_transport
 - template: singbox-shadowsocks-tls-httpupgrade
   install_script: singbox/ss/tls-httpupgrade.sh
   core: singbox
   tls: true
   cdn: true
-  skip: ''
+  skip: unsupported_shadowsocks_inbound_tls_transport
 - template: singbox-shadowsocks-tls-tcp
   install_script: singbox/ss/tls-tcp.sh
   core: singbox
   tls: true
   cdn: false
-  skip: ''
+  skip: unsupported_shadowsocks_inbound_tls_transport
 - template: singbox-shadowsocks-tls-ws
   install_script: singbox/ss/tls-ws.sh
   core: singbox
   tls: true
   cdn: true
-  skip: ''
+  skip: unsupported_shadowsocks_inbound_tls_transport
 - template: singbox-trojan-reality-grpc
   install_script: singbox/trojan/reality-grpc.sh
   core: singbox
@@ -319,6 +320,7 @@
   tls: false
   cdn: false
   skip: ''
+  args: [1]
 - template: xray-trojan-reality-grpc
   install_script: xray/trojan/reality-grpc.sh
   core: xray

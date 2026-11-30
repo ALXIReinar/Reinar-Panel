@@ -3,9 +3,8 @@ import re
 import time
 from pathlib import Path
 
-from node_client.api.sandbox import TemplateCompiler
-
-from .db import Row
+from vnode_checker.db import Row
+from vnode_checker.sandbox.compiler import TemplateCompiler
 
 
 class NodeConfig:

@@ -1,6 +1,6 @@
 from typing import Any
 
-from .config import Config
+from vnode_checker.config import Config
 
 Row = dict[str, Any]
 
@@ -122,6 +122,17 @@ class Database:
             row["sub_plan_id"]
             for row in self._select("SELECT sub_plan_id FROM vnodes_sub_plans WHERE node_proto_id = %s", node_proto_id)
         ]
+
+    def user_actions_pending(self, node_proto_id: int) -> bool:
+        row = self._one(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM sub_nodes_outbox WHERE node_proto_id = %s
+            ) AS pending
+            """,
+            node_proto_id,
+        )
+        return bool(row and row["pending"])
 
     def plan_vnodes(self, plan_id: int) -> list[int]:
         return [

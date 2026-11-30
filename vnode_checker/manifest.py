@@ -4,7 +4,7 @@ from pathlib import Path
 
 import yaml
 
-from .config import Config
+from vnode_checker.config import Config
 
 ALIASES = {"shadowsocks": "ss", "hysteria2": "hy2", "tuic": "tuicv5"}
 HEADER = """# template: имя в proto_templates; install_script: путь от scripts_root.

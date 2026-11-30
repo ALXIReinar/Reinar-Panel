@@ -20,10 +20,10 @@ timeouts:
   http_s: 15
   db_s: 15
   os_s: 15
-  bind_wait_s: 10
+  bind_wait_s: 30
   stability_window_s: [10, 15]
   unbind_wait_s: 30
-  collector_interval_s: 300
+  collector_interval_s: 120
   collector_grace_s: 60
   s2_poll_interval_s: 5
   install_s: 600

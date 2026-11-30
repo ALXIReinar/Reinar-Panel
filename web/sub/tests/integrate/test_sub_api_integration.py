@@ -65,6 +65,56 @@ async def test_client(test_app, db_pool, sub_api_seed):
 class TestGetSubEndpoint:
     """Integration тесты для GET /sub/{b64_id}"""
 
+    async def test_get_sub_passes_client_to_template_that_requests_it(self, test_client, sub_api_seed, db_pool):
+        vnode_id = sub_api_seed['vnode_id_10']
+        async with db_pool.acquire() as conn:
+            original_id = await conn.fetchval('SELECT tmp_id FROM nodes_protocols WHERE id = $1', vnode_id)
+            template_id = await conn.fetchval(
+                """
+                INSERT INTO proto_templates
+                    (title, status, required_user_data_obj, constant_user_data_obj, sub_prepare_script)
+                VALUES ($1, 1, $2, $3, $4)
+                RETURNING id
+                """,
+                'test-subscription-client-context',
+                {'user_uuid': '{USER_UUID}'},
+                {},
+                (
+                    'def prepare_sub(user_obj, config_link, n_address, n_title, *, subscription_client=""):\n'
+                    '    return f"test://rendered?client={subscription_client}"\n'
+                ),
+            )
+            try:
+                await conn.execute('UPDATE nodes_protocols SET tmp_id = $1 WHERE id = $2', template_id, vnode_id)
+                sub_id = sub_api_seed['active_user']['b64_id']
+                for user_agent, client in [('  Karing/1.2.26 platform/ios  ', 'karing'), ('Happ/1.0', 'happ')]:
+                    response = await test_client.get(f'/api/v1/public/sub/{sub_id}', headers={'User-Agent': user_agent})
+                    assert response.status_code == 200
+                    links = base64.b64decode(response.content, validate=True).decode().splitlines()
+                    assert f'test://rendered?client={client}' in links
+                    assert any(link.startswith('vless://') for link in links)
+            finally:
+                await conn.execute('UPDATE nodes_protocols SET tmp_id = $1 WHERE id = $2', original_id, vnode_id)
+                await conn.execute('DELETE FROM proto_templates WHERE id = $1', template_id)
+
+    async def test_get_sub_omits_infinite_expiry_only_for_karing(self, test_client, sub_api_seed, db_pool):
+        b64_id = sub_api_seed['active_user']['b64_id']
+        async with db_pool.acquire() as conn:
+            await conn.execute('UPDATE user_subs SET infinite_expire = true WHERE b64_id = $1', b64_id)
+
+        path = f'/api/v1/public/sub/{b64_id}'
+        happ = await test_client.get(path, headers={'User-Agent': 'Happ/1.0'})
+        karing = await test_client.get(path, headers={'User-Agent': 'Karing/1.2.26 platform/ios sing-box'})
+        default = await test_client.get(path, headers={'User-Agent': ''})
+
+        assert happ.status_code == karing.status_code == default.status_code == 200
+        assert happ.content == karing.content == default.content
+        assert sub_api_seed['active_user']['uuid'] in base64.b64decode(karing.content, validate=True).decode()
+        assert happ.headers['subscription-userinfo'] == 'upload=0; download=524288000; total=10737418240; expire=0'
+        assert default.headers['subscription-userinfo'] == happ.headers['subscription-userinfo']
+        assert karing.headers['subscription-userinfo'] == 'upload=0; download=524288000; total=10737418240'
+        assert karing.headers['profile-title'] == happ.headers['profile-title']
+
     async def test_get_sub_active_subscription(self, test_client, sub_api_seed):
         """
         Успешное получение подписки с активной подпиской.
@@ -180,7 +230,7 @@ class TestGetSubEndpoint:
         Проверяем корректность заголовков ответа для VPN-клиента.
 
         Обязательные заголовки:
-        - Subscription-Userinfo: upload=0; download={mb}; total={limit}; expire={timestamp}
+        - Subscription-Userinfo: использованный трафик и лимит в байтах
         - profile-title: название подписки
         - profile-update-interval: интервал обновления
         - profile-web-page-url: ссылка на бот
@@ -201,6 +251,9 @@ class TestGetSubEndpoint:
         assert 'expire=' in userinfo
         # Проверяем формат чисел
         parts = userinfo.split('; ')
+        traffic = dict(part.split('=') for part in parts)
+        assert traffic['download'] == '524288000'
+        assert traffic['total'] == '10737418240'
         for part in parts:
             key, value = part.split('=')
             assert value.isdigit(), f"{key} должен быть числом"

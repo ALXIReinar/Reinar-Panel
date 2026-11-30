@@ -2,11 +2,11 @@ import re
 import time
 from datetime import UTC, datetime
 
-from .config import Config
-from .db import Database, Row
-from .node_config import NodeConfig
-from .osutil import OperatingSystem
-from .panel_api import Http, Panel
+from vnode_checker.config import Config
+from vnode_checker.db import Database, Row
+from vnode_checker.node_config import NodeConfig
+from vnode_checker.osutil import OperatingSystem
+from vnode_checker.panel_api import Http, Panel
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
@@ -72,42 +72,71 @@ class Stand:
             http.close()
         return physical, sub
 
-    def cleanup(self, node: Row, template: Row, sub: Row) -> None:
+    def cleanup(self, node: Row, template: Row, sub: Row, *, detach_started: datetime | None = None) -> None:
         node_id = node["id"]
         unit = unit_name(node)
         plans = self.db.attached_plans(node_id)
         plan_id = self.cfg.test_sub_plan_id
         if set(plans) - {plan_id}:
             raise RuntimeError(f"Нода {node_id} используется в других планах")
-        # Привязка могла уже исчезнуть из БД, пока фоновая задача ещё меняет конфиг.
-        if node["user_visible"] or plan_id in plans:
-            started = datetime.now(UTC)
-            config = NodeConfig(node, template)
-            previous, _ = config.wait_user(sub, False, 0)
-            if plan_id in plans:
-                if not node["user_visible"] or self.os.show(unit, "ActiveState").get("ActiveState") != "active":
-                    raise RuntimeError(f"Для отвязки ноды {node_id} требуется работающий видимый unit")
-                self.panel.remove_vnode(plan_id, node_id)
-            timeout = self.cfg.timeouts.unbind_wait_s
-            data, waited = config.wait_user(sub, False, timeout)
-            if data is None:
-                raise RuntimeError(f"Пользователь остался в конфиге ноды {node_id}")
-            if previous is None:
-                self._wait_applied(node_id, unit, started, max(0, timeout - waited))
+        timeout = self.cfg.timeouts.unbind_wait_s
+        if plan_id in plans:
+            if not node["user_visible"] or self.os.show(unit, "ActiveState").get("ActiveState") != "active":
+                raise RuntimeError(f"Для отвязки ноды {node_id} требуется работающий видимый unit")
+            deadline = time.monotonic() + timeout
+            while self.db.user_actions_pending(node_id):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"Операции привязки ноды {node_id} остались в очереди")
+                time.sleep(1)
+            detach_started = detach_started or datetime.now(UTC)
+            self.panel.remove_vnode(plan_id, node_id)
+        if detach_started is not None and (node["user_visible"] or plan_id in plans):
+            self._wait_unbound(node, template, sub, detach_started)
+        elif node["user_visible"] and NodeConfig(node, template).wait_user(sub, False, 0)[0] is None:
+            raise RuntimeError(f"Пользователь остался в конфиге ноды {node_id}")
+        if node["user_visible"] or detach_started is not None:
             if self.db.attached_plans(node_id):
                 raise RuntimeError(f"Не подтверждена отвязка ноды {node_id}")
             if node["user_visible"]:
                 self.panel.set_visible(node_id, False)
         self.os.systemctl("stop", unit)
         self.os.systemctl("disable", unit)
+        state = self.os.show(unit, "ActiveState", "MainPID", "UnitFileState")
+        if state.get("ActiveState") not in {"inactive", "failed"} or state.get("MainPID") != "0":
+            raise RuntimeError(f"Не подтверждена остановка ноды {node_id}")
+        if state.get("UnitFileState") != "disabled":
+            raise RuntimeError(f"Не подтверждено отключение автозапуска ноды {node_id}")
 
-    def _wait_applied(self, node_id: int, unit: str, started: datetime, timeout: float) -> None:
-        deadline = time.monotonic() + timeout
-        written = re.compile(rf"Успешная запись \| node_proto_id: {node_id}\b")
+    def _wait_unbound(self, node: Row, template: Row, sub: Row, started: datetime) -> None:
+        node_id = node["id"]
+        config = NodeConfig(node, template)
+        deadline = time.monotonic() + self.cfg.timeouts.unbind_wait_s
+        marker = rf"node_proto_id: {node_id}\b"
+        uuid = re.escape(str(sub["uuid"]))
+        path = re.escape(str(config.path))
+        removed = f"Пользователь удалён из буфера | node_proto_id: {node_id} | uuid: "
+        absent = rf"Пользователя с uuid не существует в этом конфиге \| uuid: {uuid} \| config_file: {path}$"
+        write = rf"Запись на диск \| {marker}.*\n"
+        written = rf"Успешная запись \| {marker}"
         while True:
-            journal = ANSI.sub("", self.os.journal(self.cfg.node_client_unit, started))
-            if written.search(journal) and self.os.show(unit, "ActiveState").get("ActiveState") == "active":
-                return
+            output = self.os.run(
+                "journalctl",
+                "-u",
+                self.cfg.node_client_unit,
+                "--no-pager",
+                "--output=cat",
+                "--since",
+                f"@{started.timestamp():.6f}",
+            )
+            journal = ANSI.sub("", output.stdout)
+            # Завершение записи вставки может прийти уже после удаления из буфера.
+            _, found_removal, after_removal = journal.rpartition(removed)
+            applied = found_removal and re.search(rf"{write}[\s\S]*?{written}", after_removal)
+            no_change = not found_removal and re.search(absent, journal, re.MULTILINE)
+            if (applied or no_change) and not self.db.user_actions_pending(node_id):
+                data, _ = config.wait_user(sub, False, 0)
+                if data is not None and self.os.show(unit_name(node), "ActiveState").get("ActiveState") == "active":
+                    return
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"Журнал нод-клиента не подтвердил удаление пользователя с ноды {node_id}")
             time.sleep(1)

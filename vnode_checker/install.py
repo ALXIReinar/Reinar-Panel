@@ -5,7 +5,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from .manual import InstallStep, render_session
+from vnode_checker.log import logger
+from vnode_checker.manual import InstallStep, render_session
 
 
 @dataclass(frozen=True)
@@ -23,10 +24,25 @@ def install(steps: list[InstallStep], directory: Path, timeout: int) -> Installa
     environment = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "LC_ALL") if key in os.environ}
     with stdout.open("wb") as out, stderr.open("wb") as err:
         with subprocess.Popen(
-            ["bash", "-c", render_session(steps)], stdout=out, stderr=err, env=environment, start_new_session=True
+            ["bash", "-c", render_session(steps)],
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=err,
+            env=environment,
+            start_new_session=True,
         ) as process:
             try:
-                returncode = process.wait(timeout)
+                remaining = timeout
+                while True:
+                    interval = min(30, remaining)
+                    try:
+                        returncode = process.wait(interval)
+                        break
+                    except subprocess.TimeoutExpired:
+                        remaining -= interval
+                        if not remaining:
+                            raise
+                        logger.info("Установка продолжается. Журнал — %s", stderr)
             except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
                 try:
                     os.killpg(process.pid, signal.SIGKILL)

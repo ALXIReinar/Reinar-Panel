@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 import yaml
 from dotenv import dotenv_values
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
 CORE_BINARIES = {"xray": "/usr/local/bin/xray", "singbox": "/usr/local/bin/sing-box"}
 
@@ -16,10 +16,10 @@ class Timeouts:
     http_s: int = 15
     db_s: int = 15
     os_s: int = 15
-    bind_wait_s: int = 10
+    bind_wait_s: int = 30
     stability_window_s: tuple[int, int] = (10, 15)
     unbind_wait_s: int = 30
-    collector_interval_s: int = 300
+    collector_interval_s: int = 120
     collector_grace_s: int = 60
     s2_poll_interval_s: int = 5
     install_s: int = 600

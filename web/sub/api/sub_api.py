@@ -1,19 +1,19 @@
-import base64  # noqa: I001
-from urllib.parse import quote
 from typing import Annotated
+from urllib.parse import quote
 
-from fastapi import APIRouter, Response, Path
+from fastapi import APIRouter, Path
 from starlette.requests import Request
 
 from web.sub.api.handlers.prepare_func import (
-    error_messages_for_client,
-    process2vpn_client_format,
     create_vpn_like_user,
+    error_messages_for_client,
     normalize_url,
+    process2vpn_client_format,
     urlsafe_address,
 )
-from web.sub.config_dir.logger_config import log_event
+from web.sub.api.handlers.subscription_response import SubMetaFormats
 from web.sub.config_dir.config import env
+from web.sub.config_dir.logger_config import log_event
 from web.sub.data.postgres import PgSqlDep
 from web.sub.sandbox.script_executor import ScriptExecutor
 from web.sub.schemas.sub_robo_schema import SubUrlSchema
@@ -29,6 +29,7 @@ async def sub(params: Annotated[SubUrlSchema, Path()], db: PgSqlDep, request: Re
     В соображениях производительности
     Лучше 100 ссылок обработать за один запуск sandbox, чем 100 раз запускать эту самую песочницу
     """
+    subscription_client = request.headers.get('user-agent', '').strip().casefold().partition('/')[0]
     sub_meta, config_data = await db.sub.get_sub_links(params.b64_id)
 
     "Подписка пользователя деактивирована/не существует"
@@ -42,7 +43,11 @@ async def sub(params: Annotated[SubUrlSchema, Path()], db: PgSqlDep, request: Re
             request=request,
             level='WARNING',
         )
-        return Response(content=process2vpn_client_format(messages), media_type='text/plain')
+        return SubMetaFormats.transform_to_client_format(
+            subscription_client=subscription_client,
+            sub_meta=None,
+            locations_b64=process2vpn_client_format(messages),
+        )
 
     "Обрабатываем каждую ссылку через кастомный скрипт"
     ready_config_links, errors = [], []
@@ -72,6 +77,7 @@ async def sub(params: Annotated[SubUrlSchema, Path()], db: PgSqlDep, request: Re
                 "n_address": urlsafe_address(proto_user_conf['node_address']),
                 "n_title": quote(proto_user_conf['title']),
             },
+            subscription_client=subscription_client,
         )
 
         "Исключение при обработке. Или ссылки для пользователя"
@@ -99,19 +105,8 @@ async def sub(params: Annotated[SubUrlSchema, Path()], db: PgSqlDep, request: Re
             'Приносим свои извинения за технические неполадки', 'Мы уже знаем об этом и решаем проблему'
         )
 
-    "Готовим ответ для Впн клиента"
-    user_traffic, sub_plan_limit = sub_meta['traffic_used_day_mb'], sub_meta['sub_plan_limit']
-    exp_date = int(sub_meta['expire_date'].timestamp()) if sub_meta['expire_date'] is not None else 0
-
-    response = Response(
-        content=process2vpn_client_format(ready_config_links),
-        media_type='text/plain',
-        headers={
-            "Subscription-Userinfo": f"upload=0; download={user_traffic}; total={sub_plan_limit}; expire={exp_date}",
-            'profile-title': f"base64:{base64.b64encode(sub_meta['title'].encode()).decode()}",
-            "profile-update-interval": env.subscription_update_interval,  # Обновлять каждые 12 часов
-            "profile-web-page-url": env.tg_bot_link,
-            "announce": f"base64:{base64.b64encode(sub_meta['description'].encode()).decode()}",
-        },
+    return SubMetaFormats.transform_to_client_format(
+        subscription_client=subscription_client,
+        sub_meta=sub_meta,
+        locations_b64=process2vpn_client_format(ready_config_links),
     )
-    return response

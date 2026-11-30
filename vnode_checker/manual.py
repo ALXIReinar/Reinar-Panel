@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from .config import CORE_BINARIES, REPO, Config
-from .manifest import ManifestEntry, entry_errors, script_path
+from vnode_checker.config import CORE_BINARIES, REPO, Config
+from vnode_checker.manifest import ManifestEntry, entry_errors, script_path
 
 
 @dataclass(frozen=True)

@@ -10,8 +10,12 @@ class SubscriptionQueries:
     async def get_sub_links(self, b64_string: str):
         query_sub_meta = '''
         SELECT 
-            us.sub_plan_id, sp.title, sp.description, (COALESCE(us.traffic_limit_day, us.used_mb_limit, 0)) AS sub_plan_limit,
-            us.user_id, us.uuid AS user_uuid, COALESCE(us.traffic_used_day_mb, us.used_mb) AS traffic_used_day_mb,
+            us.sub_plan_id, sp.title, sp.description,
+            CASE WHEN us.infinite_traffic THEN 0 ELSE COALESCE(us.traffic_limit_day, us.used_mb_limit, 0) END AS sub_plan_limit,
+            us.user_id, us.uuid AS user_uuid,
+            CASE WHEN NOT us.infinite_traffic AND us.traffic_limit_day IS NOT NULL
+                 THEN COALESCE(us.traffic_used_day_mb, 0) ELSE COALESCE(us.used_mb, 0)
+            END AS traffic_used_mb,
             us.id AS user_sub_id,
             (CASE WHEN us.infinite_expire = true THEN null ELSE us.expire_date END) AS expire_date
         FROM users u

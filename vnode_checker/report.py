@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from .results import read_results
+from vnode_checker.results import read_results
 
 
 def uncovered(runs: Path, scripts: Path) -> list[str]:

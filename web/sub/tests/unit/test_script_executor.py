@@ -11,9 +11,54 @@ Unit тесты для ScriptExecutor с реальными скриптами �
 Тесты адаптированы из node_client/tests/unit/test_hot_reload_executor.py
 """
 
-import pytest  # noqa: I001
+import base64
+import json
+from pathlib import Path
+
+import pytest
 
 from web.sub.sandbox.script_executor import ScriptExecutor
+from web.sub.tests.utils.prepare_sub_helpers import render_config_link_for_test
+
+
+@pytest.fixture
+def xray_vmess_tls_ws_template():
+    seed_path = Path(__file__).resolve().parents[3] / "db" / "seed_data.json"
+    seed = json.loads(seed_path.read_text(encoding="utf-8"))
+    return next(item for item in seed["proto_templates"] if item["title"] == "xray-vmess-tls-ws")
+
+
+@pytest.mark.asyncio
+async def test_xray_vmess_tls_ws_link_negotiates_http11(xray_vmess_tls_ws_template):
+    """VMess поверх WebSocket не должен предлагать HTTP/2 в ALPN."""
+    template = xray_vmess_tls_ws_template
+    node_config = {
+        "inbounds": [
+            {
+                "port": 443,
+                "streamSettings": {
+                    "network": "ws",
+                    "security": "tls",
+                    "tlsSettings": {"serverName": "example.com"},
+                    "wsSettings": {"path": "/ws"},
+                },
+            }
+        ],
+    }
+    success, link = await ScriptExecutor.executing_link_processing(
+        sub_prepare_script=template["sub_prepare_script"],
+        required_libs=template["sub_required_libs"],
+        user_obj={"user_uuid": "550e8400-e29b-41d4-a716-446655440000"},
+        config_link={
+            "conf_url": render_config_link_for_test(template["url_tmp"], node_config),
+            "n_address": "example.com",
+            "n_title": "Test Node",
+        },
+    )
+    assert success, link
+    assert link.startswith("vmess://")
+    config = json.loads(base64.b64decode(link.removeprefix("vmess://"), validate=True))
+    assert (config["net"], config["tls"], config["alpn"]) == ("ws", "tls", "http/1.1")
 
 
 # ========== Локальные фикстуры ==========

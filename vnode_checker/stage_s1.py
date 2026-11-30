@@ -4,12 +4,12 @@ import shutil
 import time
 from pathlib import Path
 
-from .db import Row
-from .install import Installation
-from .isolation import Stand, stability_window, unit_name
-from .manifest import ManifestEntry
-from .node_config import NodeConfig, leaves
-from .nodeclient_api import NodeClient
+from vnode_checker.db import Row
+from vnode_checker.install import Installation
+from vnode_checker.isolation import Stand, stability_window, unit_name
+from vnode_checker.manifest import ManifestEntry
+from vnode_checker.node_config import NodeConfig, leaves
+from vnode_checker.nodeclient_api import NodeClient
 
 CRITICAL = {"exit_and_stdout", "db_record", "service_name", "unit_stable", "ports"}
 CHECKS = (

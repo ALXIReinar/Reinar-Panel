@@ -2,7 +2,7 @@ import base64
 import binascii
 from urllib.parse import quote
 
-from .panel_api import Http
+from vnode_checker.panel_api import Http
 
 
 def decode_sub(body: str) -> list[str]:

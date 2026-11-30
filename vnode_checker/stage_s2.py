@@ -3,9 +3,9 @@ import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
-from .db import Row
-from .isolation import ANSI, Stand, stability_window, unit_name
-from .log import logger
+from vnode_checker.db import Row
+from vnode_checker.isolation import ANSI, Stand, stability_window, unit_name
+from vnode_checker.log import logger
 
 
 @contextmanager
@@ -104,6 +104,7 @@ def run_s2(stand: Stand, node: Row, sub: Row, run_id: str, bound_at: datetime) -
     timeout = cfg.timeouts.collector_interval_s + cfg.timeouts.collector_grace_s
     attempts: list[dict] = []
     while True:
+        logger.info("S2 — ждём базовый сбор метрик до %d с. Программа сама пригласит подключиться", timeout)
         deadline = time.monotonic() + timeout
         while not (initial := collector_tick(stand, node_id, bound_at)):
             if time.monotonic() >= deadline:
@@ -118,9 +119,12 @@ def run_s2(stand: Stand, node: Row, sub: Row, run_id: str, bound_at: datetime) -
             raise RuntimeError("Для S2 требуется активный unit")
 
         with packet_rules(stand, node["proto_port"], run_id) as comment:
+            if node["template"].startswith("singbox-") and node["template"].endswith("-httpupgrade"):
+                logger.info("Для HTTPUpgrade этой ноды нужен клиент на ядре sing-box")
             print(
                 f"Готово к проверке — {node['title']}. Обновите подписку, выберите локацию, подключитесь, "
-                "откройте заблокированный ресурс и передайте не менее 10 МБ за 15–20 секунд."
+                "откройте заблокированный ресурс и передайте не менее 10 МБ за 15–20 секунд.",
+                flush=True,
             )
             verdict = ""
             while verdict not in {"1", "2", "3", "4", "5"}:
@@ -136,6 +140,7 @@ def run_s2(stand: Stand, node: Row, sub: Row, run_id: str, bound_at: datetime) -
             )
             attempts.append(attempt)
             if verdict in {"1", "2", "3"}:
+                logger.info("S2 — ждём прирост трафика или следующий сбор метрик до %d с", timeout)
                 deadline = time.monotonic() + timeout
                 while True:
                     tick = collector_tick(stand, node_id, entered)

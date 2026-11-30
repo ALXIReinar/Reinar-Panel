@@ -4,18 +4,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from .db import Row
-from .install import install
-from .isolation import PreconditionFailed, Stand, stability_window, unit_name
-from .log import logger
-from .manifest import ManifestEntry, find
-from .manual import InstallContext, build_steps
-from .nodeclient_api import NodeClient
-from .results import exclusive_run, read_results, record, snapshot, versions
-from .stage_s1 import CRITICAL, run_s1
-from .stage_s2 import run_s2
-from .stage_s15 import run_s15
-from .sub_service import SubService
+from vnode_checker.db import Row
+from vnode_checker.install import install
+from vnode_checker.isolation import PreconditionFailed, Stand, stability_window, unit_name
+from vnode_checker.log import logger
+from vnode_checker.manifest import ManifestEntry, find
+from vnode_checker.manual import InstallContext, build_steps
+from vnode_checker.nodeclient_api import NodeClient
+from vnode_checker.results import exclusive_run, read_results, record, snapshot, versions
+from vnode_checker.stage_s1 import CRITICAL, run_s1
+from vnode_checker.stage_s2 import run_s2
+from vnode_checker.stage_s15 import run_s15
+from vnode_checker.sub_service import SubService
 
 
 class Runner:
@@ -29,18 +29,11 @@ class Runner:
         self.artifacts: list[dict] = []
 
     def _remember(self, physical: Row, sub: Row, *, title: str | None = None, node_id: int | None = None) -> None:
+        self._write_pending({"physical_id": physical["id"], "sub_id": sub["id"], "title": title, "node_id": node_id})
+
+    def _write_pending(self, pending: dict) -> None:
         temporary = self.pending.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps(
-                {
-                    "physical_id": physical["id"],
-                    "sub_id": sub["id"],
-                    "title": title,
-                    "node_id": node_id,
-                }
-            ),
-            encoding="utf-8",
-        )
+        temporary.write_text(json.dumps(pending), encoding="utf-8")
         temporary.replace(self.pending)
 
     def _cleanup_pending(self) -> None:
@@ -62,8 +55,15 @@ class Runner:
             template = db.template(node["template"])
             if node["node_id"] != physical["id"] or template is None:
                 raise RuntimeError(f"Не подтверждена принадлежность предыдущей ноды {node['id']} стенду")
-            if node["service_name"] or node["user_visible"] or db.attached_plans(node["id"]):
-                stand.cleanup(node, template, sub)
+            plans = db.attached_plans(node["id"])
+            if node["service_name"] or node["user_visible"] or plans:
+                detach_times = pending.setdefault("detach_started", {})
+                node_key = str(node["id"])
+                if cfg.test_sub_plan_id in plans and node_key not in detach_times:
+                    detach_times[node_key] = datetime.now(UTC).isoformat()
+                    self._write_pending(pending)
+                started = datetime.fromisoformat(detach_times[node_key]) if node_key in detach_times else None
+                stand.cleanup(node, template, sub, detach_started=started)
         self.pending.unlink()
 
     def _sweep_entries(self, args: argparse.Namespace, entries: list[ManifestEntry]) -> list[ManifestEntry]:
@@ -75,6 +75,9 @@ class Runner:
             ordered = ordered[ordered.index(first) :]
         if args.only:
             ordered = [item for item in ordered if item.template in args.only]
+            for item in ordered:
+                if item.skip:
+                    logger.info("%s — пропущен (%s)", item.template, item.skip)
         return [item for item in ordered if not item.skip]
 
     def run(self, args: argparse.Namespace, entries: list[ManifestEntry]) -> int:
@@ -89,6 +92,7 @@ class Runner:
                     raise ValueError(f"Не найден прогон {args.resume}")
                 done = {row["template"] for row in history if row["run_id"] == args.resume}
                 self._cleanup_pending()
+                logger.info("Шаблонов к проверке — %d", sum(entry.template not in done for entry in targets))
                 failed = False
                 for entry in targets:
                     if entry.template in done:
@@ -192,7 +196,9 @@ class Runner:
                 self._remember(physical, sub, title=title)
                 result["install_reported_id"] = False
                 result["install_log_dir"] = str(directory)
+                logger.info("Установка ноды. Журнал — %s", directory / "install.stderr.txt")
                 installation = install(steps, directory, cfg.timeouts.install_s)
+                logger.info("S1 — проверка конфигурации, служб и метрик")
                 result["install_reported_id"] = installation.node_id is not None
                 result["cert_paths"] = installation.cert_paths
                 rows = stand.db.by_run_title(physical["id"], title)
@@ -209,10 +215,13 @@ class Runner:
             if node and not critical:
                 if entry.cdn and node["proto_port"] != 443:
                     raise RuntimeError("CDN-нода не слушает предусмотренный манифестом порт 443")
+                logger.info("S1.5 — привязка ноды и проверка ссылки подписки")
                 result["s15"] = run_s15(stand, self.sub_service, node, template, sub)
                 bound_at = datetime.now(UTC)
                 if interactive and result["s1"]["status"] == result["s15"]["status"] == "ok":
                     result["s2"] = run_s2(stand, node, sub, run_id, bound_at)
+                elif interactive:
+                    logger.info("S2 — пропущен: сначала должны пройти S1 и S1.5")
             statuses = {result[key]["status"] for key in ("s1", "s15", "s2")}
             attempts = result["s2"].get("attempts", [])
             rejected = bool(attempts and attempts[-1]["verdict"] == "2")
@@ -249,6 +258,12 @@ class Runner:
             logger.info(
                 "%s — %s%s", entry.template, result["status"], f" — {result['reason']}" if result.get("reason") else ""
             )
+            for key, label in (("s1", "S1"), ("s15", "S1.5")):
+                problems = [
+                    item["name"] for item in result[key].get("checks", []) if item["status"] in {"fail", "unverified"}
+                ]
+                if problems:
+                    logger.info("%s — %s", label, ", ".join(problems))
             if result.get("cleanup_error"):
                 logger.error("Изоляция не завершена — %s", result["cleanup_error"])
             self.artifacts.extend({key: row.get(key) for key in ("id", "service_name", "config_path")} for row in rows)

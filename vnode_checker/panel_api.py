@@ -2,7 +2,7 @@ import os
 
 import httpx
 
-from .config import Config
+from vnode_checker.config import Config
 
 STARTUP = "/api/v1/server/nodes/{node_title}/startup"
 

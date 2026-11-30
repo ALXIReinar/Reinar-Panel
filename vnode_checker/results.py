@@ -6,11 +6,11 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .config import CORE_BINARIES
-from .db import Row
-from .isolation import Stand
-from .log import logger
-from .manifest import ManifestEntry
+from vnode_checker.config import CORE_BINARIES
+from vnode_checker.db import Row
+from vnode_checker.isolation import Stand
+from vnode_checker.log import logger
+from vnode_checker.manifest import ManifestEntry
 
 
 @contextmanager
