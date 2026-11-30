@@ -1,8 +1,8 @@
 #!/bin/bash
 
-CERT_PATH=$1
-KEY_PATH=$2
-SNI_DOMAIN=$3
+CERT_PATH=${1:-$CERT_PATH}
+KEY_PATH=${2:-$KEY_PATH}
+SNI_DOMAIN=${3:-${DOMAIN:-$SNI_DOMAIN}}
 
 log() { echo -e "$1" >&2; }
 
@@ -12,8 +12,8 @@ if [ -z "$NODE_ID" ] || [ -z "$PROTO_ID" ]; then
 fi
 
 if [ -z "$CERT_PATH" ] || [ -z "$KEY_PATH" ] || [ -z "$SNI_DOMAIN" ]; then
-    log "Ошибка: Необходимы параметры TMP_ID, CERT_PATH, KEY_PATH, DOMAIN!"
-    log "Использование: bash node_client/scripts/sing-box/tuicv5/tls.sh <cert_path> <key_path> <domain>"
+    log "Ошибка: Необходимы параметры CERT_PATH, KEY_PATH, DOMAIN!"
+    log "Использование: bash node_client/scripts/singbox/tuicv5/tls.sh <cert_path> <key_path> <domain>"
     exit 1
 fi
 
@@ -163,6 +163,11 @@ if ! systemctl is-active --quiet "$SERVICE_NAME"; then
          -H "Content-Type: application/json" \
          -d "$ROLLBACK_BODY" >/dev/null || true
     exit 1
+fi
+
+# Хук на авто-рестарт виртуальной ноды при обновлении сертификата acme.
+if [ -n "$SERVICES_LIST" ] && ! grep -Fxq "$SERVICE_NAME" "$SERVICES_LIST" 2>/dev/null; then
+    echo "$SERVICE_NAME" >> "$SERVICES_LIST"
 fi
 
 # 6. Финализация статуса в панели

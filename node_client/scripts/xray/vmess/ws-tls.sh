@@ -37,7 +37,7 @@ API_PORT=$(find_free_port 10085)
 INBOUND_PORT=$(find_free_port 443)
 WS_PATH="/ws-$(openssl rand -hex 4)-vmess"
 
-log "Выделен внутренний порт для Sing-box: $INBOUND_PORT"
+log "Выделен внутренний порт для Xray: $INBOUND_PORT"
 
 log "1. Регистрация ноды в панели и получение node_proto_id..."
 
@@ -49,7 +49,7 @@ HTTP_CODE=$(curl -s -w "%{http_code}" -o "$REG_RESPONSE" -X POST "$PANEL_CALLBAC
            "node_id": '"$NODE_ID"',
            "proto_port": '"$INBOUND_PORT"',
            "metrics_command": "xray api statsquery -server=127.0.0.1:{} -pattern \"user>>>\" -reset",
-           "metrics_port": '"$METRICS_PORT"',
+           "metrics_port": '"$API_PORT"',
            "title": "'"$TITLE"'"
          }')
 

@@ -40,7 +40,7 @@ KEYS=$(sing-box generate reality-keypair)
 PRIVATE_KEY=$(echo "$KEYS" | grep "PrivateKey" | awk '{print $2}')
 PUBLIC_KEY=$(echo "$KEYS" | grep "PublicKey" | awk '{print $2}')
 
-SHORT_ID=$(openssl -hex 8)
+SHORT_ID=$(openssl rand -hex 8) || exit 1
 
 log "Выделен внутренний порт для Sing-box: $INTERNAL_PORT"
 

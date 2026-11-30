@@ -2,9 +2,9 @@
 
 set -e
 
-CERT_PATH=$1
-KEY_PATH=$2
-DOMAIN=$3
+CERT_PATH=${1:-$CERT_PATH}
+KEY_PATH=${2:-$KEY_PATH}
+DOMAIN=${3:-$DOMAIN}
 
 log() { echo -e "$1" >&2; }
 

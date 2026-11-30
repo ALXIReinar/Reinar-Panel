@@ -69,16 +69,13 @@ class TemplateCompiler:
         "KeyError": KeyError,
         "NameError": NameError,
         "TypeError": TypeError,
+        "TimeoutError": TimeoutError,
         "AttributeError": AttributeError,
         "__name__": "__main__",  # Безопасный dunder атрибут
         "__doc__": None,  # Безопасный dunder атрибут
     }
 
     validator = CodeSandboxValidator()
-
-    @staticmethod
-    def _template_module(module):
-        return module
 
     @classmethod
     def _prepare_globals(cls, lib_names: str | None = None) -> dict[str, Any]:
@@ -96,7 +93,7 @@ class TemplateCompiler:
         for lib in libraries:
             lib_clean = lib.strip()
             if lib_clean:
-                g_scope[lib_clean] = cls._template_module(importlib.import_module(lib_clean))
+                g_scope[lib_clean] = importlib.import_module(lib_clean)
                 # Добавляем полный путь модуля
                 inner_allowed_packages.add(lib_clean)
                 # Также добавляем корневой пакет (для поддержки from X.Y.Z import ...)
@@ -133,7 +130,7 @@ class TemplateCompiler:
             # - import json → возвращает json
             # - from json import dumps → возвращает json (с атрибутом dumps)
             # - from json.encoder import JSONEncoder → возвращает json.encoder
-            return cls._template_module(module)
+            return module
 
         return restricted_import
 

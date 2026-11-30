@@ -137,8 +137,9 @@ class MockUniversalCoreClient:
         self.calls = []
         self.users = {}  # Хранилище "добавленных" пользователей
         self.handler_stub = SimpleNamespace(AlterInbound=self.add_trojan_client)
+        self.stats_stub = SimpleNamespace(QueryStats=self.query_stats)
 
-    def add_trojan_client(self, request):
+    def add_trojan_client(self, request, timeout):
         """Декодирует запрос на границе gRPC и проверяет тип аккаунта."""
         assert request.operation.type == command_pb2.AddUserOperation.DESCRIPTOR.full_name
         operation = command_pb2.AddUserOperation.FromString(request.operation.value)
@@ -170,11 +171,9 @@ class MockUniversalCoreClient:
         CORE_CALLS.append(('remove_client', kwargs))
         return True
 
-    def stats_query(self, **kwargs):
-        """Имитация получения статистики"""
-        self.calls.append(('stats_query', kwargs))
-        # Возвращаем фейковую статистику
-        return "user>>>test@email>>>uplink: 1024\nuser>>>test@email>>>downlink: 2048"
+    def query_stats(self, request, timeout):
+        self.calls.append(('QueryStats', request, timeout))
+        return SimpleNamespace(stat=[SimpleNamespace(name="user>>>1>>>traffic>>>uplink", value=1024)])
 
 
 class MockUniversalCoreModule:
@@ -1094,13 +1093,14 @@ async def test_xray_api_metrics_script_returns_plain_stats_without_reset(protoco
 
     class FakeMetricsClient:
         def __init__(self, host, port):
-            pass
+            self.stats_stub = SimpleNamespace(QueryStats=self.query_stats)
 
-        def stats_query(self, pattern, reset=False):
-            calls.append({'pattern': pattern, 'reset': reset})
+        def query_stats(self, request, timeout):
+            assert timeout > 0
+            calls.append({'pattern': request.pattern, 'reset': request.reset})
             return command_pb2.QueryStatsResponse(
                 stat=[command_pb2.Stat(name='user>>>1>>>traffic>>>uplink', value=3 * MB)]
-            ).stat
+            )
 
     for template in _xray_like_templates(protocol_templates_with_extractors):
         if not template.get('api_metrics_script'):
@@ -1249,16 +1249,12 @@ def test_amneziawg_seed_writes_native_peer_config(seed_proto_templates, family, 
 
 @pytest.fixture(scope='module')
 def singbox_seed_templates(seed_proto_templates):
-    return [
-        template
-        for template in seed_proto_templates
-        if template['title'].startswith('singbox-') and not template['title'].startswith('singbox-awg-')
-    ]
+    return [template for template in seed_proto_templates if template['title'].startswith('singbox-')]
 
 
 @pytest.mark.asyncio
 async def test_singbox_seed_metrics_use_user_counters_and_string_ids(singbox_seed_templates):
-    """Обычный sing-box принимает строковые ID и возвращает накопительные метрики по подпискам."""
+    """Шаблоны sing-box используют строковые ID и опрашивают накопительные счётчики через SingboxClient."""
     import xtlsapi
     from xtlsapi.singbox_api import stats_pb2
 
@@ -1266,15 +1262,18 @@ async def test_singbox_seed_metrics_use_user_counters_and_string_ids(singbox_see
 
     class FakeSingboxClient:
         def __init__(self, host, port):
-            pass
+            self.stats_stub = SimpleNamespace(QueryStats=self.query_stats)
 
-        def stats_query(self, pattern, reset):
-            assert pattern == 'user>>>'
-            assert reset is False
-            return [
-                stats_pb2.Stat(name='inbound>>>main>>>traffic>>>downlink', value=5 * MB),
-                stats_pb2.Stat(name='user>>>7001>>>traffic>>>downlink', value=2 * MB),
-            ]
+        def query_stats(self, request, timeout):
+            assert request.pattern == 'user>>>'
+            assert request.reset is False
+            assert timeout > 0
+            return stats_pb2.QueryStatsResponse(
+                stat=[
+                    stats_pb2.Stat(name='inbound>>>main>>>traffic>>>downlink', value=5 * MB),
+                    stats_pb2.Stat(name='user>>>7001>>>traffic>>>downlink', value=2 * MB),
+                ]
+            )
 
     with (
         patch.object(xtlsapi, 'SingboxClient', FakeSingboxClient),
@@ -1377,7 +1376,7 @@ async def test_xray_vless_add_script_does_not_default_to_vision_flow(protocol_te
 
     class FakeXrayClient:
         def __init__(self, host, port):
-            pass
+            self.handler_stub = SimpleNamespace(AlterInbound=lambda request, timeout: None)
 
         def add_client(self, **kwargs):
             added.append(kwargs)

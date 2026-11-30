@@ -1,8 +1,8 @@
 #!/bin/bash
 
-CERT_PATH=$1
-KEY_PATH=$2
-DOMAIN=$3 # В нативном сервере hy2 не указывается явно в конфиге, берется из сертификата
+CERT_PATH=${1:-$CERT_PATH}
+KEY_PATH=${2:-$KEY_PATH}
+DOMAIN=${3:-$DOMAIN}
 
 log() { echo -e "$1" >&2; }
 
@@ -57,7 +57,7 @@ HTTP_CODE=$(curl -s -w "%{http_code}" -o "$REG_RESPONSE" -X POST "$PANEL_CALLBAC
            "node_id": "'"$NODE_ID"'",
            "proto_port": '"$INTERNAL_PORT"',
            "metrics_port": '"$METRICS_PORT"',
-           "title": "'"$TITLE"'",
+           "title": "'"$TITLE"'"
          }')
 
 if [ "$HTTP_CODE" -ne 200 ]; then

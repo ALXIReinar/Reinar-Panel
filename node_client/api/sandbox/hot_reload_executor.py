@@ -6,15 +6,13 @@ from typing import Literal
 
 from node_client.api.sandbox.ast_validator import SecurityError
 from node_client.api.sandbox.compiler import TemplateCompiler
-from node_client.api.sandbox.core_api import call_core_api, template_module
+from node_client.api.sandbox.core_api import call_core_api
 from node_client.config import env
 from node_client.utils.logger_config import log_event
 
 
 class HotReloadExecutor(TemplateCompiler):
     """Выполнение скриптов шаблона с кешем байт-кода нод-клиента."""
-
-    _template_module = staticmethod(template_module)
 
     @classmethod
     @lru_cache(maxsize=env.lru_cache_max_size)
@@ -88,9 +86,8 @@ class HotReloadExecutor(TemplateCompiler):
                     user_obj,
                     node_ip,
                     core_api_port,
-                    custom_params,
                 ),  # Подходит для бульк/обычных вставок/удалений
-                "get_metrics": (node_ip, core_api_port, custom_params),
+                "get_metrics": (node_ip, core_api_port),
                 "parse_metrics": (
                     custom_params.get('raw_metrics'),
                     custom_params.get('vpn_users'),
@@ -98,7 +95,7 @@ class HotReloadExecutor(TemplateCompiler):
                 ),
             }
             if action != "parse_metrics":
-                result = await call_core_api(action_user_func, *args_func_map[action])
+                result = await call_core_api(action_user_func, *args_func_map[action], custom_params=custom_params)
             else:
                 result = action_user_func(*args_func_map[action])
                 if asyncio.iscoroutine(result):

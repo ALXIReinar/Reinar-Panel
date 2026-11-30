@@ -61,6 +61,8 @@ class MockXrayClient:
         self.host = host
         self.port = port
         self.calls = []
+        self.handler_stub = SimpleNamespace(AlterInbound=lambda request, timeout: None)
+        self.stats_stub = SimpleNamespace(QueryStats=self.query_stats)
 
     def add_client(self, **kwargs):
         self.calls.append(('add_client', kwargs))
@@ -70,13 +72,14 @@ class MockXrayClient:
         self.calls.append(('remove_client', kwargs))
         return True
 
-    def stats_query(self, **kwargs):
-        self.calls.append(('stats_query', kwargs))
-        # Как настоящий xtlsapi: список сообщений Stat с полями name и value (а не строка)
-        return [
-            SimpleNamespace(name="user>>>1>>>traffic>>>uplink", value=1024),
-            SimpleNamespace(name="user>>>1>>>traffic>>>downlink", value=2048),
-        ]
+    def query_stats(self, request, timeout):
+        self.calls.append(('QueryStats', request, timeout))
+        return SimpleNamespace(
+            stat=[
+                SimpleNamespace(name="user>>>1>>>traffic>>>uplink", value=1024),
+                SimpleNamespace(name="user>>>1>>>traffic>>>downlink", value=2048),
+            ]
+        )
 
 
 class MockXtlsapiModule:

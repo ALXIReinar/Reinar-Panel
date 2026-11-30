@@ -13,6 +13,7 @@ if [ -z "$CERT_PATH" ] || [ -z "$KEY_PATH" ] || [ -z "$DOMAIN" ] || [ -z "$SERVI
     exit 1
 fi
 
+TITLE=${TITLE:-"Vnode_PrId-${PROTO_ID}_NId-${NODE_ID}"}
 XRAY_BIN="/usr/local/bin/xray"
 CONFIG_DIR="/etc/reinar/configs/xray/hy2"
 PANEL_URL="http://${ADMIN_PANEL_IP:-10.0.0.1}:$ADMIN_PANEL_PORT"
@@ -44,7 +45,7 @@ HTTP_CODE=$(curl -s -w "%{http_code}" -o "$REG_RESPONSE" -X POST "$PANEL_CALLBAC
            "proto_port": '"$INBOUND_PORT"',
            "metrics_command": "xray api statsquery -server=127.0.0.1:{} -pattern \"user>>>\" -reset",
            "metrics_port": '"$API_PORT"',
-           "title": "'"$TITLE"'",
+           "title": "'"$TITLE"'"
          }')
 
 if [ "$HTTP_CODE" -ne 200 ]; then
@@ -97,9 +98,6 @@ cat <<EOF > "$CONFIG_PATH"
         },
         "hysteriaSettings": {
           "version": 2,
-          "masquerade": {
-            "type": "404"
-          },
           "udpIdleTimeout": 600
         }
       },

@@ -1,6 +1,4 @@
 #!/bin/bash
-# Использование: bash http-upgrade-tls.sh <tmp_id> <domain>
-
 log() { echo -e "$1" >&2; }
 
 if [ -z "$NODE_ID" ] || [ -z "$PROTO_ID" ]; then
@@ -26,7 +24,7 @@ PANEL_CALLBACK_URL="$PANEL_URL/api/v1/server/nodes/protocols/register"
 PANEL_CONFIRM_URL="$PANEL_URL/api/v1/server/nodes/protocols/confirm"
 HTTPUPGRADE_PATH="/httpup-$(openssl rand -hex 4)-vless"
 
-mkdir -p "$CONFIG_DIR" "$CERT_DIR"
+mkdir -p "$CONFIG_DIR"
 
 # 1. Поиск свободных портов
 find_free_port() {
@@ -125,7 +123,7 @@ cat <<EOF > "$CONFIG_PATH"
           "path": "$HTTPUPGRADE_PATH",
           "host": "$DOMAIN"
         }
-      }
+      },
       "sniffing": {
         "enabled": true,
         "destOverride": ["http", "tls", "quic"]
@@ -174,7 +172,7 @@ PROTOCOL_CONFIG_CONTENT=$(cat "$CONFIG_PATH" | jq -Rs .)
 
 
 # 5. Systemd юнит
-SERVICE_NAME="reinar-trojan-${NODE_PROTO_ID}"
+SERVICE_NAME="reinar-vless-${NODE_PROTO_ID}"
 SERVICE_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
 cat <<EOF > "$SERVICE_PATH"
 [Unit]

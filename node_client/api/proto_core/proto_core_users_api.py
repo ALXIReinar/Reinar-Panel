@@ -42,7 +42,9 @@ async def bulk_action_users_core(body: BaseUserCoreSchema, request: Request, buf
                 f"\033[32m[Bulk]\033[0m Попытка hot-reload действия | action: \033[33m{body.action}\033[0m; node_proto_id: \033[32m{body.node_proto_id}\033[0m;",
                 request=request,
             )
-            res = await call_core_api(action_script, body.users, '127.0.0.1', body.core_port, body.custom_params or {})
+            res = await call_core_api(
+                action_script, body.users, '127.0.0.1', body.core_port, custom_params=body.custom_params
+            )
             hot_reload_result = res
             # Скрипты шаблонов ловят ошибки ядра по каждому пользователю сами и возвращают {"success": n, "failed": m}:
             # без этой проверки отказ ядра (например, неверный ключ пользователя) виден только в print скрипта

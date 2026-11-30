@@ -238,6 +238,8 @@ async def test_execute_command_exception_handling(client):
 @pytest.mark.asyncio
 async def test_get_metrics_with_script_success(client, mock_buffer):
     """Успешное получение метрик через API-скрипт из метаданных ноды"""
+    from node_client.config import env
+
     node_proto_id = 1
     mock_buffer.buffer_storage[node_proto_id] = {}
     mock_buffer.local_state[node_proto_id] = {}
@@ -266,7 +268,7 @@ async def test_get_metrics_with_script_success(client, mock_buffer):
     assert len(data["users_traffic"]) == 1
     assert data["source"] == "api"
     assert data["fallback_reason"] is None
-    api_script.assert_called_once_with('127.0.0.1', 10085, {})
+    api_script.assert_called_once_with('127.0.0.1', 10085, {"command_timeout": env.command_timeout})
     parser.assert_called_once()
 
 

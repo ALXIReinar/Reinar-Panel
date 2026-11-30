@@ -11,8 +11,10 @@
 - Ответ 428 при незарегистрированной ноде
 """
 
+import json
 import time
 from importlib import import_module
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import grpc
@@ -21,7 +23,7 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from node_client.api import main_router
-from node_client.api.sandbox.hot_reload_executor import HotReloadExecutor
+from node_client.api.sandbox.compiler import TemplateCompiler
 from node_client.config import env
 from node_client.exceptions import NodeNotRegisteredError
 from node_client.main import node_not_registered_handler
@@ -105,17 +107,20 @@ def slow_grpc_core(monkeypatch):
     return 12345, calls
 
 
+def compile_seed_script(title, field, function):
+    seed = Path(__file__).resolve().parents[3] / "web/db/seed_data.json"
+    templates = json.loads(seed.read_text(encoding="utf-8"))["proto_templates"]
+    template = next(item for item in templates if item["title"] == title)
+    return TemplateCompiler.get_compiled_func(template[field], function, template["proto_python_lib"])
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("client_name", ["XrayClient", "SingboxClient"])
-async def test_metrics_grpc_deadline_uses_cli(client, mock_buffer, slow_grpc_core, monkeypatch, client_name):
+@pytest.mark.parametrize("title", ["xray-vless-reality-tcp", "singbox-vless-reality-tcp"])
+async def test_metrics_grpc_deadline_uses_cli(client, mock_buffer, slow_grpc_core, monkeypatch, title):
     port, calls = slow_grpc_core
     monkeypatch.setattr(env, "command_timeout", 0.15)
-    script = f"""from xtlsapi import {client_name}
-async def get_metrics(host, port, params):
-    return await asyncio.to_thread({client_name}(host, port).stats_query, 'user>>>')
-"""
     mock_buffer.get_metadata.return_value = {
-        "api_metrics_script": HotReloadExecutor.get_compiled_func(script, "get_metrics", "xtlsapi"),
+        "api_metrics_script": compile_seed_script(title, "api_metrics_script", "get_metrics"),
         "metrics_command": "echo fallback {}",
         "metrics_parser_code": lambda raw, users, state: {},
     }
@@ -131,29 +136,18 @@ async def get_metrics(host, port, params):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["add", "delete"])
 async def test_bulk_grpc_deadline_spares_remaining_calls_and_queues_users(
-    client, mock_buffer, slow_grpc_core, monkeypatch
+    client, mock_buffer, slow_grpc_core, monkeypatch, action
 ):
     port, calls = slow_grpc_core
     monkeypatch.setattr(env, "command_timeout", 0.15)
-    script = """import xtlsapi
-async def bulk_add_users(users, host, port, params):
-    def apply():
-        core = xtlsapi.XrayClient(host, port)
-        failed = 0
-        for user in users:
-            try:
-                core.add_client('vpn', 'id', user['email'])
-            except Exception:
-                failed += 1
-        return {'failed': failed}
-    return await asyncio.to_thread(apply)
-"""
-    mock_buffer.get_metadata.return_value["api_bulk_add_user_script"] = HotReloadExecutor.get_compiled_func(
-        script, "bulk_add_users", "xtlsapi"
+    field = f"api_bulk_{action}_user_script"
+    mock_buffer.get_metadata.return_value[field] = compile_seed_script(
+        "xray-vless-reality-tcp", field, f"bulk_{action}_users"
     )
-    users = [create_test_user(email="first@test.com"), create_test_user(email="second@test.com")]
-    payload = create_bulk_action_payload(core_port=port, users=users)
+    users = [dict(create_test_user(), user_sub_id=str(index)) for index in (1, 2)]
+    payload = create_bulk_action_payload(core_port=port, users=users, action=action)
 
     response = await client.put("/api/v1/server/proto_core/user/bulk/action", json=payload)
 
@@ -231,7 +225,9 @@ async def test_bulk_action_with_hot_reload_add(client, mock_buffer):
     assert data["success"] is True
     assert data["hot_reload"] is True
     assert data["hot_reload_message"] == "Hot-reload успешен"
-    mock_hot_reload_func.assert_called_once_with(payload["users"], "127.0.0.1", 10086, {"tag": "vpn"})
+    mock_hot_reload_func.assert_called_once_with(
+        payload["users"], "127.0.0.1", 10086, {"tag": "vpn", "command_timeout": env.command_timeout}
+    )
 
 
 @pytest.mark.asyncio

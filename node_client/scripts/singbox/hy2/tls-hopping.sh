@@ -86,6 +86,7 @@ HTTP_CODE=$(curl -s -w "%{http_code}" -o "$REG_RESPONSE" -X POST "$PANEL_CALLBAC
            "config_path": "'"$CONFIG_PATH"'",
            "proto_port": '"$INTERNAL_PORT"',
            "metrics_port": '"$METRICS_PORT"',
+           "title": "'"$TITLE"'",
            "constant_node_data_obj": {
                "node_hop_start": '"$RANGE_START"',
                "node_hop_end": '"$RANGE_END"'

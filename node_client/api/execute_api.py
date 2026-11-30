@@ -81,7 +81,7 @@ async def get_metrics(
                 f"\033[35m[Metrics]\033[0m Сбор метрик API-скриптом | node_proto_id: \033[33m{body.node_proto_id}\033[0m",
                 request=request,
             )
-            raw = await call_core_api(api_script, '127.0.0.1', body.metrics_port, {})
+            raw = await call_core_api(api_script, '127.0.0.1', body.metrics_port)
             source = "api"
         except Exception as e:
             first_error = str(e)
