@@ -123,6 +123,10 @@ def run_s2(stand: Stand, node: Row, sub: Row, run_id: str, bound_at: datetime) -
         with packet_rules(stand, node["proto_port"], run_id) as comment:
             if node["template"].startswith("singbox-") and node["template"].endswith("-httpupgrade"):
                 logger.info("Для HTTPUpgrade этой ноды нужен клиент на ядре sing-box")
+            if node["template"].startswith("hysteria-"):
+                logger.info(
+                    "Для Hysteria2 обновите тестовую подписку в Happ. Для hopping держите соединение 60 секунд."
+                )
             print(
                 f"Готово к проверке — {node['title']}. "
                 + (

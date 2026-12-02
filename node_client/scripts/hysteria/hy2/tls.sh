@@ -36,6 +36,7 @@ find_free_port() {
 INTERNAL_PORT=$(find_free_port 8443)
 METRICS_PORT=$(find_free_port 10085)
 METRICS_TOKEN=$(openssl rand -hex 8)
+EMPTY_AUTH_PASSWORD=$(openssl rand -hex 32)
 
 log "1. Регистрация ноды в панели и получение node_proto_id..."
 
@@ -48,7 +49,7 @@ HTTP_CODE=$(curl -s -w "%{http_code}" -o "$REG_RESPONSE" -X POST "$PANEL_CALLBAC
            "proto_port": '"$INTERNAL_PORT"',
            "metrics_port": '"$METRICS_PORT"',
            "title": "'"$TITLE"'",
-           "metrics_command" : "curl \"http://127.0.0.1:'"$METRICS_PORT"'/traffic?auth='"$METRICS_TOKEN"'\"",           "title": "'"$TITLE"'",
+           "metrics_command": "curl -fsS -H \"Authorization: '"$METRICS_TOKEN"'\" \"http://127.0.0.1:'"$METRICS_PORT"'/traffic\"",
            "constant_node_data_obj": {
                "node_sni": "'"$DOMAIN"'",
                "node_proto_port": '"$INTERNAL_PORT"'
@@ -82,6 +83,11 @@ trafficStats:
   secret: "$METRICS_TOKEN"
 
 listen: :$INTERNAL_PORT
+
+auth:
+  type: userpass
+  userpass:
+    _reinar_unassigned: "$EMPTY_AUTH_PASSWORD"
 
 tls:
   cert: $CERT_PATH

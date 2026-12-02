@@ -29,6 +29,44 @@ def link_title(link: str) -> str:
     return unquote(link.partition("#")[2])
 
 
+def hysteria_checks(link: str, subscription: Row, sni: str, config: dict) -> list[dict]:
+    try:
+        uri = urlsplit(link)
+    except ValueError:
+        return [check("hysteria_uri", False, "Неверный URI Hysteria2")]
+    credentials = {"username": str(subscription["id"]), "password": str(subscription["uuid"])}
+    expected_auth = f"{credentials['username']}:{credentials['password']}"
+    server_auth = config.get("auth") or {}
+    query = parse_qsl(uri.query, keep_blank_values=True)
+    tls = [(key, value) for key, value in query if key in {"sni", "insecure"}]
+    obfs = [(key, value) for key, value in query if key in {"obfs", "obfs-password"}]
+    server_obfs = config.get("obfs") or {}
+    obfs_type = server_obfs.get("type", "")
+    expected_obfs = []
+    if obfs_type == "salamander":
+        expected_obfs = [("obfs", "salamander"), ("obfs-password", server_obfs["salamander"]["password"])]
+    return [
+        check("hysteria_uri", uri.scheme in {"hy2", "hysteria2"}, uri.scheme),
+        check(
+            "hysteria_auth",
+            unquote(uri.netloc.rpartition("@")[0]) == expected_auth
+            and server_auth.get("type") == "userpass"
+            and credentials in server_auth.get("users", []),
+            "Учетные данные подписки сверены с userpass",
+        ),
+        check(
+            "hysteria_tls",
+            bool(sni) and sorted(tls) in ([("sni", sni)], [("insecure", "0"), ("sni", sni)]),
+            "SNI и проверка сертификата",
+        ),
+        check(
+            "hysteria_obfs",
+            obfs_type in {"", "salamander"} and sorted(obfs) == expected_obfs,
+            "Параметры обфускации сверены с конфигом",
+        ),
+    ]
+
+
 def structural_checks(link: str, port: int, hop_range: tuple[int, int] | None = None) -> list[dict]:
     decoded = unquote(link.split("#", 1)[0])
     checks = [check("placeholders", "{" not in decoded and "}" not in decoded, "Шаблонные скобки")]
@@ -140,6 +178,8 @@ def run_s15(stand: Stand, service: SubService, node: Row, template: Row, subscri
     if len(matched) == expected_links == 1:
         result["link"] = matched[0]
         checks.extend(structural_checks(matched[0], latest["proto_port"], hop_range))
+        if template_title.startswith("hysteria-"):
+            checks.extend(hysteria_checks(matched[0], subscription, params.get("node_sni", ""), data))
     if native_awg or template_title.startswith("singbox-wg-ipv6"):
         profiles = service.profiles(subscription["b64_id"])
         matched_profiles = [item["config"] for item in profiles if item["title"] == latest["title"]]

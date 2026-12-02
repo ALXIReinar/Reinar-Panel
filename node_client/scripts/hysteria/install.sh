@@ -1,5 +1,5 @@
 #!/bin/bash
-set -e
+set -eo pipefail
 
 if [ "$EUID" -ne 0 ]; then
   echo "Ошибка: Скрипт должен быть запущен с правами root."
@@ -20,7 +20,8 @@ esac
 
 echo "3. Скачивание актуальной версии Hysteria 2..."
 # Получаем прямую ссылку на бинарник последней версии с GitHub
-LATEST_URL=$(curl -s https://api.github.com/repos/apernet/hysteria/releases/latest | grep "browser_download_url.*linux-$HY_ARCH\"" | cut -d : -f 2,3 | tr -d \" | tr -d ' ')
+LATEST_URL=$(curl -fsSL https://api.github.com/repos/apernet/hysteria/releases/latest |
+    jq -r --arg asset "hysteria-linux-$HY_ARCH" '.assets[] | select(.name == $asset) | .browser_download_url')
 
 if [ -z "$LATEST_URL" ]; then
     echo "Ошибка: Не удалось получить ссылку на скачивание."

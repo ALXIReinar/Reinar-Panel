@@ -66,6 +66,7 @@ find_free_port_range() {
 INTERNAL_PORT=$(find_free_port 8443)
 METRICS_PORT=$(find_free_port 10085)
 METRICS_TOKEN=$(openssl rand -hex 8)
+EMPTY_AUTH_PASSWORD=$(openssl rand -hex 32)
 
 # Ищем свободный диапазон для хоппинга
 read RANGE_START RANGE_END <<< $(find_free_port_range)
@@ -80,10 +81,10 @@ HTTP_CODE=$(curl -s -w "%{http_code}" -o "$REG_RESPONSE" -X POST "$PANEL_CALLBAC
      -d '{
            "proto_id": "'"$PROTO_ID"'",
            "node_id": "'"$NODE_ID"'",
-           "config_path": "'"$CONFIG_PATH"'",
            "proto_port": '"$INTERNAL_PORT"',
            "metrics_port": '"$METRICS_PORT"',
-           "metrics_command" : "curl \"http://127.0.0.1:'"$METRICS_PORT"'/traffic?auth='"$METRICS_TOKEN"'\"",           "title": "'"$TITLE"'",
+           "metrics_command": "curl -fsS -H \"Authorization: '"$METRICS_TOKEN"'\" \"http://127.0.0.1:'"$METRICS_PORT"'/traffic\"",
+           "title": "'"$TITLE"'",
            "constant_node_data_obj": {
                "node_hop_start": '"$RANGE_START"',
                "node_hop_end": '"$RANGE_END"',
@@ -116,6 +117,11 @@ trafficStats:
   secret: "$METRICS_TOKEN"
 
 listen: :$INTERNAL_PORT
+
+auth:
+  type: userpass
+  userpass:
+    _reinar_unassigned: "$EMPTY_AUTH_PASSWORD"
 
 tls:
   cert: $CERT_PATH
