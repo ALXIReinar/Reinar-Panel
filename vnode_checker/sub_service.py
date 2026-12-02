@@ -20,6 +20,21 @@ class SubService:
         self.url = url
         self.http = http
 
-    def links(self, token: str) -> list[str]:
+    def links(self, token: str, output_format: str = "happ") -> list[str]:
         path = f"/api/v1/public/sub/{quote(token, safe='')}"
-        return decode_sub(self.http.response("GET", self.url, path).text)
+        response = self.http.response("GET", self.url, path, params={"format": output_format})
+        return decode_sub(response.text)
+
+    def profiles(self, token: str) -> list[dict]:
+        path = f"/api/v1/public/sub/{quote(token, safe='')}"
+        response = self.http.response("GET", self.url, path, params={"format": "conf"})
+        data = response.json()
+        if not isinstance(data, list) or any(
+            not isinstance(item, dict)
+            or not isinstance(item.get("title"), str)
+            or not isinstance(item.get("config"), str)
+            or type(item.get("sub_node_id")) is not int
+            for item in data
+        ):
+            raise ValueError("Саб-сервис вернул профили в неверном формате")
+        return data

@@ -22,6 +22,7 @@ esac
 
 bin_dir="${DESTDIR:-}/usr/local/bin"
 config_dir="${DESTDIR:-}/etc/sing-box/configs"
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 if [[ -z "${DESTDIR:-}" && "$EUID" -ne 0 ]]; then
     echo "Для установки запустите скрипт с правами root." >&2
     exit 1
@@ -48,15 +49,17 @@ curl -fsSL --retry 3 "https://go.dev/dl/go$GO_VERSION.linux-$go_arch.tar.gz" -o 
 tar -xzf "$work_dir/sing-box.tar.gz" -C "$work_dir"
 tar -xzf "$work_dir/go.tar.gz" -C "$work_dir"
 
-echo "Собираем sing-box с поддержкой V2Ray API."
+echo "Собираем sing-box с V2Ray API и метриками пользователей WireGuard."
 (
     cd "$work_dir/sing-box-$SING_BOX_VERSION"
+    patch --batch --forward -p1 < "$script_dir/wireguard-peer-metrics.patch"
     tags=$(cat release/DEFAULT_BUILD_TAGS_OTHERS)
     ldflags=$(cat release/LDFLAGS)
     CGO_ENABLED=0 GOOS=linux GOARCH="$go_arch" GOTOOLCHAIN=local \
-        "$work_dir/go/bin/go" build -mod=readonly -trimpath -buildvcs=false \
+        GOCACHE="$work_dir/cache" GOMODCACHE="$work_dir/mod" \
+        "$work_dir/go/bin/go" build -mod=readonly -modcacherw -trimpath -buildvcs=false \
         -tags "$tags,with_v2ray_api" \
-        -ldflags "$ldflags -X github.com/sagernet/sing-box/constant.Version=$SING_BOX_VERSION -s -w" \
+        -ldflags "$ldflags -X github.com/sagernet/sing-box/constant.Version=$SING_BOX_VERSION-reinar -s -w" \
         -o "$work_dir/sing-box" ./cmd/sing-box
 )
 

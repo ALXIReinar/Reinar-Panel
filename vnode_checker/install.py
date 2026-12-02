@@ -22,6 +22,7 @@ def install(steps: list[InstallStep], directory: Path, timeout: int) -> Installa
     stdout = directory / "install.stdout.txt"
     stderr = directory / "install.stderr.txt"
     environment = {key: os.environ[key] for key in ("PATH", "HOME", "LANG", "LC_ALL") if key in os.environ}
+    environment["DEBIAN_FRONTEND"] = "noninteractive"
     with stdout.open("wb") as out, stderr.open("wb") as err:
         with subprocess.Popen(
             ["bash", "-c", render_session(steps)],

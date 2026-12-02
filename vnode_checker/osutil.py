@@ -33,11 +33,17 @@ class OperatingSystem:
         return dict(line.split("=", 1) for line in result.splitlines() if "=" in line)
 
     def stable(self, unit: str, window: int) -> tuple[bool, dict]:
-        properties = ("ActiveState", "MainPID", "NRestarts")
+        properties: tuple[str, ...] = ("ActiveState", "MainPID", "NRestarts")
+        oneshot = unit.startswith("awg-quick@")
+        if oneshot:
+            properties += ("SubState", "Result", "ActiveEnterTimestampMonotonic")
         before = self.show(unit, *properties)
         time.sleep(window)
         after = self.show(unit, *properties)
-        stable = before == after and after.get("ActiveState") == "active" and int(after.get("MainPID", 0)) > 0
+        running = int(after.get("MainPID", 0)) > 0
+        if oneshot:
+            running = after.get("SubState") == "exited" and after.get("Result") == "success"
+        stable = before == after and after.get("ActiveState") == "active" and running
         return stable, {"before": before, "after": after, "seconds": window}
 
     def listeners(self) -> list[Listener]:

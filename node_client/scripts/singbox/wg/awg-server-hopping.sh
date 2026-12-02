@@ -40,13 +40,15 @@ find_free_port_range() {
     local range_size=100
     local start_port=20000
     local max_port=60000
+    local used_ports
+    used_ports=$(ss -Hlntu | awk '{sub(/^.*:/, "", $5); print $5}')
 
     while [ $start_port -le $max_port ]; do
         local end_port=$((start_port + range_size - 1))
         local busy=0
 
         for p in $(seq $start_port $end_port); do
-            if ss -lntu | awk '{print $4}' | grep -q ":$p$"; then
+            if grep -Fxq "$p" <<< "$used_ports"; then
                 busy=1
                 break
             fi
@@ -60,14 +62,14 @@ find_free_port_range() {
         start_port=$((start_port + range_size))
     done
 
-    # Fallback, если всё занято
-    echo "20000 20099"
+    log "Ошибка: нет свободного диапазона портов для hopping."
+    return 1
 }
 
 # Функция поиска свободного порта
 find_free_port() {
     local port=$1
-    while ss -lntu | awk '{print $4}' | grep -q ":$port$"; do
+    while [[ -n $(ss -Hlntu "sport = :$port") ]]; do
         port=$((port + 1))
     done
     echo $port
@@ -89,32 +91,43 @@ WG_PUBLIC_KEY=$(echo "$WG_KEYS" | grep PublicKey | awk '{print $2}')
 NODE_HASH_SALT=$(openssl rand -base64 12)
 
 # Ищем свободный диапазон для хоппинга
-# shellcheck disable=SC2046
-# shellcheck disable=SC2162
-read RANGE_START RANGE_END <<< $(find_free_port_range)
+HOP_RANGE=$(find_free_port_range) || exit 1
+read -r RANGE_START RANGE_END <<< "$HOP_RANGE"
 
 
 log "Выделен порт для AmneziaWG: $AWG_PORT"
 log "Выделен диапазон портов для Port Hopping: ${RANGE_START}-${RANGE_END}"
 
+REGISTER_BODY=$(jq -n \
+    --argjson proto_id "$PROTO_ID" \
+    --argjson node_id "$NODE_ID" \
+    --argjson proto_port "$AWG_PORT" \
+    --argjson metrics_port "$METRICS_PORT" \
+    --arg title "$TITLE" \
+    --arg subnet_key "node_ipv${IP_VERSION}_subnet" \
+    --arg subnet "$IP_ADDR" \
+    --arg public_key "$WG_PUBLIC_KEY" \
+    --arg salt "$NODE_HASH_SALT" \
+    --argjson hop_start "$RANGE_START" \
+    --argjson hop_end "$RANGE_END" \
+    '{
+        proto_id: $proto_id,
+        node_id: $node_id,
+        proto_port: $proto_port,
+        metrics_port: $metrics_port,
+        title: $title,
+        constant_node_data_obj: {
+            ($subnet_key): $subnet,
+            node_public_key: $public_key,
+            node_hash_salt: $salt,
+            node_hop_start: $hop_start,
+            node_hop_end: $hop_end
+        }
+    }')
 REG_RESPONSE=$(mktemp)
 HTTP_CODE=$(curl -s -w "%{http_code}" -o "$REG_RESPONSE" -X POST "$PANEL_CALLBACK_URL" \
      -H "Content-Type: application/json" \
-     -d '{
-           "proto_id": '"$PROTO_ID"',
-           "node_id": '"$NODE_ID"',
-           "proto_port": '"$AWG_PORT"',
-           "metrics_command": "sing-box api stats -server 127.0.0.1:{}",
-           "metrics_port": '"$METRICS_PORT"',
-           "title": "'"$TITLE"'",
-           "constant_node_data_obj": {
-               "node_ipv'"$IP_VERSION"'_subnet": "'"$IP_ADDR"'",
-               "node_public_key": "'"$WG_PUBLIC_KEY"'",
-               "node_hop_start": '"$RANGE_START"',
-               "node_hop_end": '"$RANGE_END"',
-               "node_hash_salt": '"$NODE_HASH_SALT"'
-           }
-         }')
+     -d "$REGISTER_BODY")
 
 if [ "$HTTP_CODE" -ne 200 ]; then
     log "\033[31mОшибка регистрации (HTTP $HTTP_CODE): $(cat "$REG_RESPONSE")\033[0m"
@@ -129,18 +142,8 @@ rm -f "$REG_RESPONSE"
 log "Назначен NODE_PROTO_ID: $NODE_PROTO_ID"
 
 
-# shellcheck disable=SC1073
-# shellcheck disable=SC1072
-# shellcheck disable=SC1009
-if [ "$IP_VERSION" --eq 4]; then
-  SYSTEMD_PRE_START="+${IPTABLES_BIN} -t nat -A PREROUTING -p udp --dport ${RANGE_START}:${RANGE_END} -j REDIRECT --to-ports ${AWG_PORT}"
-  SYSTEMD_POST_DOWN="+-${IPTABLES_BIN} -t nat -D PREROUTING -p udp --dport ${RANGE_START}:${RANGE_END} -j REDIRECT --to-ports ${AWG_PORT}"
-fi
-
-if [ "$IP_VERSION" --eq 6]; then
-  SYSTEMD_PRE_START="+${IP6TABLES_BIN} -t nat -A PREROUTING -p udp --dport ${RANGE_START}:${RANGE_END} -j REDIRECT --to-ports ${AWG_PORT}"
-  SYSTEMD_POST_DOWN="+-${IP6TABLES_BIN} -t nat -D PREROUTING -p udp --dport ${RANGE_START}:${RANGE_END} -j REDIRECT --to-ports ${AWG_PORT}"
-fi
+# Семейство публичного адреса независимо от адреса внутри туннеля.
+HOP_RULE="-p udp --dport ${RANGE_START}:${RANGE_END} -m addrtype --dst-type LOCAL -j REDIRECT --to-ports $AWG_PORT"
 
 # --- 2. ГЕНЕРАЦИЯ ПАРАМЕТРОВ ОБФУСКАЦИИ (AWG) ---
 # Генерируем уникальный профиль маскировки для каждой ноды
@@ -171,20 +174,18 @@ cat <<EOF > "$CONFIG_PATH"
       "stats": {
         "enabled": true,
         "inbounds": [
-          "wg-in"
+          "awg-in"
         ],
         "users": []
       }
     }
   },
-  "inbounds": [
+  "endpoints": [
     {
-      "type": "wireguard",
-      "tag": "wg-in",
-      "listen": "::",
+      "type": "awg",
+      "tag": "awg-in",
       "listen_port": $AWG_PORT,
-      "system": false,
-      "local_address": [
+      "address": [
         "$IP_ADDR"
       ],
       "private_key": "$WG_PRIVATE_KEY",
@@ -194,10 +195,10 @@ cat <<EOF > "$CONFIG_PATH"
       "jmax": $JMAX,
       "s1": $S1,
       "s2": $S2,
-      "h1": $H1,
-      "h2": $H2,
-      "h3": $H3,
-      "h4": $H4
+      "h1": "$H1",
+      "h2": "$H2",
+      "h3": "$H3",
+      "h4": "$H4"
     }
   ],
   "outbounds": [
@@ -228,8 +229,10 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
 NoNewPrivileges=true
 ExecStart=$SINGBOX_BIN run -c $CONFIG_PATH
-ExecStartPre=${SYSTEMD_PRE_START}
-ExecStopPost=${SYSTEMD_POST_DOWN}
+ExecStartPre=+${IPTABLES_BIN} -w -t nat -A PREROUTING ${HOP_RULE}
+ExecStartPre=+${IP6TABLES_BIN} -w -t nat -A PREROUTING ${HOP_RULE}
+ExecStopPost=+-${IPTABLES_BIN} -w -t nat -D PREROUTING ${HOP_RULE}
+ExecStopPost=+-${IP6TABLES_BIN} -w -t nat -D PREROUTING ${HOP_RULE}
 Restart=on-failure
 RestartPreventExitStatus=23
 LimitNPROC=10000

@@ -1,6 +1,7 @@
 import re
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 from vnode_checker.config import Config
 from vnode_checker.db import Database, Row
@@ -17,6 +18,9 @@ class PreconditionFailed(RuntimeError):
 
 def unit_name(node: Row) -> str:
     name = node.get("service_name")
+    if isinstance(name, str) and (match := re.fullmatch(r"awg-quick@(awg[0-9]+)\.service", name)):
+        if node.get("config_path") == str(Path("/etc/amnezia/amneziawg") / f"{match[1]}.conf"):
+            return name
     if not isinstance(name, str) or not re.fullmatch(rf"reinar-[a-z0-9]+-{node['id']}", name):
         raise ValueError(f"Некорректное имя unit для ноды {node['id']}")
     return name

@@ -8,7 +8,13 @@ from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parent
 REPO = ROOT.parent
-CORE_BINARIES = {"xray": "/usr/local/bin/xray", "singbox": "/usr/local/bin/sing-box"}
+CORE_BINARIES = {
+    "xray": "/usr/local/bin/xray",
+    "singbox": "/usr/local/bin/sing-box",
+    "singbox-awg": "/usr/local/bin/sing-box-awg",
+    "amneziawg": "/usr/bin/awg",
+    "hysteria": "/usr/local/bin/hysteria",
+}
 
 
 @dataclass(frozen=True)

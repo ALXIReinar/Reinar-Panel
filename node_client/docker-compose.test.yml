@@ -3,7 +3,7 @@ name: test_reinar_panel_node_client
 services:
   pg_db:
     image: postgres:16
-    container_name: pg_db
+    container_name: pg_db_node_client
     environment:
       - POSTGRES_USER=${PG_ADMIN}
       - POSTGRES_PASSWORD=${PG_ADMIN_PASSWORD}
@@ -28,7 +28,7 @@ services:
     command: sh -c "alembic -c web/alembic.ini upgrade head && python web/db/seed_data.py"
 #    command: sh -c "sleep 300 && alembic -c web/alembic.ini upgrade head && python web/db/seed_data.py" # ДЛЯ ДЕБАГА. Позволяет рассмотреть ФС контейнера
     image: reinar_panel/web_service:latest
-    container_name: web-db-migrations
+    container_name: web-db-migrations_node_client
     environment:
       - PG_DB=test_${PG_DB}
       - PG_ADMIN=${PG_ADMIN}

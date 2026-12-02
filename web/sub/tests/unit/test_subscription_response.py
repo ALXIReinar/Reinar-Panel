@@ -1,7 +1,8 @@
 import base64
 import json
+from configparser import ConfigParser
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import pytest
 
@@ -35,7 +36,7 @@ def seed_templates():
     return {template["title"]: template for template in json.loads(path.read_bytes())["proto_templates"]}
 
 
-async def prepare_link(template, inbound, subscription_client):
+async def prepare_location(template, inbound):
     ok, user_obj = create_vpn_like_user(
         user_uuid=TEST_UUID,
         user_sub_id=14,
@@ -44,7 +45,7 @@ async def prepare_link(template, inbound, subscription_client):
         constant_node_data_obj={"sub_link_grpc_mode": "gun", "sub_link_fp": "chrome"},
     )
     assert ok, user_obj
-    ok, link = await ScriptExecutor.executing_link_processing(
+    ok, variants = await ScriptExecutor.executing_link_processing(
         sub_prepare_script=template["sub_prepare_script"],
         required_libs=template["sub_required_libs"],
         user_obj=user_obj,
@@ -53,10 +54,9 @@ async def prepare_link(template, inbound, subscription_client):
             "n_address": "vpn.example",
             "n_title": quote("Тестовая нода"),
         },
-        subscription_client=subscription_client,
     )
-    assert ok, link
-    return normalize_url(link)
+    assert ok, variants
+    return variants
 
 
 def karing_outbound(link):
@@ -73,7 +73,8 @@ def karing_outbound(link):
 async def test_vmess_grpc_template_builds_client_link(seed_templates, title):
     template = seed_templates[title]
     inbound = VMESS_INBOUND_CONFIGS[title]
-    karing = await prepare_link(template, inbound, "karing")
+    links = (await prepare_location(template, inbound))["config_link"]
+    karing = normalize_url(links["karing"])
     assert karing_outbound(karing) == {
         "type": "vmess",
         "tag": "Тестовая нода",
@@ -85,7 +86,7 @@ async def test_vmess_grpc_template_builds_client_link(seed_templates, title):
         "tls": {"enabled": True, "server_name": "tls.example"},
         "transport": {"type": "grpc", "service_name": "vmess-service"},
     }
-    happ = await prepare_link(template, inbound, "happ")
+    happ = normalize_url(links["default"])
     assert happ.startswith("vmess://")
     config = json.loads(base64.b64decode(happ.removeprefix("vmess://"), validate=True))
     assert (config["net"], config["path"], config["type"], config["scy"]) == ("grpc", "vmess-service", "gun", "auto")
@@ -99,7 +100,8 @@ async def test_trojan_httpupgrade_template_builds_client_link(seed_templates):
         "tls": {"server_name": "tls.example"},
         "transport": {"type": "httpupgrade", "path": "/trojan-check"},
     }
-    karing = await prepare_link(template, inbound, "karing")
+    links = (await prepare_location(template, inbound))["config_link"]
+    karing = normalize_url(links["karing"])
     assert karing_outbound(karing) == {
         "type": "trojan",
         "tag": "Тестовая нода",
@@ -113,8 +115,107 @@ async def test_trojan_httpupgrade_template_builds_client_link(seed_templates):
         },
         "transport": {"type": "httpupgrade", "path": "/trojan-check", "host": "tls.example"},
     }
-    happ = await prepare_link(template, inbound, "happ")
+    happ = normalize_url(links["default"])
     uri = urlsplit(happ)
     assert uri.scheme == "trojan"
     assert uri.username == TEST_UUID
     assert parse_qs(uri.query)["path"] == ["/trojan-check"]
+
+
+@pytest.mark.parametrize(
+    ("title", "network", "address", "allowed_ips", "has_link"),
+    [
+        ("singbox-awg-ipv4", "10.0.0.0/24", "10.0.0.15/32", "0.0.0.0/0", True),
+        ("amneziawg-awg-ipv6", "fd42::/64", "fd42::e/128", "::/0", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_awg_template_builds_native_profile(seed_templates, title, network, address, allowed_ips, has_link):
+    template = seed_templates[title]
+    awg = {"Jc": 4, "Jmin": 40, "Jmax": 700, "S1": 20, "S2": 21, "H1": 101, "H2": 102, "H3": 103, "H4": 104}
+    node = {
+        "Interface": {"ListenPort": 51820} | awg,
+        "endpoints": [{"listen_port": 51820} | {key.lower(): value for key, value in awg.items()}],
+    }
+    public_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE="
+    family = "ipv4" if has_link else "ipv6"
+    ok, variants = await ScriptExecutor.executing_link_processing(
+        sub_prepare_script=template["sub_prepare_script"],
+        required_libs=template["sub_required_libs"],
+        user_obj={
+            **template["constant_user_data_obj"],
+            "user_uuid": TEST_UUID,
+            "user_sub_id": 14,
+            "node_public_key": public_key,
+            f"node_{family}_subnet": network,
+        },
+        config_link={
+            "conf_url": render_config_link_for_test(template["url_tmp"], node),
+            "n_address": "2001:db8::1",
+            "n_title": "test",
+        },
+    )
+    assert ok, variants
+    conf = ConfigParser(interpolation=None)
+    conf.read_string(variants["conf"])
+    assert conf["Interface"]["Address"] == address
+    assert {key: conf["Interface"][key] for key in awg} == {key: str(value) for key, value in awg.items()}
+    assert conf["Peer"]["PublicKey"] == public_key
+    assert conf["Peer"]["Endpoint"] == "[2001:db8::1]:51820"
+    assert conf["Peer"]["AllowedIPs"] == allowed_ips
+    assert len(base64.b64decode(conf["Interface"]["PrivateKey"], validate=True)) == 32
+    assert len(base64.b64decode(conf["Peer"]["PresharedKey"], validate=True)) == 32
+    assert set(variants["config_link"]) == ({"hiddify"} if has_link else set())
+    if has_link:
+        uri = urlsplit(variants["config_link"]["hiddify"])
+        assert uri.username is not None
+        assert unquote(uri.username) == conf["Interface"]["PrivateKey"]
+        assert parse_qs(uri.query)["preshared_key"] == [conf["Peer"]["PresharedKey"]]
+
+
+@pytest.mark.parametrize("suffix", ["", "-warp", "-hopping", "-hopping-warp"])
+@pytest.mark.asyncio
+async def test_singbox_ipv6_wg_provides_native_profile(seed_templates, suffix):
+    template = seed_templates[f"singbox-wg-ipv6{suffix}"]
+    public_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE="
+    ok, variants = await ScriptExecutor.executing_link_processing(
+        sub_prepare_script=template["sub_prepare_script"],
+        required_libs=template["sub_required_libs"],
+        user_obj={
+            **template["constant_user_data_obj"],
+            "user_uuid": TEST_UUID,
+            "user_sub_id": 14,
+            "node_public_key": public_key,
+            "node_ipv6_subnet": "fd42::/64",
+            "node_hop_start": 20142,
+            "node_hop_end": 20142,
+        },
+        config_link={
+            "conf_url": render_config_link_for_test(template["url_tmp"], {"endpoints": [{"listen_port": 51820}]}),
+            "n_address": "2001:db8::1",
+            "n_title": "test",
+        },
+    )
+    assert ok, variants
+    assert "conf" in variants
+    assert not variants.get("config_link")
+    conf = ConfigParser(interpolation=None)
+    conf.read_string(variants["conf"])
+    endpoint = "[2001:db8::1]:20142" if "hopping" in suffix else "[2001:db8::1]:51820"
+    assert dict(conf["Interface"]) == {
+        "privatekey": "zugjB+atVNkO70NcrQgcz1kPXMOiK7XvOUEJHXgfzRQ=",
+        "address": "fd42::e/128",
+        "dns": "2606:4700:4700::1111",
+    }
+    assert dict(conf["Peer"]) == {
+        "publickey": public_key,
+        "presharedkey": {
+            "": "LazP2QEDajVRJEvdivJ0G9UMnrKM+jrESF1FBDpi/IA=",
+            "-warp": "SDjIAhbcmlUQRKNYMXzWqb31uYZmI5fOyPs0/Puk6Qs=",
+            "-hopping": "3p95GBvQ5DqMhAufOoQqQAFvoy/ed6CAQABzxeqvm4Q=",
+            "-hopping-warp": "Fqsn3rec03n1HrPxvjZ2iTorriXaKBUTStenwwvp3bw=",
+        }[suffix],
+        "endpoint": endpoint,
+        "allowedips": "::/0",
+        "persistentkeepalive": "25",
+    }

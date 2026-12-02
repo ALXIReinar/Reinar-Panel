@@ -5,7 +5,7 @@
 - Компилируются без ошибок
 - Выполняются без exceptions
 - Заменяют все плейсхолдеры (нет фигурных скобок в результате)
-- Возвращают валидную строку
+- Возвращают готовые ссылки и/или нативный профиль по контракту
 
 Использует реальные скрипты из БД, mock конфиги, и настоящую generate_link_from_json.
 
@@ -20,6 +20,7 @@ import uuid as uuid_lib
 
 from web.sub.api.handlers.prepare_func import create_vpn_like_user, normalize_url
 from web.sub.sandbox.script_executor import ScriptExecutor
+from web.sub.schemas.subscription_schema import PreparedLocation
 from web.sub.tests.utils.prepare_sub_helpers import (
     extract_jinja_placeholders,
     generate_mock_node_config,
@@ -111,33 +112,13 @@ async def test_sub_prepare_script_execution(sub_prepare_infrastructure):
                     }
                 )
                 continue
-            # 6.1. Применяем normalize_url() как в production (sub_api.py)
-            # Это кодирует query параметры и защищает от двойного кодирования
-            try:
-                output = normalize_url(output)
-            except Exception as e:
-                errors.append(
-                    {
-                        'template': template['title'],
-                        'step': 'normalize_url',
-                        'error': f"{type(e).__name__}: {str(e)}",
-                        'raw_output': output[:300],
-                    }
-                )
-                continue
-            # Теперь output это результат выполнения скрипта (str) + normalize_url
-
-            # 6.2. Проверка что result - строка
-            if not isinstance(output, str):
-                errors.append(
-                    {
-                        'template': template['title'],
-                        'step': 'validate_result_type',
-                        'error': f"Expected str, got {type(output).__name__}",
-                        'result': str(output)[:200],
-                    }
-                )
-                continue
+            variants = PreparedLocation.model_validate(output)
+            links = [normalize_url(link) for link in variants.config_link.values() if link is not None]
+            assert links or variants.conf, 'Шаблон не выдал ни одного варианта'
+            if variants.conf:
+                assert variants.conf.startswith('[Interface]\n')
+                assert '\n[Peer]\n' in variants.conf
+            output = '\n'.join([*links, variants.conf or ''])
             # 6.3. Проверка что нет одиночных фигурных скобок (все плейсхолдеры заменены)
             # ВАЖНО: двойные {{ }} в Jinja2 это нормально, проверяем только одиночные { }
             single_brace_pattern = r'(?<!\{)\{(?!\{)[^}]*\}(?!\})'
@@ -154,7 +135,7 @@ async def test_sub_prepare_script_execution(sub_prepare_infrastructure):
                 continue
             # 6.4. Warning: проверка наличия схемы протокола (не критично)
             # Типичные схемы: vless://, vmess://, ss://, trojan://, hysteria2://, и т.д.
-            if '://' not in output:
+            if any('://' not in link for link in links):
                 warnings.append(
                     {
                         'template': template['title'],
@@ -287,7 +268,7 @@ async def test_sub_prepare_no_double_encoding(sub_prepare_infrastructure):
                 # Пропускаем если не смогли создать user_obj
                 continue
             # 3. Выполняем prepare_sub с dict config_link
-            success, final_link = await ScriptExecutor.executing_link_processing(
+            success, output = await ScriptExecutor.executing_link_processing(
                 sub_prepare_script=template['sub_prepare_script'],
                 required_libs=template['sub_required_libs'],
                 user_obj=user_super_obj,
@@ -299,7 +280,10 @@ async def test_sub_prepare_no_double_encoding(sub_prepare_infrastructure):
                 continue
             # 3.1. Применяем normalize_url() как в production (sub_api.py)
             try:
-                final_link = normalize_url(final_link)
+                variants = PreparedLocation.model_validate(output)
+                final_link = '\n'.join(
+                    normalize_url(link) for link in variants.config_link.values() if link is not None
+                )
             except Exception:
                 # Пропускаем если normalize_url провалился
                 # (это проверяется в основном тесте)

@@ -65,10 +65,16 @@ async def test_client(test_app, db_pool, sub_api_seed):
 class TestGetSubEndpoint:
     """Integration тесты для GET /sub/{b64_id}"""
 
-    async def test_get_sub_passes_client_to_template_that_requests_it(self, test_client, sub_api_seed, db_pool):
+    async def test_get_sub_selects_template_variant(self, test_client, sub_api_seed, db_pool):
         vnode_id = sub_api_seed['vnode_id_10']
+        profile = '[Interface]\nAddress = 10.0.0.2/32\n\n[Peer]\nEndpoint = vpn.example:443\n'
         async with db_pool.acquire() as conn:
-            original_id = await conn.fetchval('SELECT tmp_id FROM nodes_protocols WHERE id = $1', vnode_id)
+            node = await conn.fetchrow('SELECT tmp_id, title FROM nodes_protocols WHERE id = $1', vnode_id)
+            sub_node_id = await conn.fetchval(
+                'SELECT id FROM vnodes_sub_plans WHERE sub_plan_id = $1 AND node_proto_id = $2',
+                sub_api_seed['plan_id'],
+                vnode_id,
+            )
             template_id = await conn.fetchval(
                 """
                 INSERT INTO proto_templates
@@ -80,21 +86,45 @@ class TestGetSubEndpoint:
                 {'user_uuid': '{USER_UUID}'},
                 {},
                 (
-                    'def prepare_sub(user_obj, config_link, n_address, n_title, *, subscription_client=""):\n'
-                    '    return f"test://rendered?client={subscription_client}"\n'
+                    'def prepare_sub(user_obj, config_link, n_address, n_title):\n'
+                    '    return {"config_link": {"default": "test://default", "karing": "test://karing", '
+                    f'"hiddify": None}}, "conf": {profile!r}}}\n'
                 ),
             )
             try:
                 await conn.execute('UPDATE nodes_protocols SET tmp_id = $1 WHERE id = $2', template_id, vnode_id)
-                sub_id = sub_api_seed['active_user']['b64_id']
-                for user_agent, client in [('  Karing/1.2.26 platform/ios  ', 'karing'), ('Happ/1.0', 'happ')]:
-                    response = await test_client.get(f'/api/v1/public/sub/{sub_id}', headers={'User-Agent': user_agent})
+                path = f"/api/v1/public/sub/{sub_api_seed['active_user']['b64_id']}"
+                for query, user_agent, expected in [
+                    ('', '  Karing/1.2.26 platform/ios  ', 'test://karing'),
+                    ('', '', 'test://default'),
+                    ('', 'Mozilla/5.0', 'test://default'),
+                    ('?format=happ', 'Karing/1.2.26', 'test://default'),
+                    ('?format=hiddify', 'Happ/1.0', None),
+                ]:
+                    response = await test_client.get(path + query, headers={'User-Agent': user_agent})
                     assert response.status_code == 200
                     links = base64.b64decode(response.content, validate=True).decode().splitlines()
-                    assert f'test://rendered?client={client}' in links
+                    assert [link for link in links if link.startswith('test://')] == ([expected] if expected else [])
                     assert any(link.startswith('vless://') for link in links)
+                for query, user_agent in [
+                    ('?format=conf', 'Happ/1.0'),
+                    ('?format=amneziawg', 'Karing/1.2.26'),
+                    ('', 'AmneziaWG/2.0'),
+                ]:
+                    response = await test_client.get(path + query, headers={'User-Agent': user_agent})
+                    assert response.status_code == 200
+                    assert response.json() == [{'sub_node_id': sub_node_id, 'title': node['title'], 'config': profile}]
+                assert (await test_client.get(path + '?format=unknown')).status_code == 422
+                await conn.execute(
+                    'UPDATE proto_templates SET sub_prepare_script = $1 WHERE id = $2',
+                    'def prepare_sub(*args):\n    return "test://legacy"\n',
+                    template_id,
+                )
+                response = await test_client.get(path)
+                assert response.status_code == 200
+                assert b'test://legacy' not in base64.b64decode(response.content)
             finally:
-                await conn.execute('UPDATE nodes_protocols SET tmp_id = $1 WHERE id = $2', original_id, vnode_id)
+                await conn.execute('UPDATE nodes_protocols SET tmp_id = $1 WHERE id = $2', node['tmp_id'], vnode_id)
                 await conn.execute('DELETE FROM proto_templates WHERE id = $1', template_id)
 
     async def test_get_sub_omits_infinite_expiry_only_for_karing(self, test_client, sub_api_seed, db_pool):
@@ -302,6 +332,9 @@ class TestGetSubEndpoint:
         # Должно быть столько же ссылок сколько видимых нод
         assert len(links) == nodes_count
         assert len(links) >= 2  # Минимум 2 ноды (vnode_id_10, vnode_id_11)
+        profiles = await test_client.get(f"/api/v1/public/sub/{b64_id}?format=conf")
+        assert profiles.status_code == 200
+        assert profiles.json() == []
 
     async def test_get_sub_nonexistent_b64_id(self, test_client):
         """Запрос с несуществующим b64_id"""
@@ -314,3 +347,5 @@ class TestGetSubEndpoint:
         decoded = base64.b64decode(response.content).decode()
         # Должны получить error messages
         assert "00000000-0000-0000-0000-000000000000" in decoded
+        conf_response = await test_client.get(f"/api/v1/public/sub/{fake_b64_id}?format=conf")
+        assert conf_response.status_code == 404

@@ -1,10 +1,12 @@
 import base64
 import json
+import time
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from flatten_json import flatten
 from jinja2 import Template
 
+from vnode_checker.amneziawg import profile_checks
 from vnode_checker.db import Row
 from vnode_checker.isolation import Stand, unit_name
 from vnode_checker.node_config import NodeConfig, leaves
@@ -61,7 +63,10 @@ def structural_checks(link: str, port: int, hop_range: tuple[int, int] | None = 
         host, uri_port = None, None
     if host and uri_port is not None:
         keys = [key for key, value in parse_qsl(uri.query, keep_blank_values=True) if not value]
-        checks.extend([check("query_values", not keys, keys), check("link_port", uri_port == port, uri_port)])
+        port_matches = uri_port == port
+        if scheme in {"wireguard", "awg"} and hop_range:
+            port_matches = hop_range[0] <= uri_port <= hop_range[1]
+        checks.extend([check("query_values", not keys, keys), check("link_port", port_matches, uri_port)])
         return checks
     checks.append(check("link_port", False, "Не удалось разобрать хост и порт"))
     return checks
@@ -74,7 +79,9 @@ def run_s15(stand: Stand, service: SubService, node: Row, template: Row, subscri
     before = stand.os.show(unit, "MainPID").get("MainPID")
     stand.panel.set_visible(node_id, True)
     stand.panel.add_vnode(stand.cfg.test_sub_plan_id, node_id)
-    data, waited = config.wait_user(subscription, True, stand.cfg.timeouts.bind_wait_s)
+    timeout = stand.cfg.timeouts.bind_wait_s
+    deadline = time.monotonic() + timeout
+    data, waited = config.wait_user(subscription, True, timeout)
     after = stand.os.show(unit, "MainPID").get("MainPID")
     checks = [
         check(
@@ -93,22 +100,55 @@ def run_s15(stand: Stand, service: SubService, node: Row, template: Row, subscri
     }
     if data is None:
         return result | stage(checks)
+    if config.is_awg:
+        peer = config.awg_peer(data, subscription["id"])
+        if peer is None:
+            raise RuntimeError("Пир исчез из конфига после привязки")
+        expected = [peer["PublicKey"], peer["AllowedIPs"]]
+        while True:
+            live = stand.os.run("awg", "show", config.path.stem, "allowed-ips").stdout
+            active = expected in [line.split() for line in live.splitlines()]
+            remaining = deadline - time.monotonic()
+            if active or remaining <= 0:
+                break
+            # Файл уже записан, а awg syncconf может ещё выполняться.
+            time.sleep(min(0.25, remaining))
+        checks.append(
+            check(
+                "awg_peer_active",
+                active,
+                "Пир загружен через awg syncconf" if active else f"Пир не появился в ядре за {timeout} с",
+            )
+        )
     latest = stand.db.vnode(node_id)
     if not latest:
         raise RuntimeError(f"Нода {node_id} исчезла из БД")
-    links = service.links(subscription["b64_id"])
+    template_title = template["title"]
+    native_awg = template_title.startswith(("amneziawg-", "singbox-awg-"))
+    wg_family = native_awg or template_title.startswith("singbox-wg-")
+    params = latest["constant_node_data_obj"] or {}
+    hop_range = (
+        (params["node_hop_start"], params["node_hop_end"])
+        if {"node_hop_start", "node_hop_end"} <= params.keys()
+        else None
+    )
+    links = service.links(subscription["b64_id"], "hiddify" if wg_family else "happ")
     by_title = [(link_title(link), link) for link in links]
     matched = [link for title, link in by_title if title == latest["title"]]
-    checks.append(check("subscription_link", len(matched) == 1, [title for title, _ in by_title]))
-    if len(matched) == 1:
+    expected_links = 0 if wg_family and "-ipv6" in template_title else 1
+    checks.append(check("subscription_link", len(matched) == expected_links, [title for title, _ in by_title]))
+    if len(matched) == expected_links == 1:
         result["link"] = matched[0]
-        params = latest["constant_node_data_obj"] or {}
-        hop_range = (
-            (params["node_hop_start"], params["node_hop_end"])
-            if {"node_hop_start", "node_hop_end"} <= params.keys()
-            else None
-        )
         checks.extend(structural_checks(matched[0], latest["proto_port"], hop_range))
+    if native_awg or template_title.startswith("singbox-wg-ipv6"):
+        profiles = service.profiles(subscription["b64_id"])
+        matched_profiles = [item["config"] for item in profiles if item["title"] == latest["title"]]
+        checks.append(check("subscription_conf", len(matched_profiles) == 1, latest["title"]))
+        if len(matched_profiles) == 1:
+            result["conf"] = matched_profiles[0]
+            checks.extend(
+                profile_checks(matched_profiles[0], latest["proto_port"], hop_range, require_awg_options=native_awg)
+            )
     rendered = Template(template["url_tmp"]).render(flatten(data, separator="___"))
     saved = latest["config_link"]
     checks.append(

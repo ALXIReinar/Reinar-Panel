@@ -4,7 +4,6 @@ import hashlib
 import importlib
 from collections import defaultdict
 from functools import lru_cache
-from inspect import Parameter, signature
 
 from web.sub.config_dir.config import env
 from web.sub.config_dir.logger_config import log_event
@@ -21,8 +20,6 @@ class ScriptExecutor:
         required_libs: str | None,
         user_obj: dict,
         config_link: dict,
-        *,
-        subscription_client: str = '',
     ):
         # 1. Формируем список БАЗОВЫХ разрешенных пакетов
         allowed_packages = {"json", "asyncio", "orjson", "re", "math", "jmespath", "flatten_json"}
@@ -92,15 +89,7 @@ class ScriptExecutor:
             if not callable(parse_func):
                 return False, "Функция 'prepare_sub' не найдена в скрипте."
 
-            client_param = signature(parse_func).parameters.get('subscription_client')
-            kwargs = (
-                {'subscription_client': subscription_client}
-                if client_param is not None and client_param.kind == Parameter.KEYWORD_ONLY
-                else {}
-            )
-            result = parse_func(
-                user_obj, config_link['conf_url'], config_link['n_address'], config_link['n_title'], **kwargs
-            )
+            result = parse_func(user_obj, config_link['conf_url'], config_link['n_address'], config_link['n_title'])
 
             if asyncio.iscoroutine(result):
                 result = await result

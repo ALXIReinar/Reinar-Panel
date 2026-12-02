@@ -13,7 +13,7 @@ import pytest  # noqa: F401, I001
 import base64
 import urllib.parse
 
-from web.sub.api.sub_api import (
+from web.sub.api.handlers.prepare_func import (
     error_messages_for_client,
     process2vpn_client_format,
 )

@@ -36,7 +36,7 @@ mkdir -p "$CONFIG_DIR"
 # Функция поиска свободного порта
 find_free_port() {
     local port=$1
-    while ss -lntu | awk '{print $4}' | grep -q ":$port$"; do
+    while [[ -n $(ss -Hlntu "sport = :$port") ]]; do
         port=$((port + 1))
     done
     echo $port
@@ -53,22 +53,32 @@ NODE_HASH_SALT=$(openssl rand -base64 12)
 
 log "Выделен порт для AmneziaWG: $AWG_PORT"
 
+REGISTER_BODY=$(jq -n \
+    --argjson proto_id "$PROTO_ID" \
+    --argjson node_id "$NODE_ID" \
+    --argjson proto_port "$AWG_PORT" \
+    --argjson metrics_port "$METRICS_PORT" \
+    --arg title "$TITLE" \
+    --arg subnet_key "node_ipv${IP_VERSION}_subnet" \
+    --arg subnet "$IP_ADDR" \
+    --arg public_key "$WG_PUBLIC_KEY" \
+    --arg salt "$NODE_HASH_SALT" \
+    '{
+        proto_id: $proto_id,
+        node_id: $node_id,
+        proto_port: $proto_port,
+        metrics_port: $metrics_port,
+        title: $title,
+        constant_node_data_obj: {
+            ($subnet_key): $subnet,
+            node_public_key: $public_key,
+            node_hash_salt: $salt
+        }
+    }')
 REG_RESPONSE=$(mktemp)
 HTTP_CODE=$(curl -s -w "%{http_code}" -o "$REG_RESPONSE" -X POST "$PANEL_CALLBACK_URL" \
      -H "Content-Type: application/json" \
-     -d '{
-           "proto_id": '"$PROTO_ID"',
-           "node_id": '"$NODE_ID"',
-           "proto_port": '"$AWG_PORT"',
-           "metrics_command": "sing-box api stats -server 127.0.0.1:{}",
-           "metrics_port": '"$METRICS_PORT"',
-           "title": "'"$TITLE"'",
-           "constant_node_data_obj": {
-               "node_public_key": "'"$WG_PUBLIC_KEY"'",
-               "node_ipv'"$IP_VERSION"'_subnet": "'"$IP_ADDR"'",
-               "node_hash_salt": '"$NODE_HASH_SALT"'
-           }
-         }')
+     -d "$REGISTER_BODY")
 
 if [ "$HTTP_CODE" -ne 200 ]; then
     log "\033[31mОшибка регистрации (HTTP $HTTP_CODE): $(cat "$REG_RESPONSE")\033[0m"
@@ -117,14 +127,12 @@ cat <<EOF > "$CONFIG_PATH"
       }
     }
   },
-  "inbounds": [
+  "endpoints": [
     {
-      "type": "wireguard",
+      "type": "awg",
       "tag": "awg-in",
-      "listen": "::",
       "listen_port": $AWG_PORT,
-      "system": false,
-      "local_address": [
+      "address": [
         "$IP_ADDR"
       ],
       "private_key": "$WG_PRIVATE_KEY",
@@ -134,10 +142,10 @@ cat <<EOF > "$CONFIG_PATH"
       "jmax": $JMAX,
       "s1": $S1,
       "s2": $S2,
-      "h1": $H1,
-      "h2": $H2,
-      "h3": $H3,
-      "h4": $H4
+      "h1": "$H1",
+      "h2": "$H2",
+      "h3": "$H3",
+      "h4": "$H4"
     }
   ],
   "outbounds": [

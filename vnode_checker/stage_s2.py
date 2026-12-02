@@ -97,6 +97,8 @@ def interpret(verdict: str, delta: int, packets: bool | None, confirmed: bool) -
 def run_s2(stand: Stand, node: Row, sub: Row, run_id: str, bound_at: datetime) -> dict:
     cfg = stand.cfg
     unit = unit_name(node)
+    awg = unit.startswith("awg-quick@")
+    state_key = "ActiveEnterTimestampMonotonic" if awg else "MainPID"
     node_id = node["id"]
     latest = stand.db.vnode(node_id)
     if not latest or not latest["user_visible"] or stand.db.plan_vnodes(cfg.test_sub_plan_id) != [node_id]:
@@ -113,17 +115,22 @@ def run_s2(stand: Stand, node: Row, sub: Row, run_id: str, bound_at: datetime) -
                 )
             time.sleep(cfg.timeouts.s2_poll_interval_s)
         baseline = stand.panel.subscription_usage(cfg.test_user_id, sub["id"])
-        state = stand.os.show(unit, "ActiveState", "MainPID")
-        pid = state.get("MainPID")
-        if state.get("ActiveState") != "active" or not int(pid or 0):
+        state = stand.os.show(unit, "ActiveState", state_key)
+        instance = state.get(state_key)
+        if state.get("ActiveState") != "active" or not int(instance or 0):
             raise RuntimeError("Для S2 требуется активный unit")
 
         with packet_rules(stand, node["proto_port"], run_id) as comment:
             if node["template"].startswith("singbox-") and node["template"].endswith("-httpupgrade"):
                 logger.info("Для HTTPUpgrade этой ноды нужен клиент на ядре sing-box")
             print(
-                f"Готово к проверке — {node['title']}. Обновите подписку, выберите локацию, подключитесь, "
-                "откройте заблокированный ресурс и передайте не менее 10 МБ за 15–20 секунд.",
+                f"Готово к проверке — {node['title']}. "
+                + (
+                    "Откройте импортированный профиль AmneziaWG, подключитесь, "
+                    if awg
+                    else "Обновите подписку, выберите локацию, подключитесь, "
+                )
+                + "откройте заблокированный ресурс и передайте не менее 10 МБ за 15–20 секунд.",
                 flush=True,
             )
             verdict = ""
@@ -136,8 +143,10 @@ def run_s2(stand: Stand, node: Row, sub: Row, run_id: str, bound_at: datetime) -
                 network=input("Сеть: "),
                 baseline=baseline,
                 initial_tick=initial,
-                main_pid_before=pid,
+                main_pid_before=None if awg else instance,
             )
+            if awg:
+                attempt["awg_activation_before"] = instance
             attempts.append(attempt)
             if verdict in {"1", "2", "3"}:
                 logger.info("S2 — ждём прирост трафика или следующий сбор метрик до %d с", timeout)
@@ -148,7 +157,9 @@ def run_s2(stand: Stand, node: Row, sub: Row, run_id: str, bound_at: datetime) -
                     if tick or usage > baseline or time.monotonic() >= deadline:
                         break
                     time.sleep(cfg.timeouts.s2_poll_interval_s)
-                after = stand.os.show(unit, "MainPID").get("MainPID")
+                after_state = stand.os.show(unit, "ActiveState", state_key)
+                after = after_state.get(state_key)
+                same_instance = after_state.get("ActiveState") == "active" and after == instance
                 counts = read_packets(stand, comment)
                 packets = None if counts is None else sum(counts.values()) > 0
                 delta = usage - baseline
@@ -158,9 +169,11 @@ def run_s2(stand: Stand, node: Row, sub: Row, run_id: str, bound_at: datetime) -
                     collector_tick=tick,
                     l0=counts,
                     l0_status="unverified" if counts is None else "pass",
-                    main_pid_after=after,
-                    delta_valid=after == pid,
+                    main_pid_after=None if awg else after,
+                    delta_valid=same_instance,
                 )
+                if awg:
+                    attempt["awg_activation_after"] = after
         if verdict == "5":
             return dict(status="not_run", interpretation="not_checked", attempts=attempts)
         if verdict == "4":
@@ -174,6 +187,6 @@ def run_s2(stand: Stand, node: Row, sub: Row, run_id: str, bound_at: datetime) -
         if verdict == "3":
             logger.info("Повтор проверки в другой сети")
             continue
-        outcome = interpret(verdict, delta, packets, tick is not None) if after == pid else "inconclusive"
+        outcome = interpret(verdict, delta, packets, tick is not None) if same_instance else "inconclusive"
         status = "ok" if outcome == "PASS" else "inconclusive" if outcome == "inconclusive" else "failed"
         return dict(status=status, interpretation=outcome, attempts=attempts)

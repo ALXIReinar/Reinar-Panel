@@ -11,6 +11,13 @@ HEADER = """# template: имя в proto_templates; install_script: путь от
 # core: каталог ядра; tls: нужен сертификат; cdn: нужен порт 443 и подтверждение DNS/CDN.
 # skip: причина пропуска; domain/email: переопределение настроек; args/env: параметры установки.
 """
+CORE_INSTALL_SCRIPTS = {
+    "xray": "xray/install.sh",
+    "singbox": "singbox/install.sh",
+    "singbox-awg": "singbox/wg/install-awg-fork.sh",
+    "amneziawg": "amneziawg/install.sh",
+    "hysteria": "hysteria/install.sh",
+}
 
 
 @dataclass(frozen=True)
@@ -30,11 +37,11 @@ class ManifestEntry:
     def from_mapping(cls, data: dict):
         template = data["template"]
         script = data.get("install_script")
-        core = data.get("core", template.split("-")[0])
+        core = data.get("core", template_core(template))
         tls = data.get("tls", bool(script and "tls" in Path(script).stem))
         cdn = data.get("cdn", bool(tls and script and {"ws", "httpupgrade"} & set(Path(script).stem.split("-"))))
         skip = data.get("skip", "")
-        skip = phase_skip(template, core, script) or skip
+        skip = phase_skip(core, script) or skip
         args = data.get("args", [])
         env = data.get("env", {})
         if not re.fullmatch(r"[a-z0-9-]+", core) or type(tls) is not bool or type(cdn) is not bool:
@@ -92,11 +99,13 @@ def candidates(template: str, scripts_root: Path) -> list[Path]:
     return sorted(path for path in folder.glob("*.sh") if set(path.stem.split("-")) == expected and path.is_file())
 
 
-def phase_skip(template: str, core: str, script: str | None) -> str:
-    if core not in {"xray", "singbox"}:
+def template_core(template: str) -> str:
+    return "singbox-awg" if template.startswith("singbox-awg-") else template.split("-")[0]
+
+
+def phase_skip(core: str, script: str | None) -> str:
+    if core not in CORE_INSTALL_SCRIPTS:
         return "core_out_of_phase"
-    if {"wg", "awg"} & set(template.split("-")):
-        return "wg_awg_deferred"
     if script and "anti-censorship" in Path(script).parts:
         return "needs_two_servers"
     return ""
@@ -128,15 +137,15 @@ def generate(path: Path, titles: list[str], root: Path, no_prompt: bool) -> tupl
     existing = {record["template"] for record in records}
     added = []
     for title in sorted(set(titles) - existing):
-        core = title.split("-")[0]
+        core = template_core(title)
         matches = candidates(title, root)
-        skip = phase_skip(title, core, None)
+        skip = phase_skip(core, None)
         script = None
         if len(matches) == 1:
             script = str(matches[0].relative_to(root))
         elif not skip and not no_prompt:
             script = choose_script(title, root, matches)
-        skip = phase_skip(title, core, script) or ("" if script else "unresolved")
+        skip = phase_skip(core, script) or ("" if script else "unresolved")
         entry = ManifestEntry.from_mapping({"template": title, "install_script": script, "core": core, "skip": skip})
         added.append(dict(template=title, install_script=script, core=core, tls=entry.tls, cdn=entry.cdn, skip=skip))
     if added or not path.exists():
@@ -172,7 +181,7 @@ def lint(entries: list[ManifestEntry], titles: set[str], cfg: Config) -> tuple[l
             issues.append("повторная запись")
         if entry.template not in titles:
             issues.append("шаблон отсутствует в БД")
-        if not entry.skip and not (cfg.scripts_root / entry.core.replace("-", "") / "install.sh").is_file():
+        if not entry.skip and not (cfg.scripts_root / CORE_INSTALL_SCRIPTS[entry.core]).is_file():
             warnings.append(f"{entry.template}: отсутствует скрипт установки ядра")
         seen.add(entry.template)
         errors.extend(f"{entry.template}: {issue}" for issue in issues)

@@ -10,7 +10,7 @@ from vnode_checker.config import CORE_BINARIES
 from vnode_checker.db import Row
 from vnode_checker.isolation import Stand
 from vnode_checker.log import logger
-from vnode_checker.manifest import ManifestEntry
+from vnode_checker.manifest import CORE_INSTALL_SCRIPTS, ManifestEntry
 
 
 @contextmanager
@@ -42,7 +42,7 @@ def versions(stand: Stand, entry: ManifestEntry, template: Row) -> dict:
     root = stand.cfg.scripts_root
     files = {
         "install_script": root / entry.install_script if entry.install_script else None,
-        "core_script": root / entry.core / "install.sh",
+        "core_script": root / CORE_INSTALL_SCRIPTS[entry.core],
     }
     evidence = {
         f"{key}_sha256": hashlib.sha256(path.read_bytes()).hexdigest() if path and path.is_file() else None
@@ -52,7 +52,8 @@ def versions(stand: Stand, entry: ManifestEntry, template: Row) -> dict:
         text = template.get(key)
         evidence[f"{key.removesuffix('_script')}_sha256"] = hashlib.sha256(text.encode()).hexdigest() if text else None
     try:
-        output = stand.os.run(CORE_BINARIES[entry.core], "version").stdout.splitlines()
+        version_arg = "--version" if entry.core == "amneziawg" else "version"
+        output = stand.os.run(CORE_BINARIES[entry.core], version_arg).stdout.splitlines()
     except RuntimeError:
         output = []
     return evidence | {"core_version": output[0] if output else "unknown"}

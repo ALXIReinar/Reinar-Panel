@@ -40,9 +40,14 @@ def stage(checks: list[dict]) -> dict:
 
 
 def check_ports(stand: Stand, node: Row, unit: str) -> tuple[bool, list[str]]:
-    pids = stand.os.cgroup_pids(unit)
     listeners = stand.os.listeners()
     proto = [item for item in listeners if item.port == node["proto_port"]]
+    if unit.startswith("awg-quick@"):
+        iface = Path(node["config_path"]).stem
+        port = stand.os.run("awg", "show", iface, "listen-port").stdout.strip()
+        udp = [item.raw for item in proto if item.raw.split()[0] == "udp"]
+        return bool(udp) and port == str(node["proto_port"]), udp
+    pids = stand.os.cgroup_pids(unit)
     metrics = [item for item in listeners if item.port == node["metrics_port"]]
     ok = (
         any(item.pids & pids for item in proto)
@@ -101,18 +106,18 @@ def run_s1(
         checks.append(check("service_name", False, str(exc)))
         return stage(checks)
     path = node.get("config_path")
+    awg = entry.core == "amneziawg"
     evaluate("config_file", lambda: (isinstance(NodeConfig(node, template).read(), dict), path))
-    evaluate(
-        "paths_consistent",
-        lambda: (
-            bool(
-                path
-                and Path(path).is_file()
-                and re.search(rf"(?<!\S){re.escape(path)}(?=\s|;|$)", os.show(unit, "ExecStart")["ExecStart"])
-            ),
-            path,
-        ),
-    )
+
+    def config_path_matches():
+        if not path or not Path(path).is_file():
+            return False, path
+        pattern = rf"(?<!\S){re.escape(path)}(?=\s|;|$)"
+        if awg:
+            pattern = rf"/awg-quick up {re.escape(Path(path).stem)}(?=\s|;|$)"
+        return bool(re.search(pattern, os.show(unit, "ExecStart")["ExecStart"])), path
+
+    evaluate("paths_consistent", config_path_matches)
 
     def stable():
         ok, evidence = os.stable(unit, stability_window(stand.cfg))
@@ -123,7 +128,7 @@ def run_s1(
 
     def metrics():
         data = client.metrics(node["id"], node["metrics_port"])
-        return isinstance(data.get("users_traffic"), list), {
+        return isinstance(data.get("users_traffic"), list) and (not awg or data.get("source") == "cli"), {
             field: data.get(field) for field in ("users_traffic", "source", "fallback_reason")
         }
 

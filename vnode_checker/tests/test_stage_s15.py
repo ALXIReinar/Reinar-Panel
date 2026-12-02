@@ -27,6 +27,14 @@ def test_hopping_link_matches_registered_range():
     assert structural_checks(link, 8443, (20001, 20100))[-1]["status"] == "fail"
 
 
+def test_wireguard_hopping_uses_port_from_registered_range():
+    for scheme in ("wireguard", "awg"):
+        link = f"{scheme}://key@example.org:20050?public_key=server#test"
+        assert structural_checks(link, 51820, (20000, 20099))[-1]["status"] == "pass"
+        assert structural_checks(link, 51820, (20100, 20199))[-1]["status"] == "fail"
+        assert structural_checks(link, 51820)[-1]["status"] == "fail"
+
+
 def test_percent_encoded_placeholder_is_invalid():
     link = "ss://%7Bmethod%7D:example@example.org:8388#test"
     assert structural_checks(link, 8388)[0]["status"] == "fail"

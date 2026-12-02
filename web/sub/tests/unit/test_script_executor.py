@@ -45,7 +45,7 @@ async def test_xray_vmess_tls_ws_link_negotiates_http11(xray_vmess_tls_ws_templa
             }
         ],
     }
-    success, link = await ScriptExecutor.executing_link_processing(
+    success, variants = await ScriptExecutor.executing_link_processing(
         sub_prepare_script=template["sub_prepare_script"],
         required_libs=template["sub_required_libs"],
         user_obj={"user_uuid": "550e8400-e29b-41d4-a716-446655440000"},
@@ -55,7 +55,8 @@ async def test_xray_vmess_tls_ws_link_negotiates_http11(xray_vmess_tls_ws_templa
             "n_title": "Test Node",
         },
     )
-    assert success, link
+    assert success, variants
+    link = variants["config_link"]["default"]
     assert link.startswith("vmess://")
     config = json.loads(base64.b64decode(link.removeprefix("vmess://"), validate=True))
     assert (config["net"], config["tls"], config["alpn"]) == ("ws", "tls", "http/1.1")

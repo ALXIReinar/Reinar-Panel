@@ -1,6 +1,7 @@
 import json
 import re
 import time
+from ipaddress import ip_network
 from pathlib import Path
 
 from vnode_checker.db import Row
@@ -10,6 +11,8 @@ from vnode_checker.sandbox.compiler import TemplateCompiler
 class NodeConfig:
     def __init__(self, node: Row, template: Row):
         self.path = Path(node["config_path"])
+        self.is_awg = (node.get("service_name") or "").startswith("awg-quick@")
+        self.params = node.get("constant_node_data_obj") or {}
         script = template["config2json_script"]
         self.convert = (
             json.loads
@@ -24,6 +27,15 @@ class NodeConfig:
             raise ValueError("Конвертер конфига должен вернуть JSON-объект")
         return data
 
+    def awg_peer(self, data: dict, sub_id: int) -> dict | None:
+        network = ip_network(self.params.get("node_ipv6_subnet") or self.params["node_ipv4_subnet"], strict=False)
+        offset = sub_id
+        if network.version == 4:
+            usable_ips = network.num_addresses - 2
+            offset = sub_id % usable_ips + 1 if usable_ips > 0 else 0
+        allowed_ip = f"{network[offset]}/{network.max_prefixlen}"
+        return next((peer for peer in data["Peers"] if peer.get("AllowedIPs") == allowed_ip), None)
+
     def wait_user(self, subscription: Row, present: bool, timeout: int) -> tuple[dict | None, float]:
         started = time.monotonic()
         user_uuid = str(subscription["uuid"])
@@ -36,8 +48,13 @@ class NodeConfig:
                 data = None
             elapsed = time.monotonic() - started
             if data is not None:
-                found = any(
-                    isinstance(value, str) and (user_uuid in value or user_id.search(value)) for value in leaves(data)
+                found = (
+                    self.awg_peer(data, subscription["id"]) is not None
+                    if self.is_awg
+                    else any(
+                        isinstance(value, str) and (user_uuid in value or user_id.search(value))
+                        for value in leaves(data)
+                    )
                 )
                 if found == present:
                     return data, elapsed

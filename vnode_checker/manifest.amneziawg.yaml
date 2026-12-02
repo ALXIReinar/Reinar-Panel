@@ -1,0 +1,48 @@
+- template: amneziawg-awg-ipv4
+  install_script: amneziawg/awg/conf-install.sh
+  env:
+    IP_ADDR: "172.31.0.1/16"
+    IP_VERSION: "4"
+    AWG_HOPPING: "0"
+- template: amneziawg-awg-ipv4-hopping
+  install_script: amneziawg/awg/conf-install.sh
+  env:
+    IP_ADDR: "172.31.0.1/16"
+    IP_VERSION: "4"
+    AWG_HOPPING: "1"
+- template: amneziawg-awg-ipv4-warp
+  install_script: amneziawg/awg/conf-install.sh
+  env:
+    IP_ADDR: "172.31.0.1/16"
+    IP_VERSION: "4"
+    AWG_HOPPING: "0"
+- template: amneziawg-awg-ipv4-warp-hopping
+  install_script: amneziawg/awg/conf-install.sh
+  env:
+    IP_ADDR: "172.31.0.1/16"
+    IP_VERSION: "4"
+    AWG_HOPPING: "1"
+- template: amneziawg-awg-ipv6
+  install_script: amneziawg/awg/conf-install.sh
+  env:
+    IP_ADDR: "fd42:7265:696e::1/64"
+    IP_VERSION: "6"
+    AWG_HOPPING: "0"
+- template: amneziawg-awg-ipv6-hopping
+  install_script: amneziawg/awg/conf-install.sh
+  env:
+    IP_ADDR: "fd42:7265:696e::1/64"
+    IP_VERSION: "6"
+    AWG_HOPPING: "1"
+- template: amneziawg-awg-ipv6-warp
+  install_script: amneziawg/awg/conf-install.sh
+  env:
+    IP_ADDR: "fd42:7265:696e::1/64"
+    IP_VERSION: "6"
+    AWG_HOPPING: "0"
+- template: amneziawg-awg-ipv6-warp-hopping
+  install_script: amneziawg/awg/conf-install.sh
+  env:
+    IP_ADDR: "fd42:7265:696e::1/64"
+    IP_VERSION: "6"
+    AWG_HOPPING: "1"

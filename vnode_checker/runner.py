@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -215,10 +216,21 @@ class Runner:
             if node and not critical:
                 if entry.cdn and node["proto_port"] != 443:
                     raise RuntimeError("CDN-нода не слушает предусмотренный манифестом порт 443")
-                logger.info("S1.5 — привязка ноды и проверка ссылки подписки")
+                logger.info("S1.5 — привязка ноды и проверка выдачи подписки")
                 result["s15"] = run_s15(stand, self.sub_service, node, template, sub)
+                conf = result["s15"].pop("conf", None)
                 bound_at = datetime.now(UTC)
                 if interactive and result["s1"]["status"] == result["s15"]["status"] == "ok":
+                    if conf is not None:
+                        directory.mkdir(parents=True, exist_ok=True)
+                        profile = directory / f"awg-{node['id']}.conf"
+                        fd = os.open(profile, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                        with os.fdopen(fd, "w", encoding="utf-8") as file:
+                            file.write(conf)
+                        result["s2_profile"] = str(profile)
+                        logger.info("S2 — импортируйте профиль AmneziaWG %s", profile)
+                        if "-warp" in entry.template:
+                            logger.info("Нативный профиль проверяет туннель. Поле reserved остаётся в ссылке.")
                     result["s2"] = run_s2(stand, node, sub, run_id, bound_at)
                 elif interactive:
                     logger.info("S2 — пропущен: сначала должны пройти S1 и S1.5")

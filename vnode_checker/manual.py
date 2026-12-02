@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 from vnode_checker.config import CORE_BINARIES, REPO, Config
-from vnode_checker.manifest import ManifestEntry, entry_errors, script_path
+from vnode_checker.manifest import CORE_INSTALL_SCRIPTS, ManifestEntry, entry_errors, script_path
 
 
 @dataclass(frozen=True)
@@ -65,7 +65,7 @@ def build_steps(entry: ManifestEntry, ctx: InstallContext) -> list[InstallStep]:
         )
     ]
     if not os.access(CORE_BINARIES[entry.core], os.X_OK):
-        core_script = script_path(cfg.scripts_root, f"{entry.core.replace('-', '')}/install.sh")
+        core_script = script_path(cfg.scripts_root, CORE_INSTALL_SCRIPTS[entry.core])
         steps.append(InstallStep("Установить ядро", "bash", "core", core_script))
     if entry.tls:
         acme = script_path(cfg.scripts_root, "issue_cert_acme.sh")
