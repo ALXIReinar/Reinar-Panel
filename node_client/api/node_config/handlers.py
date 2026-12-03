@@ -2,7 +2,11 @@ import shutil
 import time
 from pathlib import Path
 
+from fastapi import HTTPException
+from starlette.requests import Request
+
 from node_client.config import TMP_DIR
+from node_client.schemas.node_config_schema import ConfigReadSchema, ConfigWriteSchema
 from node_client.utils.logger_config import log_event
 
 BACKUP_DIR = Path(TMP_DIR) / "node_config_backups"
@@ -72,3 +76,18 @@ async def cleanup_old_backups():
 
     if deleted_count > 0:
         log_event(f"Удалено старых бэкапов: {deleted_count}", level='INFO')
+
+
+def node_config_path(body: ConfigReadSchema | ConfigWriteSchema, meta: dict, request: Request) -> Path:
+    filepath = meta['filepath']
+    if body.path != filepath:
+        log_event(
+            f'Путь конфига не совпадает с метаданными ноды | node_proto_id: \033[33m{body.node_proto_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(
+            status_code=400,
+            detail={'success': False, 'message': 'Путь к конфигу не совпадает с метаданными ноды'},
+        )
+    return Path(filepath)

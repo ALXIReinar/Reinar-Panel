@@ -12,7 +12,6 @@ reset_day_user_traffic (крона, users=None):
 - is_active = true (только активные подписки)
 - is_limited = true (только ограниченные пользователи)
 - u.is_deleted = false (только неудалённые пользователи)
-- np.user_visible = true (только видимые ноды)
 - n.is_active = true (только активные физические ноды)
 """
 
@@ -237,7 +236,7 @@ class TestResetDayUserTraffic:
                 """
                 SELECT COUNT(DISTINCT vsp.node_proto_id)
                 FROM vnodes_sub_plans vsp
-                JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.user_visible = true AND np.reg_status = $2
+                JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.reg_status = $2
                 JOIN nodes n ON np.node_id = n.id AND n.is_active = true
                 WHERE vsp.sub_plan_id = $1
             """,
@@ -273,7 +272,7 @@ class TestResetDayUserTraffic:
                 SELECT DISTINCT vsp.node_proto_id, COUNT(*) as users_count
                 FROM user_subs us
                 JOIN vnodes_sub_plans vsp ON vsp.sub_plan_id = us.sub_plan_id
-                JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.user_visible = true AND np.reg_status = $1
+                JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.reg_status = $1
                 JOIN nodes n ON np.node_id = n.id AND n.is_active = true
                 JOIN users u ON u.id = us.user_id AND u.is_deleted = false
                 WHERE us.is_active = true AND us.is_limited = true

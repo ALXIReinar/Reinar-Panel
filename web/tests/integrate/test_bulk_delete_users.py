@@ -6,7 +6,7 @@
 1. Деактивация подписок перед удалением (is_active = false)
 2. Запись в sub_nodes_outbox с operation=delete
 3. Фильтрация: только is_limited=false и is_active=true (до UPDATE)
-4. Фильтрация: только user_visible=true и is_active=true ноды
+4. Фильтрация по активности физического нод-клиента
 5. Правильное маппирование action → ARQ task (delete)
 """
 
@@ -383,10 +383,10 @@ class TestBulkDeleteEdgeCases:
             assert outbox_count == 0
 
     @pytest.mark.asyncio
-    async def test_bulk_delete_invisible_vnode_no_outbox(
+    async def test_bulk_delete_hidden_vnode_creates_outbox(
         self, client, virtual_node_seed, sub_plan_seed, mock_arq, db_pool
     ):
-        """vnode с user_visible=false не создаёт запись в outbox"""
+        """Массовое удаление записывает событие для скрытой ноды."""
         async with db_pool.acquire() as conn:
             # Создаём невидимую vnode
             node_id = virtual_node_seed["node_id_1"]
@@ -444,18 +444,17 @@ class TestBulkDeleteEdgeCases:
         assert response.status_code == 200
         data = response.json()
         assert data["deleted_count"] == 1  # удалённые пользователи, а не события
-        assert data["events_count"] == 0  # не попал в outbox (invisible vnode)
+        assert data["events_count"] == 1
 
         # Проверяем что пользователь помечен как удалённый (soft delete)
         async with db_pool.acquire() as conn:
             is_deleted = await conn.fetchval("SELECT is_deleted FROM users WHERE id = $1", user_id)
             assert is_deleted is True
 
-            # Проверяем что в outbox ничего нет
-            outbox_count = await conn.fetchval(
-                "SELECT COUNT(*) FROM sub_nodes_outbox WHERE user_sub_id = $1", user_sub_id
+            events = await conn.fetch(
+                "SELECT node_proto_id, operation FROM sub_nodes_outbox WHERE user_sub_id = $1", user_sub_id
             )
-            assert outbox_count == 0
+            assert [(event["node_proto_id"], event["operation"]) for event in events] == [(invisible_vnode_id, 2)]
 
     @pytest.mark.asyncio
     async def test_bulk_delete_inactive_node_no_outbox(

@@ -7,11 +7,12 @@ traffic_sync_scheduler - это крона (depth 0 в Task Chaining), кото�
 
 Критические проверки SQL фильтров:
 - Только активные физические ноды (is_active = true)
-- Только видимые виртуальные ноды (user_visible = true)
+- Видимость виртуальной ноды для подписчика не влияет на сбор
 - Только ноды с metrics_port (metrics_port IS NOT NULL)
 """
 
 import pytest  # noqa: I001
+from arq.jobs import Job
 
 from web.arq_worker.funcs.metrics_collector import traffic_sync_scheduler
 from web.arq_worker.utils.anything import VnodeRegStatuses
@@ -64,41 +65,20 @@ class TestTrafficSyncScheduler:
         assert result['nodes_count'] == 0
         assert 'job_id' not in result
 
-    async def test_scheduler_filters_inactive_nodes(self, arq_ctx, arq_pool, arq_test_seed, db_pool):
-        """
-        КРИТИЧЕСКИЙ ТЕСТ SQL ФИЛЬТРОВ: Проверяем что планировщик игнорирует:
-        - Неактивные физические ноды (is_active = false)
-        - Невидимые виртуальные ноды (user_visible = false)
-        - Ноды без metrics_port (metrics_port IS NULL)
-
-        arq_test_seed создаёт:
-        - vnode_id_10: активная, видимая, БЕЗ metrics_port → НЕ должна попасть
-        - vnode_id_11: активная, видимая, БЕЗ metrics_port → НЕ должна попасть
-        - vnode_id_invisible: активная, НЕвидимая, БЕЗ metrics_port → НЕ должна попасть
-        - vnode_id_on_inactive: на НЕактивной физ. ноде → НЕ должна попасть
-        """
-        # Arrange
+    async def test_scheduler_includes_hidden_nodes_on_active_clients(self, arq_ctx, arq_pool, arq_test_seed):
+        """Планировщик включает скрытые зарегистрированные ноды на активных нод-клиентах."""
         arq_ctx['arq_redis'] = arq_pool
-        # Убеждаемся что все ноды из arq_test_seed НЕ имеют metrics_port
-        async with db_pool.acquire() as conn:
-            nodes_count = await conn.fetchval(
-                """
-                SELECT COUNT(*) 
-                FROM nodes n
-                JOIN nodes_protocols np ON np.node_id = n.id
-                JOIN proto_templates pt ON np.tmp_id = pt.id
-                WHERE n.is_active = true 
-                  AND np.user_visible = true 
-                  AND np.reg_status = $1
-                  AND np.metrics_port IS NOT NULL
-            """,
-                VnodeRegStatuses.success,
-            )
-        # Act
         result = await traffic_sync_scheduler(arq_ctx)
-        # Assert
+
         assert result['success'] is True
-        assert result['nodes_count'] == nodes_count  # Должно быть 0 (все отфильтрованы)
+        job = Job(result['job_id'], arq_pool)
+        definition = await job.info()
+        assert definition is not None
+        assert {node['id'] for node in definition.args[0]} == {
+            arq_test_seed['vnode_id_10'],
+            arq_test_seed['vnode_id_11'],
+            arq_test_seed['vnode_id_invisible'],
+        }
 
     async def test_scheduler_enqueues_correct_job_args(self, arq_ctx, arq_pool, metrics_collector_seed, db_pool):
         """
@@ -239,7 +219,6 @@ class TestTrafficSyncScheduler:
                 JOIN nodes_protocols np ON np.node_id = n.id
                 JOIN proto_templates pt ON np.tmp_id = pt.id
                 WHERE n.is_active = true 
-                  AND np.user_visible = true 
                   AND np.reg_status = $1
                   AND np.metrics_port IS NOT NULL
             """,

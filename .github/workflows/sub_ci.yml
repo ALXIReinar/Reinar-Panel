@@ -176,8 +176,13 @@ jobs:
   # Сначала устанавливаем admin, затем sub-сервис
   install-test:
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     environment: sub
+    env:
+      ADMIN_PORT: ${{ vars.ADMIN_PORT || '8000' }}
+      SUB_PORT: ${{ vars.SUB_PORT || '8080' }}
+      CADDY_HTTP_PORT: "80"
+      CADDY_HTTPS_PORT: "443"
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -192,19 +197,17 @@ jobs:
 
       - name: Install Admin Panel first
         env:
-          ADMIN_PORT: ${{ vars.ADMIN_PORT }}
-          ADMIN_DOMAIN: "admin.ci.local"
-          # Порты Caddy: в install.sh это вопросы, в CI отвечаем через окружение
-          CADDY_HTTP_PORT: "80"
-          CADDY_HTTPS_PORT: "443"
-          SUB_SERVICE_DOMAIN: "https://sub.example.com"
+          ADMIN_DOMAIN: localhost
           PG_ADMIN_PASSWORD: "AdminPass123"
           PG_CRUD_PASSWORD: "CrudPass123"
           REDIS_PASSWORD: "RedisPass123"
         run: |
           echo "🚀 Установка Admin Panel..."
           chmod +x ./web/scripts/install.sh
-          sudo -E ./web/scripts/install.sh || {
+          sudo ADMIN_DOMAIN="$ADMIN_DOMAIN" ADMIN_PORT="$ADMIN_PORT" \
+            CADDY_HTTP_PORT="$CADDY_HTTP_PORT" CADDY_HTTPS_PORT="$CADDY_HTTPS_PORT" \
+            PG_ADMIN_PASSWORD="$PG_ADMIN_PASSWORD" PG_CRUD_PASSWORD="$PG_CRUD_PASSWORD" \
+            REDIS_PASSWORD="$REDIS_PASSWORD" ./web/scripts/install.sh </dev/null || {
             echo "❌ Ошибка установки Admin Panel"
             sudo docker logs pg_db 2>&1 || true
             sudo docker logs web-service 2>&1 || true
@@ -214,12 +217,7 @@ jobs:
 
       - name: Install Sub Service
         env:
-          CI: "1"
-          SUB_PORT: ${{ vars.SUB_PORT }}
-          SUB_DOMAIN: "localhost"
-          # Порты Caddy: в install.sh это вопросы, в CI отвечаем через окружение
-          CADDY_HTTP_PORT: "80"
-          CADDY_HTTPS_PORT: "443"
+          SUB_DOMAIN: sub.localhost
           PG_CRUD_PASSWORD: "CrudPass123"
           REDIS_PASSWORD: "RedisPass123"
           ROBO_SHOP_LOGIN: "TestShopLogin"
@@ -229,7 +227,11 @@ jobs:
         run: |
           echo "🚀 Установка Sub Service..."
           chmod +x ./web/sub/scripts/install.sh
-          sudo -E ./web/sub/scripts/install.sh || {
+          sudo CI=1 SUB_DOMAIN="$SUB_DOMAIN" SUB_PORT="$SUB_PORT" \
+            CADDY_HTTP_PORT="$CADDY_HTTP_PORT" CADDY_HTTPS_PORT="$CADDY_HTTPS_PORT" \
+            PG_CRUD_PASSWORD="$PG_CRUD_PASSWORD" REDIS_PASSWORD="$REDIS_PASSWORD" \
+            ROBO_SHOP_LOGIN="$ROBO_SHOP_LOGIN" ROBO_PASSW_1="$ROBO_PASSW_1" ROBO_PASSW_2="$ROBO_PASSW_2" \
+            ./web/sub/scripts/install.sh </dev/null || {
             echo "❌ Ошибка установки Sub Service"
             sudo docker logs web-service  2>&1 || true
             sudo docker logs sub-service 2>&1 || true
@@ -237,8 +239,6 @@ jobs:
           }
 
       - name: Verify Sub Service Health
-        env:
-          SUB_PORT: ${{ vars.SUB_PORT }}
         run: |
           echo "⏳ Проверка healthcheck Sub Service..."
           for i in {1..12}; do

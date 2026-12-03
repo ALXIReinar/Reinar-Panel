@@ -194,8 +194,13 @@ jobs:
   # Использует локальную сборку через install.sh (production сценарий)
   install-test:
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     environment: test_admin
+    env:
+      ADMIN_PORT: ${{ vars.ADMIN_PORT || '8000' }}
+      ADMIN_DOMAIN: localhost
+      CADDY_HTTP_PORT: "80"
+      CADDY_HTTPS_PORT: "443"
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -215,20 +220,15 @@ jobs:
           sudo lsof -i :6379 || echo "Порт 6379 свободен"
 
       - name: Run Installation Script
-        env:
-          ADMIN_PORT: ${{ vars.ADMIN_PORT }}
-          ADMIN_DOMAIN: "admin.reinar.com"
-          # Порты Caddy: в install.sh это вопросы, в CI отвечаем через окружение
-          CADDY_HTTP_PORT: "80"
-          CADDY_HTTPS_PORT: "443"
-          SUB_SERVICE_DOMAIN: "sub.service.example"
         run: |
           echo "🚀 Запуск скрипта установки..."
           chmod +x ./web/scripts/install.sh
-          sudo -E ./web/scripts/install.sh || {
+          sudo ADMIN_DOMAIN="$ADMIN_DOMAIN" ADMIN_PORT="$ADMIN_PORT" \
+            CADDY_HTTP_PORT="$CADDY_HTTP_PORT" CADDY_HTTPS_PORT="$CADDY_HTTPS_PORT" \
+            ./web/scripts/install.sh </dev/null || {
             echo "❌ Ошибка установки, логи контейнеров:"
             sudo docker logs pg_db 2>&1 || echo "Контейнер pg_db не найден"
-            sudo docker logs redis 2>&1 || echo "Контейнер redis не найден"
+            sudo docker logs redis-main 2>&1 || echo "Контейнер redis-main не найден"
             sudo docker logs web-service 2>&1 || echo "Контейнер web-service не найден"
             sudo docker logs arq-sub-worker 2>&1 || echo "Контейнер arq-sub-worker не найден"
             sudo docker logs caddy-admin 2>&1 || echo "Контейнер caddy-admin не найден"
@@ -236,9 +236,6 @@ jobs:
           }
 
       - name: Verify Service Health
-        env:
-          ADMIN_PORT: ${{ vars.ADMIN_PORT }}
-          ADMIN_DOMAIN: ${{ vars.ADMIN_DOMAIN }}
         run: |
           echo "⏳ Проверка healthcheck..."
           

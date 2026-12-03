@@ -49,7 +49,7 @@ pytest --protocol=shadowsocks,trojan
 
 Режим запуска VPN-ядра:
 - `mock` (по умолчанию) — моки библиотек, без реальных ядер
-- `real` — реальные Docker контейнеры с VPN-ядрами
+- `real` — запускает также варианты с Docker-контейнерами ядер. Параметризация `[mock]` сохраняет подмену транспорта.
 
 ```bash
 # Тесты с моками (быстрые)
@@ -57,6 +57,22 @@ pytest --mode=mock
 
 # Тесты с реальными ядрами в Docker (медленные)
 pytest --mode=real
+```
+
+### Тестовая БД для проверки шаблонов
+
+Для сопоставимого с CI прогона подними отдельный PostgreSQL через
+`node_client/docker-compose.test.yml` с новым тестовым томом.
+Примени Alembic до `head` и загрузи текущий `web/db/seed_data.json`
+через `web.db.seed_data`. Повторный seed обновляет существующие
+шаблоны. Чистый том также исключает строки удалённых шаблонов.
+
+В `ENV_FILE` можно указать отдельный файл с синтетическими настройками
+нод-клиента и `PG_HOST`, `PG_PORT`, `PG_DB`, `PG_USER`, `PG_PASSWORD`
+тестового PostgreSQL. Имя базы должно начинаться с `test_`.
+
+```bash
+ENV_FILE=/tmp/reinar-node-test-settings ./run.py node_client tests -p no:dotenv --mode=real --protocol='*'
 ```
 
 ## Примеры запуска

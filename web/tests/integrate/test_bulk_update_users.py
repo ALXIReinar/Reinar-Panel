@@ -5,7 +5,7 @@
 КРИТИЧНЫЕ ПРОВЕРКИ:
 1. Запись в sub_nodes_outbox перед отправкой в ARQ
 2. Порядок возвращаемых полей: order_id, sub_plan_id, user_id
-3. Фильтрация: только user_visible=true и is_active=true ноды
+3. Фильтрация по активности физического нод-клиента
 4. Правильное маппирование action → ARQ task
 """
 
@@ -692,8 +692,8 @@ class TestBulkUpdateEdgeCases:
             assert outbox_inactive == 1
 
     @pytest.mark.asyncio
-    async def test_invisible_vnode_not_in_outbox(self, client, db_pool, virtual_node_seed, sub_plan_seed, mock_arq):
-        """vnode с user_visible=false не создаёт запись в outbox"""
+    async def test_hidden_vnode_in_outbox(self, client, db_pool, virtual_node_seed, sub_plan_seed, mock_arq):
+        """Массовая активация записывает событие для скрытой ноды."""
         async with db_pool.acquire() as conn:
             # Создаём невидимую виртуальную ноду
             node_id = virtual_node_seed["node_id_1"]
@@ -751,19 +751,15 @@ class TestBulkUpdateEdgeCases:
         )
 
         assert response.status_code == 200
-        data = response.json()  # noqa: F841
-        # Подписка активируется, но в outbox не попадает
-
         # Проверяем что подписка активирована
         async with db_pool.acquire() as conn:
             is_active = await conn.fetchval("SELECT is_active FROM user_subs WHERE id = $1", user_sub_id)
             assert is_active is True
 
-            # Проверяем что в outbox ничего нет
-            outbox_count = await conn.fetchval(
-                "SELECT COUNT(*) FROM sub_nodes_outbox WHERE user_sub_id = $1", user_sub_id
+            events = await conn.fetch(
+                "SELECT node_proto_id, operation FROM sub_nodes_outbox WHERE user_sub_id = $1", user_sub_id
             )
-            assert outbox_count == 0
+            assert [(event["node_proto_id"], event["operation"]) for event in events] == [(invisible_vnode_id, 1)]
 
     @pytest.mark.asyncio
     async def test_inactive_physical_node_not_in_outbox(

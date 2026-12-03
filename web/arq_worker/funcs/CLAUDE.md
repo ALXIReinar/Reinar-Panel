@@ -39,4 +39,6 @@ async def reset_day_user_traffic(ctx: dict, outbox_event_ids: list[dict] | None 
   В начале сообщения — метка задачи, например `\033[35m[ARQ Traffic Reset]\033[0m`.
 - SQL: `web/arq_worker/data/sql_queries/<сущность>_sql.py`, регистрация в
   `web/arq_worker/data/postgres.py`.
+- `nodes_protocols.user_visible` управляет видимостью локации для подписчика. Фоновые операции с
+  зарегистрированной виртуальной нодой зависят от активности её физического нод-клиента.
 - Тесты: `web/arq_worker/tests`; запуск `./run.py arq_worker tests/<путь> -q`.

@@ -2,7 +2,8 @@
   "log": { "loglevel": "warning" },
   "api": {
     "services": ["HandlerService", "LoggerService", "StatsService"],
-    "tag": "api"
+    "tag": "api",
+    "listen": "0.0.0.0:10085"
   },
   "stats": {},
   "policy": {
@@ -18,13 +19,6 @@
         "clients": []
       },
       "tag": "trojan-inbound"
-    },
-    {
-      "listen": "127.0.0.1",
-      "port": 10085,
-      "protocol": "dokodemo-door",
-      "settings": { "address": "127.0.0.1" },
-      "tag": "api"
     }
   ],
   "outbounds": [

@@ -248,7 +248,7 @@ class SubPlansQueries:
         SELECT us.uuid, $3, us.id, le.node_proto_id
         FROM user_subs us
         JOIN locations_edit le ON le.sub_plan_id = us.sub_plan_id
-        JOIN nodes_protocols np ON np.id = le.node_proto_id AND np.user_visible = true AND np.reg_status = $4
+        JOIN nodes_protocols np ON np.id = le.node_proto_id AND np.reg_status = $4
         JOIN nodes n ON n.id = np.node_id AND n.is_active = true
         RETURNING sub_nodes_outbox.id
         """

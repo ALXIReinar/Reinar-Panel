@@ -2,7 +2,8 @@
   "log": { "loglevel": "warning" },
   "api": {
     "services": ["HandlerService", "LoggerService", "StatsService"],
-    "tag": "api"
+    "tag": "api",
+    "listen": "0.0.0.0:10085"
   },
   "stats": {},
   "policy": {

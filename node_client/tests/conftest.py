@@ -87,7 +87,6 @@ CORE_IMAGES = {
         'start_command': 'xray run -c /etc/xray/config.json',
         'log_ready_marker': 'started',
         'api_port': 10085,
-        'service_port': 443,
     },
     'singbox': {
         'image': 'ghcr.io/sagernet/sing-box:latest',
@@ -95,7 +94,6 @@ CORE_IMAGES = {
         'start_command': 'sing-box run -c /etc/sing-box/config.json',
         'log_ready_marker': 'started',
         'api_port': 10085,
-        'service_port': 443,
     },
     'hysteria': {
         'image': 'tobyxdd/hysteria:latest',
@@ -103,12 +101,11 @@ CORE_IMAGES = {
         'start_command': 'hysteria server -c /etc/hysteria/config.yaml',
         'log_ready_marker': 'server up',
         'api_port': 10085,  # trafficStats endpoint
-        'service_port': 443,
     },
 }
 
 
-def get_core_container(template_title: str, is_real_mode: bool) -> tuple[str, int]:
+def get_core_container(template_title: str, is_real_mode: bool, request: pytest.FixtureRequest) -> tuple[str, int]:
     """
     Возвращает (core_ip, api_port) для указанного шаблона.
 
@@ -118,6 +115,7 @@ def get_core_container(template_title: str, is_real_mode: bool) -> tuple[str, in
     Args:
         template_title: Полное название шаблона (например, 'xray-vless-reality-tcp')
         is_real_mode: Флаг реального режима (--mode=real)
+        request: Контекст теста для гарантированной остановки контейнера
 
     Returns:
         tuple[str, int]: (host_ip, api_port)
@@ -130,7 +128,7 @@ def get_core_container(template_title: str, is_real_mode: bool) -> tuple[str, in
             - Docker контейнер не удалось запустить
 
     Example:
-        >>> core_ip, api_port = get_core_container('xray-vless-reality-tcp', True)
+        >>> core_ip, api_port = get_core_container('xray-vless-reality-tcp', True, request)
         >>> print(f"Xray API доступен на {core_ip}:{api_port}")
     """
     if not is_real_mode:
@@ -164,7 +162,8 @@ def get_core_container(template_title: str, is_real_mode: bool) -> tuple[str, in
         pytest.skip(f"Config file not found: {config_path}")
     # Создаём контейнер
     container = DockerContainer(core_config['image'])
-    container.with_exposed_ports(core_config['api_port'], core_config['service_port'])
+    # Docker SDK принимает пару (IP, порт). None назначает свободный порт на loopback.
+    container.with_bind_ports(core_config['api_port'], ("127.0.0.1", None))  # type: ignore[arg-type]
     container.with_volume_mapping(str(config_path), core_config['mount_path'], mode="ro")
     container.with_command(core_config['start_command'])
     # Запускаем контейнер
@@ -176,6 +175,7 @@ def get_core_container(template_title: str, is_real_mode: bool) -> tuple[str, in
         # Получаем проброшенный порт API
         api_port = container.get_exposed_port(core_config['api_port'])
         host_ip = container.get_container_host_ip()
+        request.addfinalizer(container.stop)
         return (host_ip, int(api_port))
     except Exception as e:
         container.stop()
@@ -337,6 +337,13 @@ def is_real_mode(test_mode):
 
 
 @pytest.fixture
+def uses_real_core(request):
+    """Текущий параметризованный вариант использует настоящее ядро."""
+    callspec = getattr(request.node, "callspec", None)
+    return callspec is not None and callspec.params.get("use_real_core", False)
+
+
+@pytest.fixture
 def is_mock_mode(test_mode):
     """Проверка что запущен mock режим"""
     return test_mode == "mock"
@@ -346,7 +353,7 @@ def is_mock_mode(test_mode):
 
 
 @pytest.fixture(scope="function")
-def xray_core_container(is_real_mode):
+def xray_core_container(is_real_mode, request):
     """
     Поднимает реальный Xray контейнер для E2E тестов.
 
@@ -363,7 +370,7 @@ def xray_core_container(is_real_mode):
         pytest.skip: Если запущен в mock режиме
     """
     # Используем новую универсальную функцию
-    return get_core_container('xray-vless-tcp', is_real_mode)
+    return get_core_container('xray-vless-tcp', is_real_mode, request)
 
 
 @pytest.fixture(scope="session")

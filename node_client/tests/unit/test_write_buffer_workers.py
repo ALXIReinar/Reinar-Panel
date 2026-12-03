@@ -426,6 +426,20 @@ async def test_stop_flushes_pending_operations(config_with_2_users):
     assert len(users_on_disk) == 5
 
 
+async def test_stop_flushes_batch_already_taken_by_worker(config_with_2_users):
+    buffer = ConfigWriteBuffer(max_batch=10, timeout=100.0)
+    node_id = 1
+    await buffer.register_node(create_vnode_service_data(node_proto_id=node_id, filepath=str(config_with_2_users)))
+    user = create_test_user(email="pending@test.com", uuid="uuid-pending", as_superuser=True)
+    await buffer.add_user(node_proto_id=node_id, user_obj=user)
+    await asyncio.wait_for(buffer.node_queues[node_id].join(), timeout=2)
+    assert len(read_config_users(config_with_2_users)) == 2
+
+    await buffer.stop()
+
+    assert len(read_config_users(config_with_2_users)) == 3
+
+
 async def test_stop_idempotent(config_with_2_users):
     """
     Тест: Повторный вызов stop() безопасен

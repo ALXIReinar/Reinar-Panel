@@ -159,19 +159,32 @@ class TestUpdateSubPlan:
         assert vnode_id_2 in vnode_ids
 
     @pytest.mark.asyncio
-    async def test_update_plan_detach_vnodes(self, client, sub_plan_seed, virtual_node_seed, db_pool, mock_arq):
-        """Удаление виртуальных нод через /locations endpoint"""
+    @pytest.mark.parametrize("user_visible", [True, False])
+    async def test_update_plan_detach_vnodes(
+        self, client, sub_plan_seed, virtual_node_seed, db_pool, mock_arq, user_visible
+    ):
+        """Отвязка ставит удаление из видимой или скрытой ноды в outbox."""
         plan_id = sub_plan_seed["plan_id_1"]
         vnode_id_1 = virtual_node_seed["vnode_id_1"]
         vnode_id_2 = virtual_node_seed["vnode_id_2"]
 
         # Сначала привязываем ноды
         async with db_pool.acquire() as conn:
+            await conn.execute("UPDATE nodes_protocols SET user_visible = $2 WHERE id = $1", vnode_id_1, user_visible)
             await conn.execute(
                 "INSERT INTO vnodes_sub_plans (sub_plan_id, node_proto_id) VALUES ($1, $2), ($1, $3)",
                 plan_id,
                 vnode_id_1,
                 vnode_id_2,
+            )
+            sub_id = await conn.fetchval(
+                """
+                WITH subscriber AS (INSERT INTO users (tg_id) VALUES (83421) RETURNING id)
+                INSERT INTO user_subs (user_id, sub_plan_id, is_active, uuid, b64_id, infinite_traffic, infinite_expire)
+                SELECT id, $1, true, 'detach-test-uuid', 'detach-test-sub', true, true FROM subscriber
+                RETURNING id
+                """,
+                plan_id,
             )
 
         # Теперь отвязываем одну ноду
@@ -183,9 +196,15 @@ class TestUpdateSubPlan:
         assert response.status_code == 200
         data = response.json()
         assert data["success"] is True
-        # Поле detache_job_id может быть None если нет активных подписок на этот план
-        assert "detache_job_id" in data
+        assert data["detache_job_id"] == "test-job-12345"
         assert data["attache_job_id"] is None  # Добавления не было
+        async with db_pool.acquire() as conn:
+            event = await conn.fetchrow(
+                "SELECT id, node_proto_id, operation FROM sub_nodes_outbox WHERE user_sub_id = $1", sub_id
+            )
+        assert event["node_proto_id"] == vnode_id_1
+        assert event["operation"] == 2
+        mock_arq.enqueue_job.assert_awaited_once_with("pointed_bulk_action", [event["id"]], "delete")
 
         # Проверяем что осталась только одна нода
         get_response = await client.get(f"/api/v1/private/subscriptions/plans/{plan_id}")

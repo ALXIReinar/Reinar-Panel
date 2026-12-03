@@ -42,7 +42,6 @@ def get_script_from_template(protocol_templates):
         pytest.skip("Нет доступных шаблонов для тестирования")
     # Берём ПЕРВЫЙ шаблон из списка
     template = protocol_templates[0]
-    print(f'\033[34m{template}\033[0m')
 
     def getter(field: str):
         """Извлекает поле из первого шаблона"""
@@ -96,8 +95,11 @@ class MockXtlsapiModule:
 
 
 @pytest.fixture
-def mock_xtlsapi():
+def mock_xtlsapi(uses_real_core):
     """Подменяет xtlsapi в sys.modules"""
+    if uses_real_core:
+        yield None
+        return
     mock_module = MockXtlsapiModule()
     with patch.dict('sys.modules', {'xtlsapi': mock_module}):
         yield mock_module

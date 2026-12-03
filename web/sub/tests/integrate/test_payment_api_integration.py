@@ -579,15 +579,13 @@ class TestWebhookProcessing:
             assert isinstance(node['event_id'], int) and node['event_id'] > 0, (
                 "event_id должен быть положительным int (outbox record id)"
             )
-        # Assert 9: Проверяем что outbox записи созданы только для активных видимых нод
+        # Assert 9: Проверяем outbox для локаций на активных нод-клиентах, включая скрытые
         async with db_pool.acquire() as conn:
-            # Получаем ожидаемые node_proto_id - только активные видимые ноды
-            # Фильтрация совпадает с get_core_proto_deps_by_user_id
             expected_node_ids = await conn.fetch(
                 """
                 SELECT vsp.node_proto_id
                 FROM vnodes_sub_plans vsp
-                JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.user_visible = true
+                JOIN nodes_protocols np ON np.id = vsp.node_proto_id
                 JOIN nodes n ON n.id = np.node_id AND n.is_active = true
                 WHERE vsp.sub_plan_id = $1
                 ORDER BY vsp.node_proto_id

@@ -240,8 +240,11 @@ class MockXtlsapiModule:
 
 
 @pytest.fixture
-def mock_xtlsapi_e2e():
+def mock_xtlsapi_e2e(uses_real_core):
     """Подменяет xtlsapi в sys.modules для E2E тестов"""
+    if uses_real_core:
+        yield None
+        return
     mock_module = MockXtlsapiModule()
     with patch.dict('sys.modules', {'xtlsapi': mock_module}):
         yield mock_module
@@ -459,7 +462,13 @@ async def bulk_add_users(users_list, node_ip, core_port, custom_params):
     lib_names = get_script_from_template(TemplateScriptFields.lib_names)
     # Мокируем команду перезагрузки
     mock_subprocess = AsyncMock()
-    mock_subprocess.return_value.communicate = AsyncMock(return_value=(b'', b''))
+    reloaded = asyncio.Event()
+
+    async def complete_reload():
+        reloaded.set()
+        return b'', b''
+
+    mock_subprocess.return_value.communicate = AsyncMock(side_effect=complete_reload)
     mock_subprocess.return_value.returncode = 0
     with patch('asyncio.create_subprocess_shell', mock_subprocess):
         # Создаём суперобъект
@@ -476,8 +485,8 @@ async def bulk_add_users(users_list, node_ip, core_port, custom_params):
         assert data['success'] is True  # WBC всё равно добавил (fallback)
         assert data['hot_reload'] is False  # Hot-reload провалился!
         assert "ValueError" in data['hot_reload_message']
-        # Ждём записи
-        await asyncio.sleep(0.5)
+        # Воркер вызывает reload после записи конфига.
+        await asyncio.wait_for(reloaded.wait(), timeout=5)
         # Проверяем что пользователь всё равно в буфере (fallback по user_uuid)
         assert "e2e-hot-reload-fail" in e2e_buffer.buffer_storage[1]
         # Читаем файл
@@ -655,8 +664,8 @@ async def test_e2e_add_user_with_hot_reload_and_verify_metrics(
     # Библиотеки всех скриптов шаблона, включая парсер метрик, — в proto_python_lib
     lib_names = get_script_from_template(TemplateScriptFields.lib_names)
     custom_params_add = get_script_from_template(TemplateScriptFields.custom_params_bulk_add) or {}
-    test_user_uuid = "e2e-verify-uuid-123"
-    test_user_sub_id = "e2e_verify_sub"
+    test_user_uuid = "2cc697e3-d13f-4782-8133-99b745581092"
+    test_user_sub_id = "42"
     # 1. Добавляем пользователя через hot-reload
     test_user = create_test_superuser(
         user_uuid=test_user_uuid, user_sub_id=test_user_sub_id, flow="xtls-rprx-vision", level=0
@@ -677,6 +686,7 @@ async def test_e2e_add_user_with_hot_reload_and_verify_metrics(
     assert add_response.status_code == 200
     add_data = add_response.json()
     assert add_data['success'] is True
+    assert add_data['hot_reload'] is True, add_data
     # Ждём записи на диск
     await asyncio.sleep(0.5)
     # 2. Получаем метрики через /node/metrics: скрипты сбора и парсинга взяты из метаданных ноды
@@ -684,6 +694,7 @@ async def test_e2e_add_user_with_hot_reload_and_verify_metrics(
     metrics_response = await e2e_client.post("/api/v1/server/node/metrics", json=metrics_request)
     assert metrics_response.status_code == 200
     metrics_data = metrics_response.json()
+    assert metrics_data['source'] == 'api'
     # 3. Проверяем наличие пользователя в метриках
     if use_real_core:
         # В реальном режиме проверяем что пользователь действительно в метриках ядра

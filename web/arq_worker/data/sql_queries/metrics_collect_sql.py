@@ -11,7 +11,7 @@ class MetricsQueries:
         query = '''
         SELECT np.id, n.ip, n.private_ip, n.api_port, np.metrics_port
         FROM nodes n
-        JOIN nodes_protocols np ON np.node_id = n.id AND np.user_visible = true AND np.reg_status = $1
+        JOIN nodes_protocols np ON np.node_id = n.id AND np.reg_status = $1
         WHERE n.is_active = true AND np.metrics_port IS NOT NULL
         '''
         return await self.conn.fetch(query, VnodeRegStatuses.success)
@@ -61,7 +61,7 @@ class MetricsQueries:
         SELECT std.uuid, std.user_sub_id, $2, vsp.node_proto_id
         FROM subs_to_disable std
         JOIN vnodes_sub_plans vsp ON std.sub_plan_id = vsp.sub_plan_id
-        JOIN nodes_protocols np ON vsp.node_proto_id = np.id AND np.user_visible = true AND np.reg_status = $3
+        JOIN nodes_protocols np ON vsp.node_proto_id = np.id AND np.reg_status = $3
         RETURNING sub_nodes_outbox.id
         """
         await self.conn.execute(query_update_traffic, user_sub_ids, traffic_add_mbs, UserStatuses.online)

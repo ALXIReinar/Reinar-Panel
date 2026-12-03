@@ -11,7 +11,6 @@ revoke_sub_plan_by_expire:
 - is_active = true (только активные подписки)
 - expire_date < now() (только истёкшие)
 - u.is_deleted = false (только неудалённые пользователи)
-- np.user_visible = true (только видимые ноды)
 - n.is_active = true (только активные физические ноды)
 """
 
@@ -230,13 +229,13 @@ class TestRevokeSubPlanByExpire:
         # Arrange
         arq_ctx['arq_redis'] = arq_pool
         seed = revoke_seed
-        # Получаем количество уникальных АКТИВНЫХ ВИДИМЫХ нод для пользователей
+        # Получаем число зарегистрированных локаций на активных физических нодах.
         async with db_pool.acquire() as conn:
             nodes_count = await conn.fetchval(
                 """
                 SELECT COUNT(DISTINCT vsp.node_proto_id)
                 FROM vnodes_sub_plans vsp
-                JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.user_visible = true AND np.reg_status = $2
+                JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.reg_status = $2
                 JOIN nodes n ON np.node_id = n.id AND n.is_active = true
                 WHERE vsp.sub_plan_id = $1
             """,

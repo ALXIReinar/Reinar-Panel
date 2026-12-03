@@ -15,6 +15,7 @@ import json
 import time
 from importlib import import_module
 from pathlib import Path
+from threading import get_ident
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import grpc
@@ -90,7 +91,7 @@ def slow_grpc_core(monkeypatch):
 
     def unary_unary(method, request_serializer=None, response_deserializer=None, _registered_method=False):
         def rpc(request, timeout=None, **kwargs):
-            calls.append(timeout)
+            calls.append((timeout, get_ident()))
             if timeout is not None:
                 time.sleep(timeout)
                 raise DeadlineExceeded("DEADLINE_EXCEEDED")
@@ -132,7 +133,10 @@ async def test_metrics_grpc_deadline_uses_cli(client, mock_buffer, slow_grpc_cor
     assert response.status_code == 200
     assert response.json()["source"] == "cli"
     assert "DEADLINE_EXCEEDED" in response.json()["fallback_reason"]
-    assert len(calls) == 1 and 0 < calls[0] < 1
+    assert len(calls) == 1
+    deadline, grpc_thread = calls[0]
+    assert 0 < deadline < 1
+    assert grpc_thread != get_ident()
 
 
 @pytest.mark.asyncio
@@ -153,7 +157,10 @@ async def test_bulk_grpc_deadline_spares_remaining_calls_and_queues_users(
 
     assert response.status_code == 200
     assert response.json()["hot_reload"] is False
-    assert len(calls) == 1 and 0 < calls[0] < 1
+    assert len(calls) == 1
+    deadline, grpc_thread = calls[0]
+    assert 0 < deadline < 1
+    assert grpc_thread != get_ident()
     assert len(mock_buffer.bulk_action.call_args.kwargs["users"]) == 2
 
 

@@ -327,6 +327,27 @@ def _read_json(path: str) -> dict:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("url", [READ_URL, WRITE_URL])
+async def test_config_request_rejects_path_outside_node_metadata(client, tmp_path, url):
+    from node_client.tests.utils.test_data_factory import create_vnode_item_with_config
+
+    item = create_vnode_item_with_config(tmp_path, 41)
+    await client.app.state.core_buffer.register_node(item)
+    other_file = tmp_path / "other.json"
+    other_file.write_text('{"keep": true}', encoding="utf-8")
+    payload = {"node_proto_id": 41, "path": str(other_file)}
+    if url == WRITE_URL:
+        payload.update(content="{}", tmp_link="vless://x")
+    else:
+        payload["exclude_users"] = False
+
+    response = await client.post(url, json=payload)
+
+    assert response.status_code == 400
+    assert other_file.read_text(encoding="utf-8") == '{"keep": true}'
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("transfer_users", "expected_clients"), [(False, []), (True, [{"id": "old-user"}])])
 async def test_write_config_transfers_users_only_on_request(client, tmp_path, transfer_users, expected_clients):
     """Пользователи из старого файла переносятся, только если админка попросила (transfer_users)"""

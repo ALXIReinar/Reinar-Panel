@@ -224,21 +224,13 @@ class TestPointedBulkAction:
         # Проверяем что ARQ задачи НЕ созданы (нода неактивна)
         mock_arq_ctx['arq_redis'].enqueue_job.assert_not_called()
 
-    async def test_pointed_bulk_filters_invisible_nodes(self, mock_arq_ctx, pointed_bulk_seed, db_pool):
-        """
-        Проверка фильтрации невидимых нод (user_visible=false).
-
-        Сценарий:
-        - Создаём outbox запись на ноду с user_visible=false
-        - Ожидаем что SQL НЕ вернёт эту ноду
-        """
-        # Arrange - outbox_user9_invisible_node уже создан в фикстуре
+    async def test_pointed_bulk_dispatches_to_hidden_node(self, mock_arq_ctx, pointed_bulk_seed):
+        """Видимость в подписке не влияет на доставку outbox активному нод-клиенту."""
         outbox_ids = [pointed_bulk_seed['outbox_user9_invisible_node']]
-        # Act
         result = await pointed_bulk_action(ctx=mock_arq_ctx, outbox_event_ids=outbox_ids, action='add')
-        # Assert
+
         assert result['success'] is True
-        mock_arq_ctx['arq_redis'].enqueue_job.assert_not_called()
+        mock_arq_ctx['arq_redis'].enqueue_job.assert_awaited_once()
 
     async def test_pointed_bulk_filters_deleted_users(self, mock_arq_ctx, pointed_bulk_seed, db_pool):
         """

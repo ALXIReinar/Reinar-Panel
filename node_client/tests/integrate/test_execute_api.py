@@ -6,12 +6,11 @@ Integration тесты для эндпоинта выполнения коман
 
 Стратегия:
 - Используем реальные команды (не моки subprocess)
-- Тестируем Windows-специфичные команды (echo, dir, where)
+- Используем утилиты, доступные на Ubuntu
 - Мокируем только для timeout тестов
 """
 
-import platform  # noqa: I001
-import subprocess
+import subprocess  # noqa: I001
 from unittest.mock import patch, MagicMock, AsyncMock
 
 import pytest
@@ -35,13 +34,7 @@ async def test_execute_simple_command(client):
 @pytest.mark.asyncio
 async def test_execute_command_with_exit_code_0(client):
     """Команда с exit_code=0 считается успешной"""
-    # Windows: cd (выводит текущую директорию)
-    # Linux: pwd (выводит текущую директорию)
-    if platform.system() == "Windows":
-        command = "cd"
-    else:
-        command = "pwd"
-    response = await client.post("/api/v1/server/node/execute", json={"command": command})
+    response = await client.post("/api/v1/server/node/execute", json={"command": "pwd"})
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is True
@@ -63,15 +56,16 @@ async def test_execute_command_with_stdout(client):
 @pytest.mark.asyncio
 async def test_execute_command_with_stderr(client):
     """Проверка захвата stderr при ошибке команды"""
-    # Команда которая выводит в stderr (обращение к несуществующей переменной PowerShell)
     response = await client.post(
-        "/api/v1/server/node/execute", json={"command": "powershell -Command \"Write-Error 'Test Error Message'\""}
+        "/api/v1/server/node/execute",
+        json={"command": """sh -c 'echo "Test Error Message" >&2; exit 1'"""},
     )
     assert response.status_code == 200
     data = response.json()
-    # Write-Error выводит в stderr, но PowerShell может вернуть exit_code 0
-    # Проверяем что stderr не пустой
-    assert len(data["stderr"]) > 0 or "Error" in data["stdout"]
+    assert data["success"] is False
+    assert data["exit_code"] == 1
+    assert data["stdout"] == ""
+    assert data["stderr"].strip() == "Test Error Message"
 
 
 # ========== Группа 2: Ошибки выполнения ==========
@@ -102,16 +96,12 @@ async def test_execute_command_timeout(client):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    platform.system() == "Windows", reason="Node client developed for Ubuntu 22/24. Windows encoding issues."
-)
 async def test_execute_invalid_command(client):
     """Несуществующая команда возвращает ненулевой exit code"""
     # Команда которая точно не существует
     response = await client.post("/api/v1/server/node/execute", json={"command": "thisisnotarealcommand12345xyz"})
     assert response.status_code == 200
     data = response.json()
-    # Windows вернёт ошибку "'thisisnotarealcommand12345xyz' не является..."
     assert data["success"] is False
     assert data["exit_code"] != 0
 
@@ -120,33 +110,14 @@ async def test_execute_invalid_command(client):
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(
-    platform.system() == "Windows", reason="Node client developed for Ubuntu 22/24. Windows encoding issues."
-)
-async def test_execute_windows_dir_command(client):
-    """Windows команда dir работает корректно"""
-    response = await client.post("/api/v1/server/node/execute", json={"command": "dir"})
+async def test_execute_list_directory(client):
+    """Команда ls возвращает список файлов в каталоге проекта."""
+    response = await client.post("/api/v1/server/node/execute", json={"command": "ls"})
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is True
     assert data["exit_code"] == 0
-    # dir должен вывести что-то (файлы/папки)
     assert len(data["stdout"]) > 0
-
-
-@pytest.mark.asyncio
-@pytest.mark.skipif(platform.system() != "Windows", reason="PowerShell доступен только на Windows")
-async def test_execute_powershell_command(client):
-    """PowerShell команда через cmd"""
-    # Простая PowerShell команда через cmd
-    response = await client.post(
-        "/api/v1/server/node/execute", json={"command": "powershell -Command \"Write-Output 'PowerShell Test'\""}
-    )
-    assert response.status_code == 200
-    data = response.json()
-    assert data["success"] is True
-    assert "PowerShell Test" in data["stdout"]
-    assert data["exit_code"] == 0
 
 
 @pytest.mark.asyncio
@@ -170,15 +141,11 @@ async def test_execute_command_with_args(client):
 async def test_execute_multiline_output(client):
     """Команда с многострочным выводом"""
     # Создаём команду которая выведет несколько строк
-    response = await client.post(
-        "/api/v1/server/node/execute", json={"command": "echo Line1 & echo Line2 & echo Line3"}
-    )
+    response = await client.post("/api/v1/server/node/execute", json={"command": r"printf '%s\n' Line1 Line2 Line3"})
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is True
-    assert "Line1" in data["stdout"]
-    assert "Line2" in data["stdout"]
-    assert "Line3" in data["stdout"]
+    assert data["stdout"].splitlines() == ["Line1", "Line2", "Line3"]
 
 
 @pytest.mark.asyncio
@@ -194,13 +161,7 @@ async def test_execute_command_preserves_command_string(client):
 @pytest.mark.asyncio
 async def test_execute_empty_stdout(client):
     """Команда без вывода возвращает пустой stdout"""
-    # Windows: echo. > nul (ничего не выводит)
-    # Linux: true (команда без вывода)
-    if platform.system() == "Windows":
-        command = "echo. > nul"
-    else:
-        command = "true"
-    response = await client.post("/api/v1/server/node/execute", json={"command": command})
+    response = await client.post("/api/v1/server/node/execute", json={"command": "true"})
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is True

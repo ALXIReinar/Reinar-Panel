@@ -676,6 +676,9 @@ class ConfigWriteBuffer:
                     write_task.add_done_callback(lambda t: self.pending_writes.get(node_id, set()).discard(t))
 
             except asyncio.CancelledError:
+                # stop() проверяет очередь после остановки воркера. Вернём незаписанный батч.
+                for operation in operations:
+                    queue.put_nowait(operation)
                 break
             except Exception as e:
                 log_event(

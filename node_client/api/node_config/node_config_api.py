@@ -1,5 +1,4 @@
 import asyncio  # noqa: I001
-from pathlib import Path
 from starlette.requests import Request
 from fastapi import APIRouter
 from starlette.responses import JSONResponse
@@ -8,7 +7,7 @@ from node_client.api.proto_core.write_behind_caching_file import (
     CoreBuffersDep,
     flatten_key2value,
 )
-from node_client.api.node_config.handlers import create_backup
+from node_client.api.node_config.handlers import create_backup, node_config_path
 from node_client.schemas.node_config_schema import (
     ConfigReadSchema,
     ConfigReadResponseSchema,
@@ -29,9 +28,8 @@ async def read_config(body: ConfigReadSchema, buffer: CoreBuffersDep, request: R
     """
     # Вне try: NodeNotRegisteredError должна дойти до глобального обработчика (428), а не стать 500
     meta = buffer.get_metadata(body.node_proto_id)
+    file_path = node_config_path(body, meta, request)
     try:
-        file_path = Path(body.path)
-
         if not file_path.exists():
             return JSONResponse(
                 status_code=404,
@@ -89,10 +87,10 @@ async def write_config(body: ConfigWriteSchema, buffer: CoreBuffersDep, request:
     """
     # Вне try: NodeNotRegisteredError должна дойти до глобального обработчика (428), а не стать 500
     meta = buffer.get_metadata(body.node_proto_id)
+    file_path = node_config_path(body, meta, request)
     # Конвертеры — из метаданных, захваченных в начале: снятие ноды посреди записи не превращается в 500
     config_loader, config_dumper = meta['config2json_script'], meta['json2config_script']
     try:
-        file_path = Path(body.path)
         new_file_json = config_loader(body.content)
 
         # Файловые операции — в отдельном потоке, чтобы не блокировать event loop нод-клиента

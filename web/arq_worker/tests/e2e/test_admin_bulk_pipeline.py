@@ -225,15 +225,8 @@ class TestAdminBulkPipeline:
             )
         assert len(outbox_remaining) == 0, "Outbox должен быть очищен для всех нод"
 
-    async def test_admin_action_filters_inactive_nodes(self, arq_ctx, arq_test_seed, db_pool):
-        """
-        Проверяем что SQL фильтрует неактивные/невидимые ноды.
-
-        Сценарий:
-        - Создаём пользователя с подпиской на невидимую ноду
-        - Вызываем admin_request_bulk_action_users
-        - Проверяем что задачи НЕ поставлены (нода отфильтрована)
-        """
+    async def test_admin_action_dispatches_to_hidden_node(self, arq_ctx, arq_test_seed, db_pool):
+        """Массовое действие админки доходит до скрытой ноды с активным нод-клиентом."""
         # Arrange: создаём отдельный план подписки только для невидимой ноды
         async with db_pool.acquire() as conn:
             # Создаём отдельный план подписки (теперь без ttl_days, cost и т.д.)
@@ -323,7 +316,7 @@ class TestAdminBulkPipeline:
                 "uuid-invisible-test",
                 "b64-invisible-test",
             )
-            # Создаём outbox для невидимой ноды (должен быть проигнорирован)
+            # Создаём outbox для скрытой ноды.
             outbox_id = await conn.fetchval(
                 """
                 INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, operation, node_proto_id)
@@ -351,8 +344,8 @@ class TestAdminBulkPipeline:
             'add',  # action
             outbox_event_ids,  # outbox_event_ids (list[int])
         )
-        # Assert: Проверяем что задачи НЕ поставлены (нода отфильтрована в SQL)
-        assert len(enqueued_jobs) == 0, "Не должно быть задач для невидимых нод"
+        assert len(enqueued_jobs) == 1
+        assert enqueued_jobs[0]['args'][1] == arq_test_seed['vnode_id_invisible']
         # Проверяем что outbox НЕ тронут (задачи не выполнялись)
         async with db_pool.acquire() as conn:
             outbox_count = await conn.fetchval(

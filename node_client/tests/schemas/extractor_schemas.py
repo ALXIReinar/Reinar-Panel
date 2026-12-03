@@ -19,13 +19,13 @@ JSON Schema определения для валидации extractor outputs
 
 XRAY_VLESS_SCHEMA = {
     "type": "object",
-    "required": ["id", "email", "level"],  # flow НЕ обязателен (есть только в Reality)
+    "required": ["id", "email", "level"],
     "properties": {
         "id": {"type": "string", "description": "UUID пользователя (user_uuid)"},
         "email": {"type": "string", "description": "ID подписки пользователя (user_sub_id)"},
         "flow": {
             "type": "string",
-            "description": "XTLS flow control (только для Reality, опционально для TLS)",
+            "description": "XTLS flow control (опционально для VLESS поверх TCP)",
             "enum": ["xtls-rprx-vision", "xtls-rprx-direct", ""],
         },
         "level": {"type": "integer", "description": "Уровень пользователя (обычно 0)", "minimum": 0},
@@ -50,11 +50,6 @@ XRAY_TROJAN_SHADOWSOCKS_SCHEMA = {
     "properties": {
         "email": {"type": "string", "description": "ID подписки пользователя (user_sub_id)"},
         "password": {"type": "string", "description": "Пароль (user_uuid для trojan, base64 PSK для shadowsocks)"},
-        "flow": {
-            "type": "string",
-            "description": "XTLS flow control (только для Trojan Reality, опционально)",
-            "enum": ["xtls-rprx-vision", "xtls-rprx-direct", ""],
-        },
     },
     "additionalProperties": False,
 }
@@ -80,7 +75,7 @@ SINGBOX_VLESS_SCHEMA = {
         "name": {"type": "string", "description": "Имя пользователя (user_sub_id)"},
         "flow": {
             "type": "string",
-            "description": "XTLS flow control (только для Reality, опционально)",
+            "description": "XTLS flow control (опционально для VLESS поверх TCP)",
             "enum": ["xtls-rprx-vision", ""],
         },
     },
@@ -139,13 +134,12 @@ SINGBOX_TUICV5_SCHEMA = {
     "additionalProperties": False,
 }
 
-SINGBOX_WG_SCHEMA = {
+SINGBOX_PEER_SCHEMA = {
     "type": "object",
     "required": ["name", "public_key", "allowed_ips"],
     "properties": {
         "name": {"type": "string", "description": "Имя peer (обычно user_sub_id)"},
         "public_key": {"type": "string", "description": "WireGuard public key (base64)"},
-        "preshared_key": {"type": "string", "description": "WireGuard preshared key (base64, опционально)"},
         "allowed_ips": {
             "type": "array",
             "description": "Разрешённые IP адреса для peer (IPv4/32 или IPv6/128)",
@@ -167,19 +161,28 @@ SINGBOX_WG_SCHEMA = {
     "additionalProperties": False,
 }
 
+SINGBOX_WG_SCHEMA = {
+    **SINGBOX_PEER_SCHEMA,
+    "properties": {**SINGBOX_PEER_SCHEMA["properties"], "pre_shared_key": {"type": "string"}},
+}
+
+SINGBOX_AWG_SCHEMA = {
+    **SINGBOX_PEER_SCHEMA,
+    "properties": {**SINGBOX_PEER_SCHEMA["properties"], "preshared_key": {"type": "string"}},
+}
+
 # ========== AMNEZIAWG L3 ЯДРО (нативный конфиг) ==========
 
 AMNEZIAWG_L3_SCHEMA = {
     "type": "object",
-    "required": ["PublicKey", "PresharedKey", "AllowedIps"],  # Reserved опционален (только для WARP)
+    "required": ["PublicKey", "PresharedKey", "AllowedIPs"],  # Reserved опционален (только для WARP)
     "properties": {
         "PublicKey": {"type": "string", "description": "Curve25519 public key пользователя (base64)"},
         "PresharedKey": {"type": "string", "description": "Pre-shared key для дополнительной защиты (base64)"},
-        "AllowedIps": {
-            "type": "array",
-            "description": "Разрешённые IP адреса для peer (IPv4/32 или IPv6/128)",
-            "items": {"type": "string", "pattern": r"^((\d{1,3}\.){3}\d{1,3}/32|([0-9a-fA-F:]+)/128)$"},
-            "minItems": 1,
+        "AllowedIPs": {
+            "type": "string",
+            "description": "Разрешённый IP для peer (IPv4/32 или IPv6/128)",
+            "pattern": r"^((\d{1,3}\.){3}\d{1,3}/32|([0-9a-fA-F:]+)/128)$",
         },
         "Reserved": {
             "type": "array",
@@ -221,7 +224,7 @@ SCHEMA_MAP = {
     ('singbox', 'tuicv5'): SINGBOX_TUICV5_SCHEMA,
     ('singbox', 'hy2'): SINGBOX_HY2_SCHEMA,
     ('singbox', 'wg'): SINGBOX_WG_SCHEMA,
-    ('singbox', 'awg'): SINGBOX_WG_SCHEMA,  # AmneziaWG использует ту же схему что и WireGuard
+    ('singbox', 'awg'): SINGBOX_AWG_SCHEMA,
     # AMNEZIAWG L3 ядро (нативный конфиг)
     ('amneziawg', 'awg'): AMNEZIAWG_L3_SCHEMA,
     # HYSTERIA native ядро
@@ -273,7 +276,10 @@ def get_schema_for_template(template_title: str) -> dict:
             f"Please add it to SCHEMA_MAP in extractor_schemas.py. "
             f"Available schemas: {available_keys}"
         )
-    return SCHEMA_MAP[key]
+    schema = SCHEMA_MAP[key]
+    if key in {('xray', 'vless'), ('singbox', 'vless')} and parts[-1] != 'tcp':
+        return {**schema, "not": {"required": ["flow"]}}
+    return schema
 
 
 def get_expected_type_for_cursor(flatten_array_cursor: str) -> str:

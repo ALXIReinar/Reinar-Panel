@@ -195,14 +195,13 @@ class MockUniversalCoreModule:
 
 
 @pytest.fixture
-def mock_universal_core(is_mock_mode):
+def mock_universal_core(uses_real_core):
     """
     Подменяет клиентов ядер, сохраняя реальные protobuf-сообщения xtlsapi.
 
-    ВАЖНО: Мок применяется ТОЛЬКО в mock режиме (--mode=mock или по умолчанию).
-    В real режиме (--mode=real) библиотеки должны быть установлены реально.
+    В `--mode=real` варианты [mock] тоже выполняются с подменой транспорта.
     """
-    if not is_mock_mode:
+    if uses_real_core:
         # Real режим - не подменяем, используем настоящие библиотеки
         yield None
         return
@@ -412,7 +411,7 @@ async def test_template_bulk_add_execution(
             if not is_real_mode:
                 pytest.skip("Real core tests require --mode=real")
             # Получаем контейнер через универсальную функцию
-            core_ip, core_port = get_core_container(template['title'], is_real_mode)
+            core_ip, core_port = get_core_container(template['title'], is_real_mode, request)
             if not core_ip or not core_port:
                 continue
         else:
@@ -472,7 +471,7 @@ async def test_template_bulk_delete_execution(
             if not is_real_mode:
                 pytest.skip("Real core tests require --mode=real")
             # Получаем контейнер через универсальную функцию
-            core_ip, core_port = get_core_container(template['title'], is_real_mode)
+            core_ip, core_port = get_core_container(template['title'], is_real_mode, request)
             if not core_ip or not core_port:
                 continue
         else:
@@ -642,7 +641,7 @@ async def test_template_metrics_parsing(protocol_templates_with_extractors, use_
             if not is_real_mode:
                 pytest.skip("Real core tests require --mode=real")
             # Получаем контейнер через универсальную функцию
-            core_ip, core_port = get_core_container(template['title'], is_real_mode)
+            core_ip, core_port = get_core_container(template['title'], is_real_mode, request)
             if not core_ip or not core_port:
                 continue
             # Собираем метрики (API скрипт ИЛИ CLI команда)
@@ -844,7 +843,7 @@ async def test_template_metrics_collection_execution(
         if core_type != "xray":
             continue
         # Получаем контейнер через универсальную функцию
-        core_ip, core_port = get_core_container(template['title'], is_real_mode)
+        core_ip, core_port = get_core_container(template['title'], is_real_mode, request)
         if not core_ip or not core_port:
             continue
         # Проверяем наличие скрипта метрик

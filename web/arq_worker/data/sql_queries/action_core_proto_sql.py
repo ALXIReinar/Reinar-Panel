@@ -33,7 +33,7 @@ class BulkActionsQueries:
         JOIN pre_aggregated_users pau ON pau.node_proto_id = np.id
         JOIN nodes n ON np.node_id = n.id AND n.is_active = true
         JOIN proto_templates pt ON np.tmp_id = pt.id 
-        WHERE np.user_visible = true AND np.reg_status = $2
+        WHERE np.reg_status = $2
         '''  # noqa: W291
         return await self.conn.fetch(query, outbox_event_ids, VnodeRegStatuses.success)
 
@@ -90,7 +90,7 @@ class BulkActionsQueries:
         JOIN nodes n ON n.id = np.node_id AND n.is_active = true
         JOIN pre_agg_users pau ON pau.node_proto_id = np.id
         JOIN proto_templates pt ON np.tmp_id = pt.id 
-        WHERE np.user_visible = true AND np.reg_status = $3
+        WHERE np.reg_status = $3
         '''  # noqa: W291
         return await self.conn.fetch(query, CoreProtoActions.delete, PayStatuses.expired, VnodeRegStatuses.success)
 

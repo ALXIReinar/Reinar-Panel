@@ -38,7 +38,7 @@ class OutboxQueries:
                pt.bulk_add_script_custom_params, pt.bulk_delete_script_custom_params,
                pae.events_timeline, np.constant_node_data_obj
         FROM pre_agg_events pae
-        JOIN nodes_protocols np ON np.id = pae.node_proto_id AND np.user_visible = true AND np.reg_status = $1
+        JOIN nodes_protocols np ON np.id = pae.node_proto_id AND np.reg_status = $1
         JOIN nodes n ON np.node_id = n.id AND n.is_active = true
         JOIN proto_templates pt ON np.tmp_id = pt.id
         '''  # noqa: W291

@@ -161,14 +161,8 @@ class TestBulkDeleteByTrafficLimit:
                 assert len(job_data['users']) == 1, "vnode_11 должна иметь 1 пользователя"
                 assert job_data['users'][0]['uuid'] == user3['uuid']
 
-    async def test_bulk_delete_by_traffic_limit_filters_inactive_nodes(self, mock_arq_ctx, arq_test_seed, db_pool):
-        """
-        Проверяем что SQL фильтрует невидимые/неактивные ноды.
-
-        Сценарий:
-        - Создаём outbox записи на невидимую ноду
-        - Проверяем что задачи НЕ поставлены
-        """
+    async def test_bulk_delete_by_traffic_limit_includes_hidden_node(self, mock_arq_ctx, arq_test_seed, db_pool):
+        """Ограничение трафика применяется и к скрытой виртуальной ноде."""
         # Arrange: создаём отдельный план только для невидимой ноды
         async with db_pool.acquire() as conn:
             # Создаём план подписки только для невидимой ноды
@@ -280,10 +274,9 @@ class TestBulkDeleteByTrafficLimit:
         mock_arq_ctx['arq_redis'].enqueue_job = mock_enqueue_job
         # Act
         result = await bulk_delete_by_traffic_limit(mock_arq_ctx, [outbox_id_invisible])
-        # Assert: проверяем что задачи НЕ поставлены (невидимая нода отфильтрована)
         assert result['success'] is True
-        assert result['total_nodes'] == 0, "Не должно быть нод (невидимая нода отфильтрована)"
-        assert len(enqueued_jobs) == 0, "Не должно быть задач для невидимых нод"
+        assert result['total_nodes'] == 1
+        assert len(enqueued_jobs) == 1
 
     async def test_bulk_delete_by_traffic_limit_empty_outbox_ids(self, mock_arq_ctx, arq_test_seed, db_pool):
         """

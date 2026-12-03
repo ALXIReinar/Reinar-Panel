@@ -46,7 +46,7 @@ class TrafficResetQueries:
             pt.bulk_add_script_custom_params, np.constant_node_data_obj,
             COALESCE(pau.users, '[]'::json) AS users
         FROM pre_aggregated_users pau
-        JOIN nodes_protocols np ON np.id = pau.node_proto_id AND np.user_visible = true AND np.reg_status = $2
+        JOIN nodes_protocols np ON np.id = pau.node_proto_id AND np.reg_status = $2
         JOIN nodes n ON np.node_id = n.id AND n.is_active = true 
         JOIN proto_templates pt ON np.tmp_id = pt.id
         '''  # noqa: W291

@@ -94,7 +94,7 @@ class UsersQueries:
             SELECT a.uuid, a.user_sub_id, a.sub_plan_id, np.id AS node_proto_id
             FROM action a
             JOIN vnodes_sub_plans vsp ON vsp.sub_plan_id = a.sub_plan_id 
-            JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.user_visible = true AND np.reg_status = $3
+            JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.reg_status = $3
             JOIN nodes n ON np.node_id = n.id AND n.is_active = true 
             {is_limited_filter}
         ),
@@ -135,7 +135,7 @@ class UsersQueries:
             JOIN user_subs us ON us.user_id = so.user_id AND us.is_limited = false -- Сборный фильтр, который поставит удаляться в фон только тех пользователей, которые точно есть в впн-ядрах
             -- Это те пользователи, которые не удалены из-за лимита (is_limited = false) и те, у которых была активна подписка(is_active = true)
             JOIN vnodes_sub_plans vsp ON vsp.sub_plan_id = us.sub_plan_id 
-            JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.user_visible = true AND np.reg_status = $3
+            JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.reg_status = $3
             JOIN nodes n ON np.node_id = n.id AND n.is_active = true 
         ),
         events AS (
@@ -266,7 +266,7 @@ class UsersQueries:
             SELECT sc.uuid, sc.user_sub_id, sc.sub_plan_id, vsp.node_proto_id
             FROM sub_changes sc
             JOIN vnodes_sub_plans vsp ON vsp.sub_plan_id = sc.sub_plan_id
-            JOIN nodes_protocols np ON vsp.node_proto_id = np.id AND np.user_visible = true AND np.reg_status = $2
+            JOIN nodes_protocols np ON vsp.node_proto_id = np.id AND np.reg_status = $2
             JOIN nodes n ON n.id = np.node_id AND n.is_active = true
         ),
         insert_outbox AS (
@@ -299,7 +299,6 @@ class UsersQueries:
         JOIN nodes n ON n.id = np.node_id AND n.is_active = true
         JOIN pre_agg_users pau ON pau.node_proto_id = np.id
         JOIN proto_templates pt ON np.tmp_id = pt.id 
-        WHERE np.user_visible = true
         '''  # noqa: W291
         add_query = '''
         INSERT INTO user_subs (

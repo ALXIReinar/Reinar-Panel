@@ -2,7 +2,7 @@ name: Node Client CI
 
 on:
   push:
-    branches: ["main", "dev/node"]
+    branches: ["main", "dev/node", "dev/backend"]
   pull_request:
     branches: ["main", "dev/backend", "dev/master"]
 
@@ -72,14 +72,14 @@ jobs:
         run: |
           echo "⏳ Проверка доступности PostgreSQL..."
           for i in {1..6}; do
-            if docker exec pg_db pg_isready -U postgres; then
+            if docker compose -f node_client/docker-compose.test.yml exec -T pg_db pg_isready -U postgres; then
               echo "✅ PostgreSQL готов"
               exit 0
             fi
             sleep 3
           done
           echo "❌ PostgreSQL недоступен"
-          docker logs pg_db || true
+          docker compose -f node_client/docker-compose.test.yml logs pg_db || true
           exit 1
 
       - name: Set up Python
