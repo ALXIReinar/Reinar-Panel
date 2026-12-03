@@ -2,8 +2,7 @@
 Утилиты для работы с тестовой БД
 """
 
-import asyncpg  # noqa: I001
-from typing import Optional
+import asyncpg
 
 
 async def load_templates_by_protocol(pool: asyncpg.Pool, protocol_filters: str | list[str]) -> list[dict]:
@@ -65,7 +64,7 @@ async def load_templates_by_protocol(pool: asyncpg.Pool, protocol_filters: str |
         return [dict(row) for row in rows]
 
 
-async def load_template_by_protocol(pool: asyncpg.Pool, protocol_filters: str | list[str]) -> Optional[dict]:
+async def load_template_by_protocol(pool: asyncpg.Pool, protocol_filters: str | list[str]) -> dict | None:
     """
     Загружает ПЕРВЫЙ шаблон протокола из БД по фильтру(ам)
 
@@ -82,7 +81,7 @@ async def load_template_by_protocol(pool: asyncpg.Pool, protocol_filters: str | 
     return templates[0] if templates else None
 
 
-async def load_template_by_id(pool: asyncpg.Pool, template_id: int) -> Optional[dict]:
+async def load_template_by_id(pool: asyncpg.Pool, template_id: int) -> dict | None:
     """
     Загружает шаблон протокола из БД по ID
 

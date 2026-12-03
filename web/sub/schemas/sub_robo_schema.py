@@ -1,6 +1,4 @@
-from typing import Optional  # noqa: I001
-
-from pydantic import BaseModel, Field, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class SubUrlSchema(BaseModel):
@@ -8,8 +6,8 @@ class SubUrlSchema(BaseModel):
 
 
 class CreateRoboPayLinkSchema(BaseModel):
-    user_id: Optional[int] = None
-    tg_id: Optional[int] = None
+    user_id: int | None = None
+    tg_id: int | None = None
     sub_plan_id: int
     offer_id: int
     description: str = Field(description='Описание для окна платежа. Например, тарифный план подписки')

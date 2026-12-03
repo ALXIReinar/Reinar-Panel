@@ -85,6 +85,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -152,6 +153,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -219,6 +221,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -284,6 +287,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -349,6 +353,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -416,6 +421,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -483,6 +489,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -550,6 +557,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -617,6 +625,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -682,6 +691,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -747,6 +757,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -812,6 +823,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -877,6 +889,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -942,6 +955,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -1009,6 +1023,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___users",
@@ -1076,6 +1091,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___users",
@@ -1137,6 +1153,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -1204,6 +1221,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -1271,6 +1289,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -1338,6 +1357,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -1405,6 +1425,7 @@
           }
         ]
       },
+      "check_status": "failed",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "endpoints___0___peers",
@@ -1474,6 +1495,7 @@
           }
         ]
       },
+      "check_status": "failed",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -1545,6 +1567,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -1606,6 +1629,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -1675,6 +1699,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -1742,6 +1767,7 @@
           }
         ]
       },
+      "check_status": "failed",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -1811,6 +1837,7 @@
           }
         ]
       },
+      "check_status": "failed",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -1878,6 +1905,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -1947,6 +1975,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -2017,6 +2046,7 @@
           }
         ]
       },
+      "check_status": "failed",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "endpoints___0___peers",
@@ -2087,6 +2117,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -2157,6 +2188,7 @@
           }
         ]
       },
+      "check_status": "failed",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "endpoints___0___peers",
@@ -2227,6 +2259,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "endpoints___0___peers",
@@ -2296,6 +2329,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -2365,6 +2399,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "endpoints___0___peers",
@@ -2434,6 +2469,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -2503,6 +2539,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -2570,6 +2607,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -2637,6 +2675,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -2704,6 +2743,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -2773,6 +2813,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -2842,6 +2883,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -2912,6 +2954,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -2981,6 +3024,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -3050,6 +3094,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -3117,6 +3162,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -3184,6 +3230,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -3251,6 +3298,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -3318,6 +3366,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -3385,6 +3434,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -3463,6 +3513,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -3535,6 +3586,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -3607,6 +3659,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -3679,6 +3732,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -3750,6 +3804,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -3821,6 +3876,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -3892,6 +3948,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -3963,6 +4020,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -4020,6 +4078,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "auth___users",
@@ -4077,6 +4136,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "auth___users",
@@ -4134,6 +4194,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "auth___users",
@@ -4191,6 +4252,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "auth___users",
@@ -4252,6 +4314,7 @@
           }
         ]
       },
+      "check_status": "ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",

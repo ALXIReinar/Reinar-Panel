@@ -1,14 +1,14 @@
 from datetime import datetime  # noqa: I001
 
 from pydantic import BaseModel, Field
-from typing import Optional, Literal
+from typing import Literal
 
 
 class UserCreateItem(BaseModel):
     """Один пользователь для bulk insert"""
 
     tg_username: str = Field(..., max_length=32, description="Уникальный ник пользователя в ТГ")
-    tg_id: Optional[int] = Field(None, description="Telegram ID (опционально)")
+    tg_id: int | None = Field(None, description="Telegram ID (опционально)")
 
 
 class UserBulkCreateSchema(BaseModel):
@@ -54,30 +54,30 @@ class UserSubUpdItem(BaseModel):
     """
 
     user_sub_id: int
-    b64_id: Optional[str] = Field(None, max_length=90, min_length=10)
+    b64_id: str | None = Field(None, max_length=90, min_length=10)
     order_id: int | None = Field(0, ge=0)
-    traffic_used_day_mb: Optional[int] = None
+    traffic_used_day_mb: int | None = None
     traffic_limit_day_mb: int | None = Field(0, ge=0)
-    traffic_used_mb: Optional[int] = None
+    traffic_used_mb: int | None = None
     traffic_limit_mb: int | None = Field(0, ge=0)
-    infinite_traffic: Optional[bool] = None
-    expire_date: Optional[datetime] = None
-    infinite_expire: Optional[bool] = None
+    infinite_traffic: bool | None = None
+    expire_date: datetime | None = None
+    infinite_expire: bool | None = None
 
 
 class UserSubAddItem(BaseModel):
     b64_id: str = Field(max_length=90, min_length=10)
     uuid: str = Field(max_length=36)
-    order_id: Optional[int] = None
+    order_id: int | None = None
     sub_plan_id: int
     # Израсходованный трафик не Optional: коллектор метрик прибавляет прирост (used_mb + N), а NULL + N = NULL —
     # трафик не копился бы, и лимит не срабатывал. Лимиты (traffic_limit_*) — Optional: NULL значит «без лимита»
     traffic_used_day_mb: int = Field(0, ge=0)
-    traffic_limit_day_mb: Optional[int] = None
+    traffic_limit_day_mb: int | None = None
     traffic_used_mb: int = Field(0, ge=0)
-    traffic_limit_mb: Optional[int] = None
+    traffic_limit_mb: int | None = None
     infinite_traffic: bool
-    expire_date: Optional[datetime] = None
+    expire_date: datetime | None = None
     infinite_expire: bool
     # Не Optional: NULL в этих флагах ломает bulk-операции — они фильтруют is_limited = false, и подписка с NULL
     # выключается в базе, а пользователь остаётся в ядрах. Явный null в запросе — 422
@@ -86,6 +86,6 @@ class UserSubAddItem(BaseModel):
 
 
 class UserSubsUpdateSchema(BaseModel):
-    user_subs_to_delete: Optional[list[int]] = Field([])
-    user_subs_to_add: Optional[list[UserSubAddItem]] = Field([])
-    user_subs_to_update: Optional[list[UserSubUpdItem]] = Field([])
+    user_subs_to_delete: list[int] | None = Field([])
+    user_subs_to_add: list[UserSubAddItem] | None = Field([])
+    user_subs_to_update: list[UserSubUpdItem] | None = Field([])

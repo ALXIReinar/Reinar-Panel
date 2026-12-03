@@ -21,7 +21,7 @@ SEED_DATA_PATH = Path(__file__).parent / "seed_data.json"
 
 def load_seed_data() -> dict[str, Any]:
     """Загружает seed данные из JSON файла"""
-    with open(SEED_DATA_PATH, "r", encoding="utf-8") as f:
+    with open(SEED_DATA_PATH, encoding="utf-8") as f:
         return json.load(f)
 
 

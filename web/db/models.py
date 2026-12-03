@@ -260,6 +260,7 @@ class ProtoTemplates(Base):
     json2config_script: Mapped[str | None] = mapped_column(Text)
     conf_converter_libs: Mapped[str | None] = mapped_column(String(512))
     cli_cmds: Mapped[dict | None] = mapped_column(JSON, server_default=text('\'{"commands": []}\'::json'))
+    check_status: Mapped[str | None] = mapped_column(String(20), server_default=text("'n/a'::character varying"))
 
     templates_statuses: Mapped['TemplatesStatuses'] = relationship(
         'TemplatesStatuses', back_populates='proto_templates'
@@ -507,15 +508,15 @@ class UserSubs(Base):
     sub_plan_id: Mapped[int] = mapped_column(Integer, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text('false'))
     is_limited: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text('false'))
+    traffic_used_day_mb: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text('0'))
     infinite_traffic: Mapped[bool] = mapped_column(Boolean, nullable=False)
     uuid: Mapped[str] = mapped_column(String(36), nullable=False)
     b64_id: Mapped[str] = mapped_column(String(150), nullable=False)
     infinite_expire: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    used_mb: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text('0'))
     order_id: Mapped[int | None] = mapped_column(BigInteger)
     expire_date: Mapped[datetime.datetime | None] = mapped_column(DateTime(True))
-    traffic_used_day_mb: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text('0'))
     traffic_limit_day: Mapped[int | None] = mapped_column(BigInteger)
-    used_mb: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text('0'))
     used_mb_limit: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(True), server_default=text('now()'))
 

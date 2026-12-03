@@ -31,6 +31,21 @@
 | `NodeExecAiohttpDep` | `web.config_dir.config` | `aiohttp.ClientSession` для запросов к нод-клиентам |
 | `JWTCookieDep` | `web.schemas.cookie_settings_schema` | продление cookie `access_token` (см. выше) |
 
+## Как шаблон доходит до виртуальной ноды
+
+- `nodes_protocols.tmp_id` ссылается на `proto_templates`. `NodesQueries.get_startup_data`
+  берёт скрипты из текущей строки шаблона, экстракторы из `templates_users_extractors`
+  в порядке их ID. В выдачу попадает зарегистрированная нода (`reg_status = 2`) с путём
+  конфига. `user_visible` управляет выдачей локации в подписке.
+- `metrics_command` в `nodes_protocols` имеет приоритет над одноимённым полем шаблона.
+  При SQL `NULL` используется поле шаблона. Установщик может сохранить собственную команду,
+  в том числе с параметрами конкретного инстанса. `reload_core_command` берётся из ноды.
+- При подтверждении регистрации админка строит `nodes_protocols.config_link` из
+  присланного конфига, применяя `config2json` и `url_tmp` текущего шаблона.
+  `sub` читает сохранённый результат. Обновление шаблона через `/private/templates`
+  меняет запись в БД. Нод-клиент загрузит новые функции при старте или реинициализации,
+  а сохранённая ссылка требует отдельного рендеринга.
+
 ## Остальное
 
 - `log_event`: `from web.utils.logger_config import log_event`.

@@ -1,5 +1,4 @@
-from pydantic import BaseModel, Field  # noqa: I001
-from typing import Optional
+from pydantic import BaseModel, Field
 
 
 class SubPlanCreateSchema(BaseModel):
@@ -11,18 +10,18 @@ class SubPlanCreateSchema(BaseModel):
 class SubPlanUpdateSchema(BaseModel):
     """Схема для обновления группы подписок"""
 
-    title: Optional[str] = Field(None, min_length=1, max_length=128, description="Название группы")
-    description: Optional[str] = Field(None, description="Описание группы")
-    is_active: Optional[bool] = Field(None, description="Статус активности группы")
+    title: str | None = Field(None, min_length=1, max_length=128, description="Название группы")
+    description: str | None = Field(None, description="Описание группы")
+    is_active: bool | None = Field(None, description="Статус активности группы")
     position: int | None = Field(None)
     offers: list["SubPlanOfferSchema"]
 
 
 class SubPlanOfferSchema(BaseModel):
     id: int = Field(alias="offer_id")
-    ttl_days: Optional[int] = Field(None, gt=0, description="Длительность подписки в днях")
-    cost: Optional[int] = Field(None, ge=0, description="Стоимость в копейках")
-    traffic_limit_day: Optional[int] = Field(None, ge=-1, description="Лимит трафика в МБ (-1 = безлимит)")
+    ttl_days: int | None = Field(None, gt=0, description="Длительность подписки в днях")
+    cost: int | None = Field(None, ge=0, description="Стоимость в копейках")
+    traffic_limit_day: int | None = Field(None, ge=-1, description="Лимит трафика в МБ (-1 = безлимит)")
     traffic_limit_total: int | None = Field(None)
     infinite_traffic: bool | None = Field(None)
     infinite_expire: bool | None = Field(None)

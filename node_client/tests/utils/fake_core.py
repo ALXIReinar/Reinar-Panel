@@ -4,7 +4,6 @@
 
 import subprocess
 from dataclasses import dataclass
-from typing import Optional
 from unittest.mock import MagicMock
 
 
@@ -29,7 +28,7 @@ def create_mock_subprocess(
     stdout: str = "",
     stderr: str = "",
     raise_timeout: bool = False,
-    raise_exception: Optional[Exception] = None,
+    raise_exception: Exception | None = None,
 ) -> MagicMock:
     """
     Создаёт мок для subprocess.run()
@@ -126,7 +125,7 @@ class FakeXrayCore:
             return True, f"User {email} deleted"
         return True, f"User {email} not found (already deleted)"
 
-    def get_user(self, email: str) -> Optional[dict]:
+    def get_user(self, email: str) -> dict | None:
         """Получает пользователя"""
         return self.users.get(email)
 

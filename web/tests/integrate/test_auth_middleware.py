@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import jwt
@@ -16,7 +16,7 @@ def _headers_with_ip(ip: str) -> dict[str, str]:
 
 
 def _expired_access_token(sub: str, session_id: str) -> str:
-    past = datetime.now(timezone.utc) - timedelta(hours=1)
+    past = datetime.now(UTC) - timedelta(hours=1)
     payload = {
         "sub": sub,
         "s_id": session_id,
@@ -27,7 +27,7 @@ def _expired_access_token(sub: str, session_id: str) -> str:
 
 
 def _valid_access_token(sub: str, session_id: str) -> str:
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     future = now + timedelta(hours=1)
     payload = {
         "sub": sub,
@@ -60,7 +60,7 @@ async def mw_client(db_pool, db_seed, monkeypatch):
     app.state.pg_pool = db_pool  # Middleware ожидает pg_pool, а не db_pool
 
     async with db_pool.acquire() as conn:
-        now_dt = datetime.now(timezone.utc).replace(tzinfo=None)
+        now_dt = datetime.now(UTC).replace(tzinfo=None)
         exp_dt = now_dt + timedelta(hours=1)
         await conn.execute(
             """

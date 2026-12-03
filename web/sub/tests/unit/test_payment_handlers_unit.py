@@ -210,7 +210,7 @@ class TestCryptStrategy:
     def test_md5_deterministic(self):
         """MD5 хеш одинаковый для одинаковых входов"""
         # Arrange
-        test_bytes = "same_input".encode('utf-8')
+        test_bytes = b"same_input"
         # Act
         hash1 = crypt_strategy['md5'](test_bytes).hexdigest()
         hash2 = crypt_strategy['md5'](test_bytes).hexdigest()
@@ -220,7 +220,7 @@ class TestCryptStrategy:
     def test_sha256_deterministic(self):
         """SHA256 хеш одинаковый для одинаковых входов"""
         # Arrange
-        test_bytes = "consistent_input".encode('utf-8')
+        test_bytes = b"consistent_input"
         # Act
         hash1 = crypt_strategy['sha256'](test_bytes).hexdigest()
         hash2 = crypt_strategy['sha256'](test_bytes).hexdigest()
@@ -230,8 +230,8 @@ class TestCryptStrategy:
     def test_md5_different_inputs_different_hashes(self):
         """Разные входы дают разные MD5 хеши"""
         # Arrange
-        bytes1 = "input1".encode('utf-8')
-        bytes2 = "input2".encode('utf-8')
+        bytes1 = b"input1"
+        bytes2 = b"input2"
         # Act
         hash1 = crypt_strategy['md5'](bytes1).hexdigest()
         hash2 = crypt_strategy['md5'](bytes2).hexdigest()
@@ -241,7 +241,7 @@ class TestCryptStrategy:
     def test_crypt_strategy_class_md5(self):
         """Проверяем CryptStrategy.md5 напрямую"""
         # Arrange
-        test_bytes = "direct_test".encode('utf-8')
+        test_bytes = b"direct_test"
         # Act
         result = CryptStrategy.md5(test_bytes)
         # Assert
@@ -251,7 +251,7 @@ class TestCryptStrategy:
     def test_crypt_strategy_class_sha256(self):
         """Проверяем CryptStrategy.sha256 напрямую"""
         # Arrange
-        test_bytes = "direct_sha_test".encode('utf-8')
+        test_bytes = b"direct_sha_test"
         # Act
         result = CryptStrategy.sha256(test_bytes)
         # Assert

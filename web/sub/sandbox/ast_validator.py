@@ -1,6 +1,6 @@
-import ast  # noqa: I001
+import ast
 import importlib  # noqa: F401
-from typing import Callable, Any  # noqa: F401
+from collections.abc import Callable  # noqa: F401
 
 
 class SecurityError(Exception):

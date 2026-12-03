@@ -33,6 +33,16 @@ async def reset_day_user_traffic(ctx: dict, outbox_event_ids: list[dict] | None 
 
 Вспомогательные функции задачи получают `db` аргументом — не открывай второе соединение.
 
+## Доставка операций в ядро
+
+- `bulk_action_users_by_node` подставляет `user_uuid` и `user_sub_id` в
+  `required_user_data_obj`, затем накладывает `constant_user_data_obj` шаблона и
+  `constant_node_data_obj` ноды. При совпадении ключей побеждает последнее значение.
+  `custom_params` передаются отдельно и выбираются по операции add/delete.
+- Воркер отмечает outbox доставленным после HTTP-успеха от нод-клиента.
+  Этот ответ подтверждает приём операции буфером. Запись конфига и применение в ядре
+  проверяй отдельно, в том числе при повторе операции и остановке нод-клиента.
+
 ## Остальное
 
 - `log_event`: `from web.arq_worker.utils.arq_logger_config import log_event` (без `request`).
