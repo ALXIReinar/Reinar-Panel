@@ -36,15 +36,19 @@ async def action_on_core_proto_by_sub_plan(
     retry_nodes = []  # Временные ошибки (ретраим)
     success_events = []  # Ноды, где вставка пользователя прошла успешно
     success_count = 0
+    operation_id = CoreProtoActions.name2id[operation]
 
     async def worker(node: dict):
         """Обработка одной ноды"""
         nonlocal success_count
         async with sem:
+            event = current_events.get(node['event_id'])
+            if event is None or event['node_proto_id'] != node['node_proto_id']:
+                return
             try:
                 "1. Формируем готовый объект-пользователя списка впн-ядра"
                 ok, final_user_obj = create_vpn_like_user(
-                    user_uuid=user_uuid,
+                    user_uuid=event['user_uuid'],
                     user_sub_id=user_sub_id,
                     required_user_data_obj=node['required_user_data_obj'],
                     constant_user_data_obj=node['constant_user_data_obj'],
@@ -79,12 +83,13 @@ async def action_on_core_proto_by_sub_plan(
             log_event(f'\033[31m{node.keys()}\033[0m')
             log_event(f'\033[34m{node.values()}\033[0m')
 
-            custom_params = CoreProtoActions.custom_params(node, CoreProtoActions.name2id[operation])
+            custom_params = CoreProtoActions.custom_params(node, operation_id)
             json_body = {
                 'node_proto_id': node['node_proto_id'],
                 'core_port': node['metrics_port'],
                 'custom_params': custom_params,
                 'users': [final_user_obj],  # Список, т.к. используется бульк-эндпоинт
+                'revisions': {str(user_sub_id): event['revision']},
                 'action': operation,
             }
 
@@ -148,6 +153,11 @@ async def action_on_core_proto_by_sub_plan(
                     }
                 )
 
+    current_events = {
+        event['event_id']: event
+        for event in await db.outbox.get_current_events([node['event_id'] for node in sub_nodes])
+        if event['operation'] == operation_id and event['user_sub_id'] == user_sub_id
+    }
     "Запускаем воркеры параллельно"
     await asyncio.gather(*(worker(node) for node in sub_nodes))
     "Итоговая статистика"

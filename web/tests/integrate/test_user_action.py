@@ -186,12 +186,15 @@ class TestUserActionSuccess:
         call_args = mock_arq.enqueue_job.call_args
         assert call_args[0][0] == "bulk_action_users_by_node"
 
-        # Проверяем что в outbox создалась запись (хотя бы одна)
+        # На активных физических нодах есть и другие зарегистрированные инстансы.
         async with db_pool.acquire() as conn:
-            outbox_count = await conn.fetchval(
-                "SELECT COUNT(*) FROM sub_nodes_outbox WHERE user_sub_id = $1", user_sub_id
+            events = await conn.fetch(
+                "SELECT id, node_proto_id FROM sub_nodes_outbox WHERE user_sub_id = $1", user_sub_id
             )
-            assert outbox_count >= 1  # Минимум 1 запись должна быть создана
+        assert [event["node_proto_id"] for event in events] == [vnode_id]
+        assert call_args.args[6] == [
+            {"user_sub_id": user_sub_id, "uuid": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "event_id": events[0]["id"]}
+        ]
 
     @pytest.mark.asyncio
     async def test_user_action_delete_success(self, client, subscription_data, mock_arq, db_pool):

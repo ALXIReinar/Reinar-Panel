@@ -558,23 +558,16 @@ async def wrong_function_name(users_list, node_ip, core_port, custom_params):
     assert "bulk_add_users" in message or "bulk_delete_users" in message or "не найдена" in message.lower()
 
 
-@pytest.mark.asyncio
-@pytest.mark.error_handling
-@pytest.mark.db
-async def test_library_import_error(get_script_from_template):
-    """ImportError при отсутствующей библиотеке (используем реальный скрипт + несуществующую библиотеку)"""
-    script = get_script_from_template(TemplateScriptFields.bulk_add_users)  # Используем bulk
-    user_obj = {"id": "test-uuid", "email": "test@example.com", "uuid": "test-uuid"}
-    success, message = await HotReloadExecutor.execute_action_script(
-        script=script,
-        lib_names='nonexistent_library_12345',
-        user_obj=[user_obj],  # Оборачиваем в список
-        node_ip="127.0.0.1",
-        core_api_port=10085,
-        action="user_core_operation",
-    )
-    assert success is False
-    assert "не найдена" in message.lower() or "not found" in message.lower()
+def test_compiler_loads_library_declared_by_template():
+    """Конвертер может объявить установленную библиотеку в метаданных шаблона."""
+    script = """
+from decimal import Decimal
+def config2json(raw):
+    return {"number": str(Decimal(raw))}
+"""
+    converter = HotReloadExecutor.get_compiled_func(script, "config2json", "decimal")
+
+    assert converter("1.20") == {"number": "1.20"}
 
 
 # ========== Группа 6: Async/Sync функции ==========

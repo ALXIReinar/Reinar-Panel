@@ -1,6 +1,13 @@
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class CoreUserSchema(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    user_uuid: str = Field(min_length=1, pattern=r"\S")
+    user_sub_id: Annotated[int, Field(strict=True, gt=0)] | Annotated[str, Field(min_length=1, pattern=r"\S")]
 
 
 class BaseUserCoreSchema(BaseModel):
@@ -11,8 +18,17 @@ class BaseUserCoreSchema(BaseModel):
     custom_params: dict | None = Field(
         None, description='Зависимости для скрипта, которые идут отдельно от объекта пользователя'
     )
-    users: list[dict] = Field(..., description='Список объектов пользователей')
+    users: list[CoreUserSchema] = Field(..., description='Список объектов пользователей')
     action: Literal["add", "delete"] = Field(description="Операция: 1/'add' - добавление, 2/'delete' - удаление")
+    revisions: dict[str, Annotated[int, Field(strict=True, gt=0)]] | None = None
+
+    @model_validator(mode="after")
+    def validate_revisions(self):
+        if self.revisions is not None:
+            sub_ids = {str(user.user_sub_id) for user in self.users}
+            if len(sub_ids) != len(self.users) or self.revisions.keys() != sub_ids:
+                raise ValueError("На каждую подписку в пачке требуется ровно одна ревизия")
+        return self
 
     @field_validator("action", mode="before")
     @classmethod

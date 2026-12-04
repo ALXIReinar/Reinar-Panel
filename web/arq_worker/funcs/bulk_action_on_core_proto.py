@@ -32,18 +32,29 @@ async def bulk_action_users_by_node(
         f'\033[31m[ARQ Bulk Action]\033[0m Бульк \033[33m{CoreProtoActions.id2name[operation]}\033[0m юзеров из конфиг-файла ядра | action: \033[33m{operation}\033[0m; raw_users_len: \033[35m{len(users)}\033[0m; node_proto_id: \033[33m{node_proto_id}\033[0m; private_ip: \033[33m{private_ip}\033[0m; api_port: \033[35m{api_port}\033[0m'
     )
 
-    "1. Формируем готовые объекты-пользователей для списка впн-ядра"
+    requested_ids = [user['event_id'] for user in users]
+    current_events = await db.outbox.get_current_events(requested_ids)
+    current_events = [
+        event for event in current_events if event['node_proto_id'] == node_proto_id and event['operation'] == operation
+    ]
+    if not current_events:
+        return {'success': True, 'message': 'В пачке нет актуальных операций'}
+
     vpn_like_users = []
-    for u in users:
+    revisions = {}
+    outbox_event_ids = []
+    for event in current_events:
         success, vpn_user = create_vpn_like_user(
-            user_uuid=u['uuid'],
-            user_sub_id=u['user_sub_id'],
+            user_uuid=event['user_uuid'],
+            user_sub_id=event['user_sub_id'],
             required_user_data_obj=required_user_data_obj,
             constant_user_data_obj=constant_user_data_obj or {},
             constant_node_data_obj=constant_node_data_obj or {},
         )
         if success:
             vpn_like_users.append(vpn_user)
+            revisions[str(event['user_sub_id'])] = event['revision']
+            outbox_event_ids.append(event['event_id'])
 
     "1.2. Если ни одного пользователя не создалось, не запускаем бульк"
     if not vpn_like_users:
@@ -60,23 +71,13 @@ async def bulk_action_users_by_node(
         'core_port': metrics_port,
         'custom_params': custom_params,
         'users': vpn_like_users,
+        'revisions': revisions,
         'action': operation,
     }
     try:
         "2. Отправляем запрос на ноду, для изменений в впн-ядре"
         async with aio_http.put(url, json=json_body, timeout=60.0) as resp:
             resp.raise_for_status()
-
-        "3. Очищаем outbox при успешной операции"
-        outbox_event_ids = []
-        for u in users:
-            event = u['event_id']
-
-            "Если список, то это ack от Outbox Cron"
-            if isinstance(event, list):
-                outbox_event_ids.extend(event)
-            else:
-                outbox_event_ids.append(event)
 
         await db.core_proto_bulk.success_bulk_action_core_proto_users(outbox_event_ids)
         log_event(

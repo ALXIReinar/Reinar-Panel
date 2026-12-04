@@ -150,10 +150,11 @@ class NodesProtocolsQueries:
         query = '''
         WITH outbox_insert AS (
             INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, operation, node_proto_id) 
-            SELECT $1, $2, $3, $4
+            SELECT $1, $2, $3, np.id
             FROM nodes_protocols np
             JOIN nodes n ON n.id = np.node_id AND n.is_active = true
-            WHERE np.reg_status = $5
+            JOIN user_subs us ON us.id = $2
+            WHERE np.id = $4 AND np.reg_status = $5
             RETURNING id, node_proto_id
         )
         SELECT np.id AS node_proto_id, n.private_ip, n.api_port, np.metrics_port,

@@ -17,6 +17,47 @@ from web.arq_worker.funcs.bulk_action_on_core_proto import bulk_action_users_by_
 pytestmark = pytest.mark.asyncio
 
 
+async def test_batch_skips_add_superseded_by_acknowledged_delete(arq_ctx, arq_test_seed, db_pool):
+    """Отложенная пачка сохраняет актуального пользователя и не восстанавливает удалённого после ACK."""
+    node_id = arq_test_seed["vnode_id_10"]
+    stale_sub = arq_test_seed["user3_active_for_add"]["order_active"]
+    current_sub = arq_test_seed["user4_active_for_delete"]["order_active"]
+    async with db_pool.acquire() as conn:
+
+        async def add_event(sub_id, operation):
+            return await conn.fetchrow(
+                """
+                INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, operation, node_proto_id)
+                SELECT uuid, id, $2, $3 FROM user_subs WHERE id = $1
+                RETURNING id AS event_id, user_uuid AS uuid, user_sub_id
+                """,
+                sub_id,
+                operation,
+                node_id,
+            )
+
+        stale = await add_event(stale_sub, 1)
+        current = await add_event(current_sub, 1)
+        delete = await add_event(stale_sub, 2)
+        await conn.execute("DELETE FROM sub_nodes_outbox WHERE id = $1", delete["event_id"])
+
+    await bulk_action_users_by_node(
+        arq_ctx,
+        node_id,
+        "127.0.0.1",
+        8100,
+        10085,
+        1,
+        [dict(stale), dict(current)],
+        required_user_data_obj={"user_uuid": "{USER_UUID}", "user_sub_id": "{USER_SUB_ID}"},
+    )
+
+    [call] = arq_ctx["aio_http"].put_calls
+    body = call["kwargs"]["json"]
+    assert [u["user_sub_id"] for u in body["users"]] == [str(current_sub)]
+    assert set(body["revisions"]) == {str(current_sub)}
+
+
 class TestAdminBulkPipeline:
     """E2E тесты для admin_request_bulk_action_users"""
 

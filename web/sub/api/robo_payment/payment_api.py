@@ -113,17 +113,17 @@ async def processing_pay_result(
         return f"OK{form.InvId}"
 
     "3.1. Активация подписку пользователя"
-    user_sub = await db.users_subs.activate_subscription(
-        form.InvId, form.Shp_user_id, form.Shp_sub_plan_id, form.Shp_offer_id
-    )
+    async with db.conn.transaction():
+        user_sub = await db.users_subs.activate_subscription(
+            form.InvId, form.Shp_user_id, form.Shp_sub_plan_id, form.Shp_offer_id
+        )
+        sub_nodes = await db.sub.get_core_proto_deps_by_user_id(user_sub['id'], CoreProtoActions.add)
     log_event(
         f'Активировали подписку | user_id: \033[32m{form.Shp_user_id}\033[0m; order_id: \033[33m{form.InvId}\033[0m; user_sub_id: \033[34m{user_sub["id"]}\033[0m',
         request=request,
     )
 
     "3.2. Запускаем в фон таску на добавление пользователя в ядра нод, указанных в подписке"
-    # Находим ноды по подписке, фиксируем попытку вставки пользователя в ядра протоколов
-    sub_nodes = await db.sub.get_core_proto_deps_by_user_id(user_sub['id'], CoreProtoActions.add)
     # Преобразуем asyncpg.Record в dict для сериализации
     sub_nodes_serializable = [dict(node) for node in sub_nodes]
     job = await arq.enqueue_job(

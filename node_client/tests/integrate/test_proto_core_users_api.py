@@ -11,6 +11,7 @@
 - Ответ 428 при незарегистрированной ноде
 """
 
+import asyncio
 import json
 import time
 from importlib import import_module
@@ -24,11 +25,12 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from node_client.api import main_router
+from node_client.api.proto_core.write_behind_caching_file import ConfigWriteBuffer, get_proto_cores_buffer
 from node_client.api.sandbox.compiler import TemplateCompiler
 from node_client.config import env
 from node_client.exceptions import NodeNotRegisteredError
 from node_client.main import node_not_registered_handler
-from node_client.tests.utils.test_data_factory import create_test_user
+from node_client.tests.utils.test_data_factory import create_test_user, create_vnode_item_with_config
 
 # ========== Fixtures ==========
 
@@ -37,6 +39,8 @@ from node_client.tests.utils.test_data_factory import create_test_user
 def mock_buffer():
     """Мокированный ConfigWriteBuffer"""
     buffer_mock = AsyncMock()
+    buffer_mock.config_lock = MagicMock(side_effect=lambda _: asyncio.Lock())
+    buffer_mock.operation_revisions = {}
     buffer_mock.bulk_action = AsyncMock(return_value=(True, "Действие выполнено"))
     buffer_mock.get_metadata = MagicMock(
         return_value={
@@ -58,12 +62,11 @@ async def client(mock_buffer):
     def get_mock_buffer():
         return mock_buffer
 
-    from node_client.api.proto_core.write_behind_caching_file import get_proto_cores_buffer
-
     app.dependency_overrides[get_proto_cores_buffer] = get_mock_buffer
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        ac.app = app
         yield ac
 
 
@@ -71,13 +74,112 @@ def create_bulk_action_payload(**overrides):
     """Создаёт валидный тонкий payload для /user/bulk/action"""
     payload = {
         "node_proto_id": 1,
-        "users": [create_test_user(email="test@test.com")],
+        "users": [dict(create_test_user(email="test@test.com"), user_sub_id="1")],
         "core_port": None,
         "custom_params": None,
         "action": "add",
     }
     payload.update(overrides)
     return payload
+
+
+async def test_delayed_add_cannot_undo_delete_even_after_restart(client, tmp_path):
+    """Поздний add после принятого delete не меняет ни ядро, ни конфиг после восстановления буфера."""
+    item = create_vnode_item_with_config(tmp_path, 1)
+    buffer = ConfigWriteBuffer(timeout=30)
+    await buffer.register_node(item)
+    client.app.dependency_overrides[get_proto_cores_buffer] = lambda: buffer
+    url = "/api/v1/server/proto_core/user/bulk/action"
+    payload = create_bulk_action_payload(core_port=10085)
+    added = await client.put(url, json=dict(payload, revisions={"1": 1}))
+    assert added.status_code == 200
+    await buffer.stop()
+    config = await asyncio.to_thread(Path(item["filepath"]).read_bytes)
+    assert len(json.loads(config)["inbounds"][0]["settings"]["clients"]) == 1
+
+    buffer = ConfigWriteBuffer(timeout=30)
+    await buffer.register_node(item)
+    deleted = await client.put(url, json=dict(payload, action="delete", revisions={"1": 3}))
+    assert deleted.status_code == 200
+    await buffer.stop()
+
+    buffer = ConfigWriteBuffer(timeout=30)
+    await buffer.register_node(item)
+    add_script = AsyncMock(return_value={"success": 1, "failed": 0})
+    buffer.get_metadata(1)["api_bulk_add_user_script"] = add_script
+    try:
+        late = await client.put(url, json=dict(payload, revisions={"1": 2}))
+        assert late.status_code == 200
+        add_script.assert_not_called()
+    finally:
+        await buffer.stop()
+    config = await asyncio.to_thread(Path(item["filepath"]).read_bytes)
+    assert json.loads(config)["inbounds"][0]["settings"]["clients"] == []
+
+
+async def test_concurrent_older_request_waits_and_skips_hot_reload(client, tmp_path):
+    """Пока delete выполняется в ядре, старый add не может пройти проверку и обогнать его."""
+    item = create_vnode_item_with_config(tmp_path, 1)
+    buffer = ConfigWriteBuffer(timeout=30)
+    await buffer.register_node(item)
+    client.app.dependency_overrides[get_proto_cores_buffer] = lambda: buffer
+    url = "/api/v1/server/proto_core/user/bulk/action"
+    payload = create_bulk_action_payload(core_port=10085)
+    deleting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delete_from_core(*_):
+        deleting.set()
+        await release.wait()
+        return {"success": 1, "failed": 0}
+
+    add_to_core = AsyncMock(return_value={"success": 1, "failed": 0})
+    buffer.get_metadata(1).update(api_bulk_delete_user_script=delete_from_core, api_bulk_add_user_script=add_to_core)
+    delete = asyncio.create_task(client.put(url, json=dict(payload, action="delete", revisions={"1": 2})))
+    add = None
+    try:
+        await asyncio.wait_for(deleting.wait(), timeout=2)
+        add = asyncio.create_task(client.put(url, json=dict(payload, revisions={"1": 1})))
+        done, _ = await asyncio.wait([add], timeout=0.05)
+        assert not done
+    finally:
+        release.set()
+        responses = await asyncio.gather(delete, *([add] if add is not None else []))
+        await buffer.stop()
+
+    assert [response.status_code for response in responses] == [200, 200]
+    add_to_core.assert_not_called()
+    config = await asyncio.to_thread(Path(item["filepath"]).read_bytes)
+    assert json.loads(config)["inbounds"][0]["settings"]["clients"] == []
+
+
+async def test_restart_replays_accepted_revision_missing_from_core_config(client, tmp_path):
+    """После ACK и остановки до записи в конфиг новый воркер доводит сохранённое изменение."""
+    item = create_vnode_item_with_config(tmp_path, 1)
+    buffer = ConfigWriteBuffer(timeout=30)
+    await buffer.register_node(item)
+    client.app.dependency_overrides[get_proto_cores_buffer] = lambda: buffer
+    url = "/api/v1/server/proto_core/user/bulk/action"
+    payload = create_bulk_action_payload()
+
+    try:
+        response = await client.put(url, json=dict(payload, revisions={"1": 1}))
+        assert response.status_code == 200
+    finally:
+        worker = buffer.worker_tasks[1]
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+    filepath = Path(item["filepath"])
+    config = await asyncio.to_thread(filepath.read_bytes)
+    assert json.loads(config)["inbounds"][0]["settings"]["clients"] == []
+
+    restarted = ConfigWriteBuffer(timeout=30)
+    await restarted.register_node(item)
+    await restarted.stop()
+
+    config = await asyncio.to_thread(filepath.read_bytes)
+    [saved] = json.loads(config)["inbounds"][0]["settings"]["clients"]
+    assert saved["id"] == payload["users"][0]["user_uuid"]
 
 
 @pytest.fixture
@@ -314,7 +416,7 @@ async def test_hot_reload_full_success_no_warning(client, mock_buffer):
 @pytest.mark.asyncio
 async def test_single_user_add(client, mock_buffer):
     """Тест: Добавление одного пользователя"""
-    user = create_test_user(email="single@test.com")
+    user = dict(create_test_user(email="single@test.com"), user_sub_id="1")
     payload = create_bulk_action_payload(users=[user])
     response = await client.put("/api/v1/server/proto_core/user/bulk/action", json=payload)
     assert response.status_code == 200
@@ -326,7 +428,7 @@ async def test_single_user_add(client, mock_buffer):
 @pytest.mark.asyncio
 async def test_multiple_users_bulk(client, mock_buffer):
     """Тест: Массовая операция со списком пользователей"""
-    users = [create_test_user(email=f"user{i}@test.com") for i in range(5)]
+    users = [dict(create_test_user(email=f"user{i}@test.com"), user_sub_id=str(i)) for i in range(1, 6)]
     payload = create_bulk_action_payload(users=users)
     response = await client.put("/api/v1/server/proto_core/user/bulk/action", json=payload)
     assert response.status_code == 200
@@ -375,6 +477,26 @@ async def test_invalid_action_value_returns_422(client, mock_buffer):
     payload = create_bulk_action_payload(action="invalid")
     response = await client.put("/api/v1/server/proto_core/user/bulk/action", json=payload)
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", ["user_uuid", "user_sub_id"])
+async def test_bulk_rejects_entire_batch_before_hot_reload(client, mock_buffer, missing):
+    """Валидный первый пользователь не должен попасть в ядро или буфер, если второй невалиден."""
+    script = AsyncMock()
+    mock_buffer.get_metadata.return_value = {'api_bulk_add_user_script': script}
+    invalid_user = dict(create_test_user(), user_sub_id="2")
+    del invalid_user[missing]
+    payload = create_bulk_action_payload(
+        users=[dict(create_test_user(), user_sub_id="1"), invalid_user], core_port=10086
+    )
+
+    response = await client.put("/api/v1/server/proto_core/user/bulk/action", json=payload)
+
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "users", 1, missing]
+    script.assert_not_called()
+    mock_buffer.bulk_action.assert_not_called()
 
 
 @pytest.mark.asyncio

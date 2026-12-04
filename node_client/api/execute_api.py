@@ -94,11 +94,12 @@ async def get_metrics(
     # 2. CLI-fallback строго при raw is None
     metrics_command = meta.get('metrics_command')
     if raw is None and metrics_command:
+        cli_context = f"metrics_source: \033[34mcli\033[0m; node_proto_id: \033[33m{body.node_proto_id}\033[0m"
         try:
             # Внутри try: кривой шаблон команды ({port} вместо {}) — это 502 с причиной, а не голый 500
             cmd_str = metrics_command.format(body.metrics_port)
             log_event(
-                f"\033[35m[Metrics]\033[0m Сбор метрик CLI-командой: {cmd_str}",
+                f"\033[35m[Metrics]\033[0m Сбор метрик | {cli_context}",
                 request=request,
             )
             # В отдельном потоке: синхронный subprocess.run блокировал бы event loop всего нод-клиента
@@ -114,17 +115,18 @@ async def get_metrics(
                 raw = proc_res.stdout
                 source = "cli"
             else:
-                cli_err = f"CLI вернула код {proc_res.returncode}: {proc_res.stderr.strip()}"
+                cli_err = f"CLI завершилась с кодом {proc_res.returncode}"
                 first_error = first_error or cli_err
                 log_event(
-                    f"\033[35m[Metrics]\033[0m {cli_err}",
+                    f"\033[35m[Metrics]\033[0m {cli_err} | {cli_context}",
                     request=request,
                     level='WARNING',
                 )
         except Exception as e:
-            first_error = first_error or str(e)
+            cli_err = f"Ошибка вызова CLI ({type(e).__name__})"
+            first_error = first_error or cli_err
             log_event(
-                f"\033[35m[Metrics]\033[0m Исключение при вызове CLI: {e}",
+                f"\033[35m[Metrics]\033[0m {cli_err} | {cli_context}",
                 request=request,
                 level='WARNING',
             )
@@ -156,8 +158,10 @@ async def get_metrics(
         if isinstance(parsed_res, tuple) and len(parsed_res) == 2:
             traffic_consuming, troubles = parsed_res
             if troubles:
+                detail = f": {troubles}" if source == "api" else ""
                 log_event(
-                    f"\033[35m[Metrics]\033[0m Замечания при парсинге: {troubles}",
+                    f"\033[35m[Metrics]\033[0m Замечания при парсинге{detail} | "
+                    f"metrics_source: \033[34m{source}\033[0m; node_proto_id: \033[33m{body.node_proto_id}\033[0m",
                     request=request,
                     level='WARNING',
                 )
@@ -166,7 +170,8 @@ async def get_metrics(
 
         # source — чем сняты метрики (api/cli); fallback_reason — почему API-скрипт не сработал и взята CLI
         log_event(
-            f'\033[35m[Metrics]\033[0m Ответ со статистикой трафика отдан | metrics_source: \033[34m{source}\033[0m; node_proto_id: \033[33m{body.node_proto_id}\033[0m'
+            f'\033[35m[Metrics]\033[0m Ответ со статистикой трафика отдан | metrics_source: \033[34m{source}\033[0m; node_proto_id: \033[33m{body.node_proto_id}\033[0m',
+            request=request,
         )
         return {
             "success": True,
@@ -176,11 +181,12 @@ async def get_metrics(
         }
 
     except Exception as e:
+        error = str(e) if source == "api" else type(e).__name__
         log_event(
-            f"\033[35m[Metrics]\033[0m Ошибка парсера метрик: {e}",
+            f"\033[35m[Metrics]\033[0m Ошибка парсера метрик ({error}) | metrics_source: \033[34m{source}\033[0m; node_proto_id: \033[33m{body.node_proto_id}\033[0m",
             request=request,
             level='ERROR',
         )
         raise HTTPException(
-            status_code=500, detail={"success": False, "error": f"Failed to parse stats: {str(e)}"}
+            status_code=500, detail={"success": False, "error": f"Failed to parse stats: {error}"}
         ) from e

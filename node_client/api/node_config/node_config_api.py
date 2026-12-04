@@ -85,53 +85,54 @@ async def write_config(body: ConfigWriteSchema, buffer: CoreBuffersDep, request:
     Переносит список пользователей из старого файла в новый — только если запрошено (transfer_users).
     Создаёт резервную копию перед записью.
     """
-    # Вне try: NodeNotRegisteredError должна дойти до глобального обработчика (428), а не стать 500
-    meta = buffer.get_metadata(body.node_proto_id)
-    file_path = node_config_path(body, meta, request)
-    # Конвертеры — из метаданных, захваченных в начале: снятие ноды посреди записи не превращается в 500
-    config_loader, config_dumper = meta['config2json_script'], meta['json2config_script']
-    try:
-        new_file_json = config_loader(body.content)
+    async with buffer.config_lock(body.node_proto_id):
+        # Вне try: NodeNotRegisteredError должна дойти до глобального обработчика (428), а не стать 500
+        meta = buffer.get_metadata(body.node_proto_id)
+        file_path = node_config_path(body, meta, request)
+        config_loader, config_dumper = meta['config2json_script'], meta['json2config_script']
+        try:
+            new_file_json = config_loader(body.content)
 
-        # Файловые операции — в отдельном потоке, чтобы не блокировать event loop нод-клиента
-        file_existed = await asyncio.to_thread(file_path.exists)
-        if file_existed and body.transfer_users:
-            old_text = await asyncio.to_thread(file_path.read_text, encoding='utf-8')
-            old_file_json = config_loader(old_text)
-            for inj in meta.get('injectors', []):
-                cursor = inj.get('flatten_array_cursor')
-                if cursor:
-                    users_list = flatten_key2value(old_file_json, cursor)
-                    flatten_key2value(new_file_json, cursor, new_last_obj=users_list, replace_last_obj=True)
+            # Файловые операции — в отдельном потоке, чтобы не блокировать event loop нод-клиента
+            file_existed = await asyncio.to_thread(file_path.exists)
+            if file_existed and body.transfer_users:
+                old_text = await asyncio.to_thread(file_path.read_text, encoding='utf-8')
+                old_file_json = config_loader(old_text)
+                for inj in meta.get('injectors', []):
+                    cursor = inj.get('flatten_array_cursor')
+                    if cursor:
+                        users_list = flatten_key2value(old_file_json, cursor)
+                        flatten_key2value(new_file_json, cursor, new_last_obj=users_list, replace_last_obj=True)
 
-        _, config_link = generate_link_from_json(body.tmp_link, new_file_json)
+            _, config_link = generate_link_from_json(body.tmp_link, new_file_json)
 
-        if file_existed:
-            backup_path = await create_backup(str(file_path))
-            if backup_path:
-                log_event(
-                    f"Создан бэкап конфига | node_proto_id: \033[33m{body.node_proto_id}\033[0m; backup: \033[32m{backup_path}\033[0m",
-                    level='INFO',
-                )
+            if file_existed:
+                backup_path = await create_backup(str(file_path))
+                if backup_path:
+                    log_event(
+                        f"Создан бэкап конфига | node_proto_id: \033[33m{body.node_proto_id}\033[0m; backup: \033[32m{backup_path}\033[0m",
+                        request=request,
+                        level='INFO',
+                    )
 
-        new_content = config_dumper(new_file_json)
-        if isinstance(new_content, str):
-            new_content = new_content.encode('utf-8')
-        await asyncio.to_thread(file_path.write_bytes, new_content)
+            new_content = config_dumper(new_file_json)
+            if isinstance(new_content, str):
+                new_content = new_content.encode('utf-8')
+            await asyncio.to_thread(file_path.write_bytes, new_content)
 
-        return ConfigWriteResponseSchema(
-            success=True,
-            message="Файл успешно записан",
-            path=body.path,
-            config_link=config_link,
-        )
-    except PermissionError:
-        return JSONResponse(
-            status_code=403,
-            content={"success": False, "message": "Нет прав для записи файла", "path": body.path},
-        )
-    except Exception as e:
-        return JSONResponse(
-            status_code=500,
-            content={"success": False, "message": f"Ошибка записи файла: {str(e)}", "path": body.path},
-        )
+            return ConfigWriteResponseSchema(
+                success=True,
+                message="Файл успешно записан",
+                path=body.path,
+                config_link=config_link,
+            )
+        except PermissionError:
+            return JSONResponse(
+                status_code=403,
+                content={"success": False, "message": "Нет прав для записи файла", "path": body.path},
+            )
+        except Exception as e:
+            return JSONResponse(
+                status_code=500,
+                content={"success": False, "message": f"Ошибка записи файла: {str(e)}", "path": body.path},
+            )

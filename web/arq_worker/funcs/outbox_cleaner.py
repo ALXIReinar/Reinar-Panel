@@ -25,26 +25,9 @@ async def retry_stuck_core_proto_actions(ctx: dict, db: PgSql = None, arq: ArqRe
     sem = asyncio.Semaphore(env.action_on_core_proto_limit)
 
     async def enqueue_worker(vnode):
-        """"""
-        "1. СХЛОПЫВАНИЕ СОСТОЯНИЙ (State Compaction)"
-        final_states = {}
-        for ev in vnode.get('events_timeline', []):
-            sub_id = ev['user_sub_id']
-            if sub_id not in final_states:
-                final_states[sub_id] = {
-                    'uuid': ev['uuid'],
-                    'user_sub_id': sub_id,
-                    'operation': ev['operation'],
-                    'event_id': [],  # <-- Сюда будем складывать ВСЕ ID событий юзера
-                }
-            # Перезаписываем операцию на самую свежую (т.к. БД отсортировала по ASC)
-            final_states[sub_id]['operation'] = ev['operation']
-            # Сохраняем event_id, чтобы воркер закрыл и этот ack тоже
-            final_states[sub_id]['event_id'].append(ev['event_id'])
-
-        "2. Разделяем юзеров на две независимые пачки"
-        add_batch = [u for u in final_states.values() if u['operation'] == CoreProtoActions.add]
-        delete_batch = [u for u in final_states.values() if u['operation'] == CoreProtoActions.delete]
+        events = vnode['events_timeline']
+        add_batch = [event for event in events if event['operation'] == CoreProtoActions.add]
+        delete_batch = [event for event in events if event['operation'] == CoreProtoActions.delete]
 
         async with sem:
             "4. Вспомогательная функция для постановки задачи в ARQ"

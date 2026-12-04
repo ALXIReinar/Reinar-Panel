@@ -13,6 +13,21 @@ pytestmark = pytest.mark.usefixtures()
 from web.arq_worker.funcs.metrics_collector import resolve_user_template  # noqa: E402
 
 
+def test_saved_constants_cannot_override_operation_identity():
+    from web.arq_worker.funcs.metrics_collector import create_vpn_like_user
+
+    success, user = create_vpn_like_user(
+        "operation-uuid",
+        14,
+        {"user_uuid": "{USER_UUID}", "user_sub_id": "{USER_SUB_ID}"},
+        {"user_uuid": "old-template-uuid", "level": 0},
+        {"user_sub_id": "99", "level": 1},
+    )
+
+    assert success
+    assert user == {"user_uuid": "operation-uuid", "user_sub_id": "14", "level": 1}
+
+
 class TestResolveUserTemplate:
     """Тесты функции resolve_user_template"""
 

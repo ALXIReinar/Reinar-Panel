@@ -14,6 +14,7 @@ E2E тесты для полномасштабного пайплайна proto_
 """
 
 import asyncio  # noqa: I001
+import grpc
 import sys  # noqa: F401
 from unittest.mock import AsyncMock, patch, MagicMock  # noqa: F401
 from types import SimpleNamespace
@@ -727,12 +728,12 @@ async def test_e2e_delete_user_and_verify_removed(
     mock_xtlsapi_e2e,
 ):
     """
-    E2E: Удаление пользователя + верификация через метрики
+    E2E: Удаление пользователя и повтор старого add с проверкой ядра и файла.
 
     Сценарий:
     1. Добавляем пользователя (суперобъект)
     2. Удаляем пользователя через hot-reload
-    3. Проверяем что пользователь отсутствует в конфиге
+    3. Доставляем старый add после delete и проверяем отсутствие пользователя
 
     Real режим: проверяем с реальным Xray
     Mock режим: используем моки
@@ -743,13 +744,13 @@ async def test_e2e_delete_user_and_verify_removed(
             pytest.skip("Real core tests require --mode=real")
         core_ip, core_port = request.getfixturevalue("xray_core_container")
     else:
-        core_ip, core_port = "127.0.0.1", 10085  # noqa: F841
+        core_ip, core_port = "127.0.0.1", 10085
     # Загружаем скрипты
     action_script = get_script_from_template(TemplateScriptFields.bulk_add_users)
     delete_script = get_script_from_template(TemplateScriptFields.bulk_delete_users)
     lib_names = get_script_from_template(TemplateScriptFields.lib_names)
     custom_params = get_script_from_template(TemplateScriptFields.custom_params_bulk_add) or {}
-    test_user_uuid = "e2e-delete-verify-uuid"
+    test_user_uuid = "2cc697e3-d13f-4782-8133-99b745581092"
     test_user_sub_id = "42"
     # 1. Добавляем пользователя (суперобъект)
     superuser = create_test_superuser(
@@ -761,8 +762,10 @@ async def test_e2e_delete_user_and_verify_removed(
     add_request = create_e2e_request_body(
         node_proto_id=1, users=[superuser], action="add", core_port=core_port, custom_params=custom_params
     )
+    add_request["revisions"] = {test_user_sub_id: 1}
     add_response = await e2e_client.put("/api/v1/server/proto_core/user/bulk/action", json=add_request)
     assert add_response.status_code == 200
+    assert add_response.json()['hot_reload'] is True
     await asyncio.sleep(0.5)
     # Проверяем что пользователь добавлен (ключ буфера теперь user_uuid)
     assert test_user_uuid in e2e_buffer.buffer_storage[1]
@@ -770,10 +773,15 @@ async def test_e2e_delete_user_and_verify_removed(
     delete_request = create_e2e_request_body(
         node_proto_id=1, users=[superuser], action="delete", core_port=core_port, custom_params=custom_params
     )
+    delete_request["revisions"] = {test_user_sub_id: 2}
     delete_response = await e2e_client.put("/api/v1/server/proto_core/user/bulk/action", json=delete_request)
     assert delete_response.status_code == 200
     delete_data = delete_response.json()
     assert delete_data['success'] is True
+    assert delete_data['hot_reload'] is True
+    replay = await e2e_client.put("/api/v1/server/proto_core/user/bulk/action", json=add_request)
+    assert replay.status_code == 200
+    assert replay.json()['hot_reload'] is False
     await asyncio.sleep(0.5)
     # 3. Проверяем что пользователь удалён (ключ буфера - user_uuid)
     assert test_user_uuid not in e2e_buffer.buffer_storage[1]
@@ -781,12 +789,16 @@ async def test_e2e_delete_user_and_verify_removed(
     config = await read_config_with_converter(e2e_buffer, str(e2e_config_path))
     users = e2e_buffer._navigate_to_path(config, "inbounds___1___settings___clients")
     deleted_user = next((u for u in users if u.get('email') == test_user_sub_id), None)
+    assert deleted_user is None
     if use_real_core:
-        # В реальном режиме проверяем что пользователь действительно удалён из ядра
-        assert deleted_user is None, f"User {test_user_sub_id} should be deleted from real Xray config"
-    else:
-        # В mock режиме просто проверяем буфер
-        assert deleted_user is None
+        from xtlsapi.xray_api.app.proxyman.command.command_pb2 import GetInboundUserRequest
+        from xtlsapi.xray_api.app.proxyman.command.command_pb2_grpc import HandlerServiceStub
+
+        async with grpc.aio.insecure_channel(f"{core_ip}:{core_port}") as channel:
+            response = await HandlerServiceStub(channel).GetInboundUsers(
+                GetInboundUserRequest(tag=custom_params["inbound_tag"]), timeout=3
+            )
+        assert test_user_sub_id not in {user.email for user in response.users}
 
 
 @pytest.mark.parametrize("use_real_core", [False, True], ids=["mock", "real"])

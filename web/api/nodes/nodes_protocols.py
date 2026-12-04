@@ -80,69 +80,59 @@ async def confirm_vnode(
     """
     # TODO: оптимизировать. confirm_place должен вернуть метаданные для рендеринга ссылки. В идеале, учитывая status
     # Если == 2(success) - выдать, если 3 - не возвращать. Стоит составить 2 запроса; использовать CTE
-
-    vnode = await db.nodes_protocols.confirm_place(
-        node_proto_id=body.node_proto_id,
-        title=body.title,
-        constant_node_data_obj=body.constant_node_data_obj,
-        status=body.status,
-        reload_core_command=body.reload_core_command,
-        metrics_command=body.metrics_command,
-        config_path=body.config_path,
-        service_name=body.service_name,
-    )
-    if not vnode:
-        log_event(
-            f'Не удалось подтвердить регистрацию ноды. Виртуальной ноды не существует! | node_proto_id: \033[33m{body.node_proto_id}\033[0m',
-            request=request,
-            level='WARNING',
+    reg_status = int(body.status)
+    async with db.conn.transaction():
+        vnode = await db.nodes_protocols.confirm_place(
+            node_proto_id=body.node_proto_id,
+            title=body.title,
+            constant_node_data_obj=body.constant_node_data_obj,
+            status=reg_status,
+            reload_core_command=body.reload_core_command,
+            metrics_command=body.metrics_command,
+            config_path=body.config_path,
+            service_name=body.service_name,
         )
-        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Виртуальная нода не найдена!'})
+        if not vnode:
+            log_event(
+                f'Виртуальная нода не найдена | node_proto_id: \033[33m{body.node_proto_id}\033[0m',
+                request=request,
+                level='WARNING',
+            )
+            raise HTTPException(status_code=404, detail={'success': False, 'message': 'Виртуальная нода не найдена!'})
 
-    log_event(
-        f'Виртуальная нода подтверждена, переходим к конфиг ссылке | node_proto_id: \033[33m{body.node_proto_id}\033[0m',
-        request=request,
-    )
-
-    "Если регистрация успешна - выполняем первый рендеринг config_link"
-    if body.status == VnodeRegStatuses.success and body.config_content:
-        try:
-            # Получаем метаданные шаблона для рендеринга
+        if reg_status == VnodeRegStatuses.success and body.config_content is not None:
             node_info = await db.nodes_protocols.get_node_for_file_edit(body.node_proto_id)
-
-            if not node_info or not node_info['url_tmp']:
-                log_event(
-                    f'Не удалось получить информацию для первого рендеринга конфиг-ссылки sub-ready состояния | node_proto_id: \033[33m{body.node_proto_id}\033[0m',
-                    request=request,
-                    level='WARNING',
-                )
-            else:
-                # Генерируем config_link из сырого содержимого
+            try:
+                if not node_info or not node_info['url_tmp']:
+                    raise ValueError('В шаблоне виртуальной ноды отсутствует URL')
                 config_link = generate_config_link_from_raw_content(
                     raw_config_content=body.config_content,
                     url_template=node_info['url_tmp'],
                     config2json_script=node_info['config2json_script'],
                     conf_converter_libs=node_info['conf_converter_libs'],
                 )
-
-                # Сохраняем в БД
-                await db.nodes_protocols.update_config_link(body.node_proto_id, config_link)
-
+                if not config_link.strip():
+                    raise ValueError('Шаблон вернул пустую конфиг-ссылку')
+            except Exception as e:
                 log_event(
-                    f'Первый рендеринг config_link выполнен при подтверждении регистрации | node_proto_id: \033[32m{body.node_proto_id}\033[0m; config_link: \033[35m{config_link}\033[0m',
+                    f'Ошибка первого рендеринга конфиг-ссылки | node_proto_id: \033[31m{body.node_proto_id}\033[0m; error: \033[33m{type(e).__name__}\033[0m',
                     request=request,
+                    level='ERROR',
                 )
-        except Exception as e:
-            log_event(
-                f'Ошибка первого рендеринга config_link | node_proto_id: \033[31m{body.node_proto_id}\033[0m; error: \033[31m{repr(e)}\033[0m',
-                request=request,
-                level='ERROR',
-            )
+                raise HTTPException(
+                    status_code=422, detail={'success': False, 'message': 'Не удалось сформировать конфиг-ссылку'}
+                ) from e
+            await db.nodes_protocols.update_config_link(body.node_proto_id, config_link)
+
+    log_event(
+        f'Статус регистрации сохранён | node_proto_id: \033[33m{body.node_proto_id}\033[0m; status: \033[36m{reg_status}\033[0m',
+        request=request,
+    )
 
     "Если регистрация успешна - вызываем реинициализацию на нод-клиенте (best-effort, таймаут 5с)"
     # Best-effort: ошибка push не отменяет подтверждение — скрипт установки ноды ждёт ответа confirm.
     # Без push нода включится при следующем старте нод-клиента или точечной реинициализацией (POST /private/nodes/{id}/reinit)
-    if body.status == VnodeRegStatuses.success:
+    if reg_status == VnodeRegStatuses.success:
         try:
             node_data = await db.nodes_protocols.get_node_for_file_edit(body.node_proto_id)
             if node_data and node_data['private_ip'] and node_data['api_port']:

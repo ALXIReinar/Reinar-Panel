@@ -12,6 +12,20 @@ from web.sub.tests.utils.prepare_sub_helpers import render_config_link_for_test
 
 TEST_UUID = "550e8400-e29b-41d4-a716-446655440000"
 
+
+def test_saved_constants_cannot_override_subscription_identity():
+    success, user = create_vpn_like_user(
+        TEST_UUID,
+        14,
+        {"user_uuid": "{USER_UUID}", "user_sub_id": "{USER_SUB_ID}"},
+        {"user_uuid": "old-template-uuid", "level": 0},
+        {"user_sub_id": "99", "level": 1},
+    )
+
+    assert success
+    assert user == {"user_uuid": TEST_UUID, "user_sub_id": "14", "level": 1}
+
+
 VMESS_INBOUND_CONFIGS = {
     "xray-vmess-tls-grpc": {
         "port": 443,

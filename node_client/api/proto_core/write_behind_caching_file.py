@@ -6,8 +6,10 @@ import asyncio
 import os
 import time
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 from typing import Annotated, Literal
 from urllib.parse import quote
+from weakref import WeakValueDictionary
 
 import aiofiles
 import aiohttp
@@ -59,6 +61,10 @@ class ConfigWriteBuffer:
         self.worker_tasks: dict[int, asyncio.Task] = {}
         # Активные задачи записи для каждой ноды {node_proto_id: set[Task]}
         self.pending_writes: dict[int, set[asyncio.Task]] = {}
+        self.dirty_versions: dict[int, int] = {}
+        self.operation_revisions: dict[int, dict[str, int]] = {}
+        self.retry_after: dict[int, float] = {}
+        self.config_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         # Реинициализации идут строго по одной: иначе устаревший ответ админки может примениться последним
         self.reinit_lock = asyncio.Lock()
 
@@ -347,19 +353,31 @@ class ConfigWriteBuffer:
         """
         new_ids = [node_proto_id for node_proto_id in compiled if node_proto_id not in self.node_metadata]
 
-        for node_proto_id, metadata in compiled.items():
-            self.node_metadata[node_proto_id] = metadata
+        async with AsyncExitStack() as locks:
+            for node_proto_id in sorted(compiled):
+                await locks.enter_async_context(self.config_lock(node_proto_id))
+            for node_proto_id, metadata in compiled.items():
+                previous = self.node_metadata.get(node_proto_id)
+                revisions = self.operation_revisions.get(node_proto_id)
+                if previous and revisions and previous['filepath'] != metadata['filepath']:
+                    await self._write_user_state(
+                        metadata['filepath'], self.buffer_storage[node_proto_id], revisions, pending=True
+                    )
+                    self.dirty_versions[node_proto_id] = self.dirty_versions.get(node_proto_id, 0) + 1
+            self.node_metadata.update(compiled)
 
-        for node_proto_id in new_ids:
-            self.node_queues[node_proto_id] = asyncio.Queue()
-            self.pending_writes[node_proto_id] = set()
-            await self._load_users_from_config(node_proto_id)
-            self.local_state[node_proto_id] = {}
-            self.worker_tasks[node_proto_id] = asyncio.create_task(self._node_worker(node_proto_id))
+            for node_proto_id in new_ids:
+                self.node_queues[node_proto_id] = asyncio.Queue()
+                self.pending_writes[node_proto_id] = set()
+                await self._load_users_from_config(node_proto_id)
+                self.local_state[node_proto_id] = {}
+                self.worker_tasks[node_proto_id] = asyncio.create_task(self._node_worker(node_proto_id))
         # Аудит — после того, как все новые ноды полностью созданы: исключение аудита (AUDIT_MODE=strict)
         # не оставляет ноду с метаданными, но без очереди и воркера
         for node_proto_id in new_ids:
-            await self._audit_state(node_proto_id)
+            # Контрольная точка с pending восстанавливается штатным сбросом.
+            if node_proto_id not in self.dirty_versions:
+                await self._audit_state(node_proto_id)
         log_event(
             f'\033[36m[Metadata reinit]\033[0m Аудит проведён для новых виртуальных нод в нод-клиенте | new_ids: \033[33m{len(new_ids)}\033[0m'
         )
@@ -389,16 +407,50 @@ class ConfigWriteBuffer:
             log_event(f"Выполнение pending задач записи | node_proto_id: \033[33m{node_proto_id}\033[0m")
             await asyncio.gather(*pending, return_exceptions=True)
 
-        for storage in (
-            self.node_metadata,
-            self.node_queues,
-            self.pending_writes,
-            self.buffer_storage,
-            self.local_state,
-        ):
-            storage.pop(node_proto_id, None)
+        async with self.config_lock(node_proto_id):
+            for storage in (
+                self.node_metadata,
+                self.node_queues,
+                self.pending_writes,
+                self.buffer_storage,
+                self.local_state,
+                self.dirty_versions,
+                self.operation_revisions,
+                self.retry_after,
+            ):
+                storage.pop(node_proto_id, None)
 
         log_event(f"Нода удалена из памяти нод-клиента | node_proto_id: \033[33m{node_proto_id}\033[0m")
+
+    def config_lock(self, node_proto_id: int) -> asyncio.Lock:
+        """Общая блокировка записи конфига и публикации метаданных виртуальной ноды."""
+        return self.config_locks.setdefault(node_proto_id, asyncio.Lock())
+
+    async def accept_versioned_users(
+        self, node_id: int, users: list[dict], action: Literal["add", "delete"], revisions: dict[str, int]
+    ) -> None:
+        """Фиксирует пользователей и ревизии вместе до подтверждения приёма."""
+        users_by_uuid = self.buffer_storage[node_id].copy()
+        latest = self.operation_revisions.get(node_id, {}).copy()
+        for user in users:
+            if action == "add":
+                users_by_uuid[user['user_uuid']] = user
+            else:
+                users_by_uuid.pop(user['user_uuid'], None)
+            sub_id = str(user['user_sub_id'])
+            latest[sub_id] = revisions[sub_id]
+
+        await self._write_user_state(self.node_metadata[node_id]['filepath'], users_by_uuid, latest, pending=True)
+        self.operation_revisions[node_id] = latest
+        self.buffer_storage[node_id] = users_by_uuid
+        self.dirty_versions[node_id] = self.dirty_versions.get(node_id, 0) + 1
+        self.node_queues[node_id].put_nowait({'op': action})
+
+    async def _write_user_state(self, filepath: str, users: dict, revisions: dict[str, int], pending: bool) -> None:
+        state: dict = {'users': list(users.values())}
+        if revisions:
+            state.update(revisions=revisions, pending=pending)
+        await self._write_config_atomic(f"{filepath}.state.json", orjson.dumps(state, option=orjson.OPT_INDENT_2))
 
     def get_metadata(self, node_proto_id: int) -> dict:
         """
@@ -474,6 +526,7 @@ class ConfigWriteBuffer:
                 f"Добавление пользователя | node_proto_id: \033[32m{node_proto_id}\033[0m | uuid: \033[33m{uuid}\033[0m"
             )
             self.buffer_storage[node_proto_id][uuid] = user_obj
+            self.dirty_versions[node_proto_id] = self.dirty_versions.get(node_proto_id, 0) + 1
             await self.node_queues[node_proto_id].put({'op': 'add', 'uuid': uuid})
             return True, 200, 'Пользователь добавлен'
 
@@ -518,6 +571,7 @@ class ConfigWriteBuffer:
 
         # Удаляем из кэша и добавляем в очередь
         del self.buffer_storage[node_proto_id][uuid]
+        self.dirty_versions[node_proto_id] = self.dirty_versions.get(node_proto_id, 0) + 1
         log_event(
             f"Пользователь удалён из буфера | node_proto_id: \033[32m{node_proto_id}\033[0m | uuid: \033[32m{uuid}\033[0m"
         )
@@ -551,7 +605,7 @@ class ConfigWriteBuffer:
         # Очереди теперь заморожены, можно безопасно сбросить остатки
         for node_id in list(self.node_metadata.keys()):
             queue = self.node_queues.get(node_id)
-            if queue and not queue.empty():
+            if node_id in self.dirty_versions or (queue and not queue.empty()):
                 log_event(f"Сброс остатков для node_proto_id: \033[33m{node_id}\033[0m")
                 await self._write_node_to_disk(node_id)
         log_event("ConfigWriteBuffer полностью остановлен")
@@ -614,6 +668,9 @@ class ConfigWriteBuffer:
                 # Парсим flatten ключ к user_identifier, составляем пару {user_identifier: user_obj}
                 user_identifier_value = user_obj['user_uuid']
                 self.buffer_storage[node_id][user_identifier_value] = user_obj
+            self.operation_revisions[node_id] = state_config.get('revisions', {})
+            if state_config.get('pending'):
+                self.dirty_versions[node_id] = 1
             log_event(
                 f"Загружено пользователей из конфига | node_proto_id: \033[32m{node_id}\033[0m; count: \033[32m{len(self.buffer_storage[node_id])}\033[0m"
             )
@@ -664,12 +721,16 @@ class ConfigWriteBuffer:
                     operations.append(queue.get_nowait())
                     queue.task_done()
 
-                # Если есть операции → пишем на диск (неблокирующе)
+                # Очередь задаёт момент сброса, а версия хранит состояние до успешной записи.
                 if operations:
                     log_event(
                         f"\033[35m[Worker]\033[0m Батч собран | node_proto_id: \033[32m{node_id}\033[0m; opers_len: \033[35m{len(operations)}\033[0m"
                     )
-                    # Создаём задачу и отслеживаем её
+                if (
+                    node_id in self.dirty_versions
+                    and not self.pending_writes[node_id]
+                    and time.monotonic() >= self.retry_after.get(node_id, 0)
+                ):
                     write_task = asyncio.create_task(self._write_node_to_disk(node_id))
                     self.pending_writes[node_id].add(write_task)
                     # Удаляем из pending после завершения
@@ -695,52 +756,62 @@ class ConfigWriteBuffer:
 
         НЕ читаем конфиг для получения пользователей - используем буфер!
         """
-        metadata = self.node_metadata[node_id]
+        async with self.config_lock(node_id):
+            metadata = self.node_metadata[node_id]
+            version = self.dirty_versions.get(node_id)
+            users = self.buffer_storage[node_id].copy()
+            revisions = self.operation_revisions.get(node_id, {})
 
-        try:
-            log_event(
-                f"\033[34m[Write]\033[0m Запись на диск | node_proto_id: \033[32m{node_id}\033[0m | users: \033[34m{len(self.buffer_storage[node_id])}\033[0m"
-            )
+            try:
+                log_event(
+                    f"\033[34m[Write]\033[0m Запись на диск | node_proto_id: \033[32m{node_id}\033[0m | users: \033[34m{len(self.buffer_storage[node_id])}\033[0m"
+                )
 
-            "0. Бэкап State в файл"
-            json_bytes = orjson.dumps(
-                {'users': list(self.buffer_storage[node_id].values())}, option=orjson.OPT_INDENT_2
-            )
-            await self._write_config_atomic(f"{metadata['filepath']}.state.json", json_bytes)
+                "0. Бэкап State в файл"
+                await self._write_user_state(metadata['filepath'], users, revisions, pending=True)
 
-            "1. Читаем конфиги. Стейт - для формирирован (только для получения структуры)"
-            core_ok, config = await self._read_config(metadata['filepath'], True)
-            # Конвертация в json формат
-            config = metadata['config2json_script'](config)
+                "1. Читаем конфиги. Стейт - для формирирован (только для получения структуры)"
+                core_ok, config = await self._read_config(metadata['filepath'], True)
+                # Конвертация в json формат
+                config = metadata['config2json_script'](config)
 
-            "2. Прогоняем каждый массив операций для конкретно этого ядра"
-            for inj in metadata['injectors']:
-                clients_array = self._navigate_to_path(config, inj['flatten_array_cursor'])
+                "2. Прогоняем каждый массив операций для конкретно этого ядра"
+                for inj in metadata['injectors']:
+                    clients_array = self._navigate_to_path(config, inj['flatten_array_cursor'])
 
-                "3. Заменяем массив на актуальное состояние буфера. Фишка структуры O(1). Готовые пользовательские объекты для ядра получаем благодаря inj['extractor_script']"
-                clients_array.clear()
+                    "3. Заменяем массив на актуальное состояние буфера. Фишка структуры O(1). Готовые пользовательские объекты для ядра получаем благодаря inj['extractor_script']"
+                    clients_array.clear()
 
-                transformed_clients = [inj['extractor_script'](su) for su in self.buffer_storage[node_id].values()]
-                clients_array.extend(transformed_clients)
+                    transformed_clients = [inj['extractor_script'](su) for su in users.values()]
+                    clients_array.extend(transformed_clients)
 
-            "4. Атомарно записываем конфиг ядра"
-            # Конвертация из json в конифг-формат
-            config = metadata['json2config_script'](config)
-            await self._write_config_atomic(metadata['filepath'], config)
+                "4. Атомарно записываем конфиг ядра"
+                # Конвертация из json в конифг-формат
+                config = metadata['json2config_script'](config)
+                await self._write_config_atomic(metadata['filepath'], config)
+                "5. Перезагружаем ядро (если нужно)"
+                if metadata['reload_command']:
+                    reloaded = await self._reload_core(metadata['reload_command'])
+                    if revisions and not reloaded:
+                        self.retry_after[node_id] = time.monotonic() + self.timeout
+                        return
 
-            "5. Перезагружаем ядро (если нужно)"
-            if metadata['reload_command']:
-                await self._reload_core(metadata['reload_command'])
+                if revisions:
+                    await self._write_user_state(metadata['filepath'], users, revisions, pending=False)
+                if self.dirty_versions.get(node_id) == version:
+                    self.dirty_versions.pop(node_id, None)
+                self.retry_after.pop(node_id, None)
 
-            log_event(f"\033[34m[Write]\033[0m Успешная запись | node_proto_id: \033[32m{node_id}\033[0m")
+                log_event(f"\033[34m[Write]\033[0m Успешная запись | node_proto_id: \033[32m{node_id}\033[0m")
 
-        except Exception as e:
-            log_event(
-                f"\033[34m[Write]\033[0m КРИТИЧЕСКАЯ ошибка записи | node_proto_id: \033[31m{node_id}\033[0m | error: \033[34m{repr(e)}\033[0m",
-                level='CRITICAL',
-            )
+            except Exception as e:
+                self.retry_after[node_id] = time.monotonic() + self.timeout
+                log_event(
+                    f"\033[34m[Write]\033[0m КРИТИЧЕСКАЯ ошибка записи | node_proto_id: \033[31m{node_id}\033[0m | error: \033[34m{repr(e)}\033[0m",
+                    level='CRITICAL',
+                )
 
-    async def _reload_core(self, reload_command: str):
+    async def _reload_core(self, reload_command: str) -> bool:
         """Выполняет команду перезагрузки ядра"""
         try:
             log_event(f'Выполнение команды перезагрузки: "\033[33m{reload_command}\033[0m"')
@@ -756,14 +827,16 @@ class ConfigWriteBuffer:
                     f'Команда перезагрузки ядра не завершилась за {env.command_timeout} с и прервана: "{reload_command}"',
                     level='CRITICAL',
                 )
-                return
+                return False
 
             if process.returncode == 0:
                 log_event("Ядро успешно перезагружено")
+                return True
             else:
                 log_event(f"Ошибка перезагрузки ядра: \033[31m{stderr.decode()}\033[0m", level='CRITICAL')
         except Exception as e:
             log_event(f"Исключение при перезагрузке ядра | error: \033[34m{e}\033[0m", level='CRITICAL')
+        return False
 
     async def _audit_state(self, node_id: int):
         """

@@ -238,22 +238,8 @@ class TestRetryStuckCoreProtoActions:
             # Это косвенно проверяется отсутствием ошибок в логах
             # Прямую проверку сделать сложно, так как ARQ не хранит детали задач
 
-    async def test_retry_stuck_state_compaction(self, arq_ctx, arq_pool, db_pool, arq_test_seed):
-        """
-        Проверяем логику всхлопывания состояний (State Compaction).
-
-        Если у одного пользователя несколько операций на одной ноде:
-        ADD → DELETE → ADD
-
-        Должна выбраться последняя самая свежая операция (ADD).
-        Все event_id всхлопнувшихся операций должны быть сохранены.
-
-        Архитектура всхлопывания:
-        1. SQL сортирует события по event_id ASC (от старых к новым)
-        2. Python итерирует по events_timeline, перезаписывая operation
-        3. Все event_id собираются в массив для закрытия после успеха
-        4. Финальная операция = последняя в хронологии
-        """
+    async def test_retry_stuck_keeps_only_current_event(self, arq_ctx, arq_pool, db_pool, arq_test_seed):
+        """Для ADD → DELETE → ADD крона удаляет вытесненные записи и ставит в очередь последнюю."""
         # Arrange
         arq_ctx['arq_redis'] = arq_pool
         async with db_pool.acquire() as conn:
@@ -322,21 +308,10 @@ class TestRetryStuckCoreProtoActions:
         # Assert
         assert result['success'] is True
         assert result['stuck_len'] == 1  # Одна нода
-        # Проверяем что все 3 записи помечены как ретраенные
         async with db_pool.acquire() as conn:
-            retried_count = await conn.fetchval("""
-                SELECT COUNT(*) FROM sub_nodes_outbox WHERE is_retried = true
+            events = await conn.fetch("""
+                SELECT o.operation, o.is_retried, r.event_id = o.id AS is_latest
+                FROM sub_nodes_outbox o
+                JOIN sub_node_operation_revisions r USING (node_proto_id, user_sub_id)
             """)
-            assert retried_count == 3
-            # Проверяем что все 3 операции были обработаны (is_retried=true)
-            all_events = await conn.fetch("""
-                SELECT id, operation, is_retried, created_at
-                FROM sub_nodes_outbox
-                ORDER BY created_at ASC
-            """)
-            assert len(all_events) == 3
-            assert all(ev['is_retried'] is True for ev in all_events)
-            # Проверяем хронологический порядок операций: ADD → DELETE → ADD
-            assert all_events[0]['operation'] == 1  # ADD (старая)
-            assert all_events[1]['operation'] == 2  # DELETE
-            assert all_events[2]['operation'] == 1  # ADD (финальная)
+        assert [dict(event) for event in events] == [{"operation": 1, "is_retried": True, "is_latest": True}]

@@ -362,7 +362,7 @@ async def test_get_metrics_cli_non_zero_exit(client, mock_buffer):
         assert response.status_code == 502
         data = response.json()
         assert data["detail"]["success"] is False
-        assert "command not found" in data["detail"]["error"]
+        assert data["detail"]["error"] == "CLI завершилась с кодом 1"
 
 
 @pytest.mark.asyncio
@@ -512,3 +512,36 @@ async def test_get_metrics_bad_command_template_returns_502(client, mock_buffer)
     )
 
     assert response.status_code == 502
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["success", "exit", "timeout", "parser_error"])
+async def test_metrics_cli_does_not_log_credentials(client, mock_buffer, monkeypatch, caplog, outcome):
+    """Аргументы CLI могут повторяться в stderr, исключении subprocess и ошибке парсера."""
+    from node_client.utils.logger_config import logger
+
+    monkeypatch.setattr(logger, 'propagate', True)
+    token = 'fake-hysteria-token-for-test'
+    header = f'Authorization: {token}'
+
+    def parse_metrics(raw, users, state):
+        if outcome == "parser_error":
+            raise ValueError(raw)
+        return [], []
+
+    mock_buffer.node_metadata[9] = {
+        'metrics_command': f'''curl -H "{header}" http://127.0.0.1:{{}}/traffic''',
+        'metrics_parser_code': parse_metrics,
+    }
+    with patch('node_client.api.execute_api.subprocess.run') as run:
+        if outcome == "timeout":
+            run.side_effect = subprocess.TimeoutExpired(["curl", "-H", header], 1)
+        else:
+            run.return_value = subprocess.CompletedProcess([], int(outcome == "exit"), stdout=header, stderr=header)
+        response = await client.post("/api/v1/server/node/metrics", json={"node_proto_id": 9, "metrics_port": 10085})
+
+    assert response.status_code == {"success": 200, "exit": 502, "timeout": 502, "parser_error": 500}[outcome]
+    assert token not in caplog.text
+    assert token not in response.text
+    assert "cli" in caplog.text.lower()
+    assert "node_proto_id" in caplog.text

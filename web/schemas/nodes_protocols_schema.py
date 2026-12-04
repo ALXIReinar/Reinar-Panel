@@ -1,5 +1,16 @@
-from pydantic import BaseModel, Field, field_validator
+from typing import Annotated
+
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 from pydantic_core.core_schema import ValidationInfo
+
+
+def validate_node_constants(value: dict) -> dict:
+    if {'user_uuid', 'user_sub_id'} & value.keys():
+        raise ValueError('Константы ноды не могут переопределять user_uuid или user_sub_id')
+    return value
+
+
+NodeConstants = Annotated[dict, AfterValidator(validate_node_constants)]
 
 
 class UpdateNodeProtoSchema(BaseModel):
@@ -17,7 +28,7 @@ class UpdateNodeProtoSchema(BaseModel):
         0, min_length=3, max_length=255, description="Домен протокола в конфиге клиентов"
     )
     user_visible: bool | None = Field(None, description="Видимость для пользователей")
-    constant_node_data_obj: dict | None = Field(
+    constant_node_data_obj: NodeConstants | None = Field(
         None,
         description='Джсон с любыми данными, которые нужны ноде. Доступен в суперобъекте пользователей в скриптах шаблонов',
     )
@@ -48,7 +59,7 @@ class VNodeRegisterSchema(BaseModel):
     metrics_port: int | None = Field(None, le=65535, gt=0)
     proto_port: int = Field(le=65535, gt=0)
     config_path: str = Field(None)
-    constant_node_data_obj: dict | None = Field(
+    constant_node_data_obj: NodeConstants | None = Field(
         None, description='Входит в состав суперобъекта пользователей(в фарш для котлет нод клиента)'
     )
 
@@ -78,7 +89,7 @@ class VNodeRegisterResultSchema(BaseModel):
     node_proto_id: int
     status: str | int = Field(description='Принимает: 2 - "success", 3 - "failed". Строки преобразует в int')
     title: str | None = None  # Убрал Field с max_length - контроль в валидаторе
-    constant_node_data_obj: dict | None | int = Field(
+    constant_node_data_obj: NodeConstants | None | int = Field(
         0, description='Входит в состав суперобъекта пользователей(в фарш для котлет нод клиента)'
     )
     reload_core_command: str | None = Field(None)

@@ -31,7 +31,7 @@ jobs:
         run: |
           echo "📦 Распаковка артефактов..."
           echo "$ARTIFACTS_B64" | base64 -d > artifacts.tar.gz
-          tar -xzf artifacts.tar.gz
+          tar -xzf artifacts.tar.gz --exclude='web/tests/utils/vless-tcp-server-metrics-copy.json'
         env:
           ARTIFACTS_B64: ${{ vars.ARTIFACTS_B64 }}
 
@@ -79,7 +79,7 @@ jobs:
         run: |
           echo "📦 Распаковка артефактов..."
           echo "$ARTIFACTS_B64" | base64 -d > artifacts.tar.gz
-          tar -xzf artifacts.tar.gz
+          tar -xzf artifacts.tar.gz --exclude='web/tests/utils/vless-tcp-server-metrics-copy.json'
         env:
           ARTIFACTS_B64: ${{ vars.ARTIFACTS_B64 }}
 
@@ -191,7 +191,7 @@ jobs:
         run: |
           echo "📦 Распаковка артефактов..."
           echo "$ARTIFACTS_B64" | base64 -d > artifacts.tar.gz
-          tar -xzf artifacts.tar.gz
+          tar -xzf artifacts.tar.gz --exclude='web/tests/utils/vless-tcp-server-metrics-copy.json'
         env:
           ARTIFACTS_B64: ${{ vars.ARTIFACTS_B64 }}
 

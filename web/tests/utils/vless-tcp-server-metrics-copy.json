@@ -1,0 +1,23 @@
+{
+  "inbounds": [
+    {
+      "listen": "127.0.0.1",
+      "port": 14443,
+      "protocol": "vless",
+      "settings": {
+        "clients": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "email": "fixture@example.test"
+          }
+        ],
+        "decryption": "none"
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "protocol": "freedom"
+    }
+  ]
+}

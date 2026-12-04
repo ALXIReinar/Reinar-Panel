@@ -247,6 +247,8 @@ def create_vpn_like_user(
             **required_user_obj,
             **constant_user_data_obj,
             **constant_node_data_obj,
+            'user_uuid': user_uuid,
+            'user_sub_id': str(user_sub_id),
         }
         return True, final_user_obj
     except Exception as e:

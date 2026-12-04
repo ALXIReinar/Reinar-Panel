@@ -84,10 +84,7 @@ class HotReloadExecutor:
     def _prepare_globals(cls, lib_names: str | None = None) -> dict[str, Any]:
         """Формирует изолированный global_scope для конкретного запуска"""
 
-        if lib_names is None:
-            lib_names = []
-        else:
-            lib_names = lib_names.split(',')
+        libraries = [name.strip() for name in (lib_names or '').split(',') if name.strip()]
 
         # Shallow copy словарь — это предотвратит кашу при замусоривании скоупа скриптом
         g_scope = cls.base_globals.copy()
@@ -96,15 +93,9 @@ class HotReloadExecutor:
         inner_allowed_packages = cls.allowed_packages.copy()
 
         "Добавляем в g_scope, чтобы были доступны без импорта"
-        for lib in lib_names:
-            lib_clean = lib.strip()
-            if lib_clean:
-                g_scope[lib_clean] = importlib.import_module(lib_clean)
-                # Добавляем полный путь модуля
-                inner_allowed_packages.add(lib_clean)
-                # Также добавляем корневой пакет (для поддержки from X.Y.Z import ...)
-                root_package = lib_clean.split('.')[0]
-                inner_allowed_packages.add(root_package)
+        for lib in libraries:
+            g_scope[lib] = importlib.import_module(lib)
+            inner_allowed_packages.add(lib.split('.')[0])
 
         "Применяем упрощённый импорт в конце, чтобы все нужные либы были доступны ч/з import"
         g_scope['__builtins__']['__import__'] = cls._create_restricted_import(inner_allowed_packages)
@@ -174,9 +165,8 @@ class HotReloadExecutor:
     def get_compiled_func(cls, func_script: str, func_name: str, libs: str | None = None) -> Callable:
         # Используем global_scope как для globals так и для locals
         # чтобы импорты были доступны внутри функций
-        global_scope = cls._prepare_globals(libs)
-
         compiled_code = cls._get_compiled_code(func_script)
+        global_scope = cls._prepare_globals(libs)
 
         exec(compiled_code, global_scope, global_scope)
 

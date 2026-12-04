@@ -886,6 +886,41 @@ class TestConfirmReinitPush:
     CONFIRM_URL = "/api/v1/server/nodes/protocols/confirm"
     REINIT_PATH = "/api/v1/server/node/reinit"
 
+    async def test_invalid_hysteria_config_keeps_registration_pending(self, client, physical_node_seed, db_pool):
+        """Ошибка YAML не меняет статус и не запускает reinit, корректный повтор завершает регистрацию."""
+        async with db_pool.acquire() as conn:
+            vnode_id = await conn.fetchval(
+                """
+                INSERT INTO nodes_protocols (node_id, tmp_id, title, proto_port, config_path, reg_status)
+                SELECT $1, id, 'Hysteria test', 8443, '/tmp/hysteria.yaml', 1
+                FROM proto_templates WHERE title = 'hysteria-hy2-tls'
+                RETURNING id
+                """,
+                physical_node_seed["node_id_1"],
+            )
+        session = FakeAiohttpSession()
+        client.app.state.cmd_center_aiohttp = session
+        body = {"node_proto_id": vnode_id, "status": "success", "config_content": "listen: ["}
+
+        invalid = await client.post(self.CONFIRM_URL, json=body)
+
+        assert invalid.status_code == 422
+        async with db_pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT reg_status, config_link FROM nodes_protocols WHERE id = $1", vnode_id)
+        assert row["reg_status"] == 1
+        assert not row["config_link"]
+        assert session.calls == []
+
+        body["config_content"] = "listen: :8443\nauth:\n  type: userpass\n  userpass: {}\n"
+        valid = await client.post(self.CONFIRM_URL, json=body)
+
+        assert valid.status_code == 200
+        async with db_pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT reg_status, config_link FROM nodes_protocols WHERE id = $1", vnode_id)
+        assert row["reg_status"] == 2
+        assert row["config_link"].startswith("hysteria2://{user_uuid}@")
+        assert len(session.calls) == 1
+
     @staticmethod
     async def _pending_vnode(db_pool, physical_node_seed, proto_template_seed) -> tuple[int, str]:
         """Создаёт ноду в статусе pending; возвращает её id и ожидаемый адрес реинициализации"""

@@ -251,9 +251,12 @@ class TestUpdateUserSubs:
 
     @pytest.mark.asyncio
     async def test_update_user_subs_delete_subscription(self, client, user_with_subs, mock_arq, db_pool):
-        """Удаление подписки пользователя"""
+        """Удаление подписки сохраняет актуальный delete для скрытой зарегистрированной ноды."""
         user_id = user_with_subs["user_id"]
         user_sub_id = user_with_subs["user_sub_id"]
+        node_proto_id = user_with_subs["vnode_id"]
+        async with db_pool.acquire() as conn:
+            await conn.execute("UPDATE nodes_protocols SET user_visible = false WHERE id = $1", node_proto_id)
 
         response = await client.put(
             f"/api/v1/private/users/subs/{user_id}",
@@ -263,13 +266,23 @@ class TestUpdateUserSubs:
         assert response.status_code == 200
         data = response.json()
         assert data["success"] is True
-        # del_jobs может быть пустым если нет привязанных активных visible нод
-        assert "del_jobs" in data
+        assert data["del_jobs"]
 
         # Проверяем что подписка полностью удалена
         async with db_pool.acquire() as conn:
             sub_exists = await conn.fetchval("SELECT COUNT(*) FROM user_subs WHERE id = $1", user_sub_id)
             assert sub_exists == 0
+            event = await conn.fetchrow(
+                """
+                SELECT o.operation, o.node_proto_id, r.revision
+                FROM sub_nodes_outbox o
+                JOIN sub_node_operation_revisions r
+                  ON (r.node_proto_id, r.user_sub_id, r.event_id) = (o.node_proto_id, o.user_sub_id, o.id)
+                WHERE o.user_sub_id = $1
+                """,
+                user_sub_id,
+            )
+        assert dict(event) == {"operation": 2, "node_proto_id": node_proto_id, "revision": 1}
 
     @pytest.mark.asyncio
     async def test_update_user_subs_update_subscription(self, client, user_with_subs, db_pool):

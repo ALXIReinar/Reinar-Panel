@@ -183,7 +183,7 @@ async def test_update_template_success(client: AsyncClient, proto_template_seed,
         # НЕ обновляем title - оставляем как есть, чтобы шаблон не попал под очистку
         "url_tmp": "vless://{user_uuid}@{{node___address}}:{{inbounds___0___port}}?encryption=none#{{node___title}}",
         "proto_python_lib": "grpcio-updated",
-        "required_user_data_obj": {"email": "{email}", "uuid": "{uuid}", "updated": "true"},
+        "required_user_data_obj": {"user_uuid": "{USER_UUID}", "user_sub_id": "{USER_SUB_ID}", "updated": "true"},
         "constant_user_data_obj": {"protocol": "vless", "encryption": "none", "updated": "true"},
     }
 
@@ -221,6 +221,22 @@ async def test_update_template_not_found(client: AsyncClient, db_seed):
     data = response.json()
     assert data["detail"]["success"] is False
     assert data["detail"]["message"] == "Шаблон не найден"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"required_user_data_obj": {"user_uuid": "{USER_UUID}"}},
+        {"required_user_data_obj": {"user_uuid": "{USER_SUB_ID}", "user_sub_id": "{USER_UUID}"}},
+        {"constant_user_data_obj": {"user_uuid": "overridden"}},
+        {"constant_user_data_obj": {"user_sub_id": "42"}},
+    ],
+)
+async def test_update_template_rejects_invalid_user_identifiers(client, proto_template_seed, changes):
+    response = await client.put(f"/api/v1/private/templates/{proto_template_seed['tmp_id']}", json=changes)
+
+    assert response.status_code == 422
 
 
 @pytest.mark.asyncio

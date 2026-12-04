@@ -484,6 +484,12 @@ class TestWebhookProcessing:
         4. sub_nodes_outbox создан для всех нод из vnodes_sub_plans
         5. Структура данных соответствует ожиданиям ARQ воркера
         """
+        pending = payment_seed["vnode_id_10"]
+        hidden = payment_seed["vnode_id_11"]
+        async with db_pool.acquire() as conn:
+            await conn.execute("UPDATE nodes_protocols SET reg_status = 1 WHERE id = $1", pending)
+            await conn.execute("UPDATE nodes_protocols SET user_visible = false WHERE id = $1", hidden)
+
         # Arrange
         create_link_payload = {
             'user_id': payment_seed['user_id'],
@@ -585,7 +591,7 @@ class TestWebhookProcessing:
                 """
                 SELECT vsp.node_proto_id
                 FROM vnodes_sub_plans vsp
-                JOIN nodes_protocols np ON np.id = vsp.node_proto_id
+                JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.reg_status = 2
                 JOIN nodes n ON n.id = np.node_id AND n.is_active = true
                 WHERE vsp.sub_plan_id = $1
                 ORDER BY vsp.node_proto_id
@@ -594,6 +600,8 @@ class TestWebhookProcessing:
             )
             expected_node_ids_set = {row['node_proto_id'] for row in expected_node_ids}
             actual_node_ids_set = {node['node_proto_id'] for node in sub_nodes}
+            assert pending not in actual_node_ids_set
+            assert hidden in actual_node_ids_set
             assert expected_node_ids_set == actual_node_ids_set, (
                 f"sub_nodes содержит не те ноды. Ожидалось: {expected_node_ids_set}, получено: {actual_node_ids_set}"
             )

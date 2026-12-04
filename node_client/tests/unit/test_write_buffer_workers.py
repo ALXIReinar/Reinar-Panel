@@ -440,6 +440,65 @@ async def test_stop_flushes_batch_already_taken_by_worker(config_with_2_users):
     assert len(read_config_users(config_with_2_users)) == 3
 
 
+@pytest.mark.parametrize("stop_after_error", [False, True])
+async def test_config_write_failure_keeps_accepted_state_for_retry(config_with_2_users, monkeypatch, stop_after_error):
+    """Однократная ошибка записи конфига не удаляет принятое изменение."""
+    buffer = ConfigWriteBuffer(max_batch=1, timeout=0.2)
+    await buffer.register_node(create_vnode_service_data(node_proto_id=1, filepath=str(config_with_2_users)))
+    write = buffer._write_config_atomic
+    failed = asyncio.Event()
+    completed = asyncio.Event()
+
+    async def fail_first_config_replace(path, content):
+        if path == str(config_with_2_users) and not failed.is_set():
+            failed.set()
+            raise OSError("однократная ошибка записи")
+        await write(path, content)
+        if path == str(config_with_2_users):
+            completed.set()
+
+    monkeypatch.setattr(buffer, "_write_config_atomic", fail_first_config_replace)
+    user = create_test_user(email="retry@test.com", uuid="uuid-retry")
+    try:
+        await buffer.add_user(1, user)
+        await asyncio.wait_for(failed.wait(), timeout=2)
+        await buffer.add_user(1, user)
+        if stop_after_error:
+            await buffer.stop()
+        else:
+            await asyncio.wait_for(completed.wait(), timeout=2)
+        assert [u["id"] for u in read_config_users(config_with_2_users)] == ["uuid-ex1", "uuid-ex2", "uuid-retry"]
+    finally:
+        await buffer.stop()
+
+
+async def test_write_remembers_buffer_changes_during_replace(config_with_2_users, monkeypatch):
+    """Успех старого снимка не подтверждает ещё не записанного пользователя."""
+    buffer = ConfigWriteBuffer(max_batch=1, timeout=0.2)
+    await buffer.register_node(create_vnode_service_data(node_proto_id=1, filepath=str(config_with_2_users)))
+    write = buffer._write_config_atomic
+    replacing = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def pause_first_config_replace(path, content):
+        if path == str(config_with_2_users) and not replacing.is_set():
+            replacing.set()
+            await resume.wait()
+        await write(path, content)
+
+    monkeypatch.setattr(buffer, "_write_config_atomic", pause_first_config_replace)
+    try:
+        await buffer.add_user(1, create_test_user(uuid="first"))
+        await asyncio.wait_for(replacing.wait(), timeout=2)
+        await buffer.add_user(1, create_test_user(uuid="second"))
+        await asyncio.wait_for(buffer.node_queues[1].join(), timeout=2)
+    finally:
+        resume.set()
+        await buffer.stop()
+
+    assert [u["id"] for u in read_config_users(config_with_2_users)] == ["uuid-ex1", "uuid-ex2", "first", "second"]
+
+
 async def test_stop_idempotent(config_with_2_users):
     """
     Тест: Повторный вызов stop() безопасен

@@ -68,6 +68,16 @@ class UpdateTmpSchema(BaseModel):
             for key, value in v.items():
                 if not isinstance(value, str):
                     raise ValueError(f'Значение поля "{key}" должно быть строкой с маркером или обычным значением')
+            for key, marker in (('user_uuid', '{USER_UUID}'), ('user_sub_id', '{USER_SUB_ID}')):
+                if v.get(key) != marker:
+                    raise ValueError(f'Поле "{key}" должно содержать маркер {marker}')
+        return v
+
+    @field_validator('constant_user_data_obj')
+    @classmethod
+    def constant_user_data_validator(cls, v):
+        if v is not None and {'user_uuid', 'user_sub_id'} & v.keys():
+            raise ValueError('Константы шаблона не могут переопределять user_uuid или user_sub_id')
         return v
 
     @field_validator('sub_required_libs', mode='after')

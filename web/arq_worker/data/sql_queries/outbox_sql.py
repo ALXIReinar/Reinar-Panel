@@ -7,14 +7,42 @@ class OutboxQueries:
     def __init__(self, conn: Connection):
         self.conn = conn
 
+    async def get_current_events(self, event_ids: list[int]):
+        """Возвращает незакрытые актуальные события и удаляет перечисленные устаревшие."""
+        if not event_ids:
+            return []
+        query = '''
+        WITH superseded AS (
+            DELETE FROM sub_nodes_outbox o
+            USING sub_node_operation_revisions r
+            WHERE o.id = ANY($1)
+              AND (r.node_proto_id, r.user_sub_id) = (o.node_proto_id, o.user_sub_id)
+              AND r.event_id <> o.id
+        )
+        SELECT o.id AS event_id, o.node_proto_id, o.user_sub_id, o.user_uuid, o.operation, r.revision
+        FROM sub_nodes_outbox o
+        JOIN sub_node_operation_revisions r
+          ON (r.node_proto_id, r.user_sub_id, r.event_id) = (o.node_proto_id, o.user_sub_id, o.id)
+        WHERE o.id = ANY($1)
+        '''
+        return await self.conn.fetch(query, event_ids)
+
     async def get_stuck_actions_by_chronology(self):
         query = '''
-        WITH retrieve_upd AS (
-            UPDATE sub_nodes_outbox 
+        WITH superseded AS (
+            DELETE FROM sub_nodes_outbox o
+            USING sub_node_operation_revisions r
+            WHERE (r.node_proto_id, r.user_sub_id) = (o.node_proto_id, o.user_sub_id)
+              AND r.event_id <> o.id
+              AND o.created_at < now() - interval '1 hour'
+        ),
+        retrieve_upd AS (
+            UPDATE sub_nodes_outbox o
             SET is_retried = true 
-            WHERE is_retried = false AND created_at < now() - interval '1 hour'
-            -- Сразу забираем node_proto_id из аутбокса, никаких лишних джойнов!
-            RETURNING id AS event_id, user_uuid, user_sub_id, operation, node_proto_id
+            FROM sub_node_operation_revisions r
+            WHERE (r.node_proto_id, r.user_sub_id, r.event_id) = (o.node_proto_id, o.user_sub_id, o.id)
+              AND o.is_retried = false AND o.created_at < now() - interval '1 hour'
+            RETURNING o.id AS event_id, o.user_uuid, o.user_sub_id, o.operation, o.node_proto_id
         ),
         -- Группируем ТОЛЬКО по ноде. Операции сохраняем в хронологическом порядке.
         pre_agg_events AS (

@@ -609,22 +609,21 @@ def wrong_function_name(user_obj, config_link):
 
 
 @pytest.mark.asyncio
-@pytest.mark.error_handling
-async def test_library_import_error():
-    """ImportError при отсутствующей библиотеке"""
+async def test_prepare_sub_loads_library_declared_by_template():
+    """Скрипт подготовки подписки может объявить установленную библиотеку."""
     script = """
+from decimal import Decimal
 def prepare_sub(user_obj, config_link, n_address, n_title):
-    import nonexistent_library_12345
-    return "test"
+    return str(Decimal(user_obj["number"]))
 """
     success, message = await ScriptExecutor.executing_link_processing(
         sub_prepare_script=script,
-        required_libs='nonexistent_library_12345',
-        user_obj={},
+        required_libs=' decimal ',
+        user_obj={"number": "1.20"},
         config_link={"conf_url": "test://link", "n_address": "1.2.3.4", "n_title": "Test"},
     )
-    assert success is False
-    assert "не найдена" in message.lower() or "not found" in message.lower()
+    assert success is True
+    assert message == "1.20"
 
 
 # ========== Группа 6: Async/Sync функции ==========

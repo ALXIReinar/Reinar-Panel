@@ -5,6 +5,7 @@ from sqlalchemy import (
     JSON,
     BigInteger,
     Boolean,
+    Column,
     Date,
     DateTime,
     ForeignKeyConstraint,
@@ -14,6 +15,7 @@ from sqlalchemy import (
     PrimaryKeyConstraint,
     SmallInteger,
     String,
+    Table,
     Text,
     Time,
     UniqueConstraint,
@@ -523,7 +525,6 @@ class UserSubs(Base):
     order: Mapped[Optional['PayOrders']] = relationship('PayOrders', back_populates='user_subs')
     sub_plan: Mapped['SubPlans'] = relationship('SubPlans', back_populates='user_subs')
     user: Mapped['Users'] = relationship('Users', back_populates='user_subs')
-    sub_nodes_outbox: Mapped[list['SubNodesOutbox']] = relationship('SubNodesOutbox', back_populates='user_sub')
 
 
 class VnodesSubPlans(Base):
@@ -552,14 +553,22 @@ class VnodesSubPlans(Base):
     sub_plan: Mapped['SubPlans'] = relationship('SubPlans', back_populates='vnodes_sub_plans')
 
 
+Table(
+    'sub_node_operation_revisions',
+    Base.metadata,
+    Column('node_proto_id', Integer, primary_key=True),
+    Column('user_sub_id', BigInteger, primary_key=True),
+    Column('event_id', BigInteger, nullable=False),
+    Column('revision', BigInteger, nullable=False),
+    ForeignKeyConstraint(['node_proto_id'], ['nodes_protocols.id'], ondelete='CASCADE'),
+)
+
+
 class SubNodesOutbox(Base):
     __tablename__ = 'sub_nodes_outbox'
     __table_args__ = (
         ForeignKeyConstraint(
             ['node_proto_id'], ['nodes_protocols.id'], ondelete='CASCADE', name='sub_nodes_outbox_node_proto_id_fkey'
-        ),
-        ForeignKeyConstraint(
-            ['user_sub_id'], ['user_subs.id'], ondelete='CASCADE', name='sub_nodes_outbox_user_sub_id_fkey'
         ),
         PrimaryKeyConstraint('id', name='sub_nodes_outbox_pkey'),
     )
@@ -578,4 +587,3 @@ class SubNodesOutbox(Base):
     created_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(True), server_default=text('now()'))
 
     node_proto: Mapped['NodesProtocols'] = relationship('NodesProtocols', back_populates='sub_nodes_outbox')
-    user_sub: Mapped['UserSubs'] = relationship('UserSubs', back_populates='sub_nodes_outbox')

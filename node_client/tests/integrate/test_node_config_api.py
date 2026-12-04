@@ -13,8 +13,9 @@ Integration тесты для эндпоинтов управления конф
   нода регистрируется с конвертерами шаблона, запросы — без служебных полей. Запуск: --protocol '*'
 """
 
-import shutil  # noqa: F401, I001
+import asyncio  # noqa: I001
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import orjson
 import pytest
@@ -371,3 +372,60 @@ async def test_write_config_transfers_users_only_on_request(client, tmp_path, tr
 
     assert response.status_code == 200
     assert _read_json(config_path)["inbounds"][0]["settings"]["clients"] == expected_clients
+
+
+@pytest.mark.parametrize("operation", ["write", "reinit"])
+async def test_config_change_waits_for_inflight_flush(client, tmp_path, monkeypatch, operation):
+    """Ручная запись или публикация новых метаданных ждёт завершения записи старого конфига."""
+    from node_client.tests.utils.test_data_factory import create_vnode_item_with_config
+
+    buffer = client.app.state.core_buffer
+    item = create_vnode_item_with_config(tmp_path, 41)
+    config_path = item["filepath"]
+    await buffer.register_node(item)
+    write = buffer._write_config_atomic
+    replacing = asyncio.Event()
+    resume = asyncio.Event()
+    replaced_paths = []
+
+    async def pause_old_replace(path, content):
+        if path == config_path:
+            replacing.set()
+            await resume.wait()
+        await write(path, content)
+        if not path.endswith(".state.json"):
+            replaced_paths.append(path)
+
+    monkeypatch.setattr(buffer, "_write_config_atomic", pause_old_replace)
+    flush = asyncio.create_task(buffer._write_node_to_disk(41))
+    await asyncio.wait_for(replacing.wait(), timeout=2)
+    if operation == "write":
+        payload = {
+            "node_proto_id": 41,
+            "path": config_path,
+            "content": '{"inbounds":[{"settings":{"clients":[]}}],"manual_edit":true}',
+            "tmp_link": "vless://x",
+        }
+        change = asyncio.create_task(client.post(WRITE_URL, json=payload))
+    else:
+        new_path = tmp_path / "new.json"
+        await asyncio.to_thread(_write_json, str(new_path), _read_json(config_path))
+        startup = {"nodes": [dict(item, filepath=str(new_path))], "missing": []}
+        monkeypatch.setattr(buffer, "fetch_startup_data", AsyncMock(return_value=startup))
+        change = asyncio.create_task(client.post("/api/v1/server/node/reinit", json={"node_proto_ids": [41]}))
+
+    try:
+        done, _ = await asyncio.wait([change], timeout=0.1)
+        assert not done
+    finally:
+        resume.set()
+        await flush
+        result = await change
+
+    assert result.status_code == 200
+    if operation == "write":
+        assert _read_json(config_path)["manual_edit"] is True
+    else:
+        assert result.json()["registered"] == [41]
+        await buffer._write_node_to_disk(41)
+        assert replaced_paths == [config_path, str(new_path)]

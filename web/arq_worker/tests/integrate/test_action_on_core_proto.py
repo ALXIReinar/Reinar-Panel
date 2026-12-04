@@ -79,7 +79,7 @@ class TestActionOnCoreProtoBySubPlan:
         - Результат содержит success_count
         """
         # Arrange
-        user_uuid = "uuid-test-123"
+        user_uuid = arq_test_seed['user3_active_for_add']['uuid']
         user_sub_id = arq_test_seed['order_id']  # Это ID активной подписки User 3
         mock_arq_ctx['aio_http'].status = 200
         mock_arq_ctx['aio_http'].json_data = {'success': True}
@@ -115,10 +115,17 @@ class TestActionOnCoreProtoBySubPlan:
         assert 'user_injectors' not in first_body
         assert first_body['node_proto_id'] == sample_sub_nodes[0]['node_proto_id']
         assert first_body['core_port'] == sample_sub_nodes[0]['metrics_port']
-        # Проверяем что outbox очищен
+        # ACK закрывает именно отправленные события, актуальные ревизии остаются.
         async with db_pool.acquire() as conn:
-            outbox_count = await conn.fetchval("SELECT COUNT(*) FROM sub_nodes_outbox WHERE user_uuid = $1", user_uuid)
+            event_ids = [node['event_id'] for node in sample_sub_nodes]
+            outbox_count = await conn.fetchval("SELECT COUNT(*) FROM sub_nodes_outbox WHERE id = ANY($1)", event_ids)
+            latest = await conn.fetch(
+                "SELECT node_proto_id, revision FROM sub_node_operation_revisions WHERE event_id = ANY($1)", event_ids
+            )
         assert outbox_count == 0
+        assert {row['node_proto_id'] for row in latest} == {node['node_proto_id'] for node in sample_sub_nodes}
+        node_revision = next(row['revision'] for row in latest if row['node_proto_id'] == first_body['node_proto_id'])
+        assert first_body['revisions'] == {str(user_sub_id): node_revision}
 
     async def test_action_delete_single_user_success(self, mock_arq_ctx, build_sub_nodes, arq_test_seed, db_pool):
         """
@@ -199,7 +206,7 @@ class TestActionOnCoreProtoBySubPlan:
 
     async def test_action_template_validation_error(self, mock_arq_ctx, build_sub_nodes, arq_test_seed, db_pool):
         """
-        Ошибка валидации шаблона: требуется user_sub_id, но он None.
+        Ошибка валидации шаблона при наличии актуального события.
 
         Проверяем:
         - HTTP запрос НЕ выполнен
@@ -221,11 +228,11 @@ class TestActionOnCoreProtoBySubPlan:
                 user_data['user_sub_id'],
                 arq_test_seed['vnode_id_10'],
             )
-        # Act: Передаём user_sub_id=None, что вызовет ошибку валидации
+        sample_sub_nodes[0]['required_user_data_obj'] = None
         result = await action_on_core_proto_by_sub_plan(
             mock_arq_ctx,
             user_data['uuid'],
-            None,  # None здесь вызовет ошибку валидации
+            user_data['user_sub_id'],
             sample_sub_nodes,
             operation='add',
         )
@@ -285,7 +292,7 @@ class TestActionOnCoreProtoBySubPlan:
         )
         # Act: Первая попытка (current_attempt=1)
         await action_on_core_proto_by_sub_plan(
-            mock_arq_ctx, "uuid-retry", 200, sample_sub_nodes, operation='add', current_attempt=1
+            mock_arq_ctx, "uuid-retry", user_sub_id, sample_sub_nodes, operation='add', current_attempt=1
         )
         # Assert: defer_by = 60 * (2 ** 1) = 120 секунд
         call_kwargs = mock_arq_ctx['arq_redis'].enqueue_job.call_args[1]
@@ -294,7 +301,7 @@ class TestActionOnCoreProtoBySubPlan:
         mock_arq_ctx['arq_redis'].enqueue_job.reset_mock()
         # Act: Вторая попытка (current_attempt=2)
         await action_on_core_proto_by_sub_plan(
-            mock_arq_ctx, "uuid-retry", 200, sample_sub_nodes, operation='add', current_attempt=2
+            mock_arq_ctx, "uuid-retry", user_sub_id, sample_sub_nodes, operation='add', current_attempt=2
         )
         # Assert: defer_by = 60 * (2 ** 2) = 240 секунд
         call_kwargs = mock_arq_ctx['arq_redis'].enqueue_job.call_args[1]
@@ -317,7 +324,7 @@ class TestActionOnCoreProtoBySubPlan:
         )
         # Act: Третья попытка (максимум)
         result = await action_on_core_proto_by_sub_plan(
-            mock_arq_ctx, "uuid-max-retry", 300, sample_sub_nodes, operation='add', current_attempt=3
+            mock_arq_ctx, "uuid-max-retry", user_sub_id, sample_sub_nodes, operation='add', current_attempt=3
         )
         # Assert
         assert result['success'] is True

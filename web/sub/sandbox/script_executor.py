@@ -12,6 +12,7 @@ from web.sub.sandbox.ast_validator import SecurityError, CodeSandboxValidator
 
 class ScriptExecutor:
     validator = CodeSandboxValidator()
+    default_libraries = {"json", "asyncio", "orjson", "re", "math", "jmespath", "flatten_json"}
 
     @classmethod
     async def executing_link_processing(
@@ -22,14 +23,8 @@ class ScriptExecutor:
         config_link: dict,
     ):
         # 1. Формируем список БАЗОВЫХ разрешенных пакетов
-        allowed_packages = {"json", "asyncio", "orjson", "re", "math", "jmespath", "flatten_json"}
-
-        # Добавляем пакеты из параметров функции
-        if required_libs:
-            for lib in required_libs.split(','):
-                clean_lib = lib.strip().split('.')[0]
-                if clean_lib:
-                    allowed_packages.add(clean_lib)
+        declared = {name.strip().split('.')[0] for name in (required_libs or '').split(',') if name.strip()}
+        allowed_packages = cls.default_libraries | declared
 
         # 2. ЖЕСТКО ОЧИЩЕННЫЕ Builtins
         # ВАЖНО: Удалены type, dir, vars, eval, exec, globals, locals!
@@ -70,9 +65,7 @@ class ScriptExecutor:
             # 3. АНАЛИЗ И КОМПИЛЯЦИЯ (Безопасность на уровне AST)
             compiled_code = cls._get_compiled_code(sub_prepare_script)
 
-            imported_allowed_packages = {
-                allow_pckg.strip(): importlib.import_module(allow_pckg.strip()) for allow_pckg in allowed_packages
-            }
+            imported_allowed_packages = {name: importlib.import_module(name) for name in allowed_packages}
 
             # 4. Формируем изолированный global_scope
             global_scope = {
