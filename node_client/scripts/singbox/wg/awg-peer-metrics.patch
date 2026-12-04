@@ -1,0 +1,76 @@
+--- a/option/awg.go
++++ b/option/awg.go
+@@ -57,6 +57,7 @@
+ }
+ 
+ type AwgPeerOptions struct {
++	Name                        string                           `json:"name,omitempty"`
+ 	Address                     string                           `json:"address,omitempty"`
+ 	Port                        uint16                           `json:"port,omitempty"`
+ 	PublicKey                   string                           `json:"public_key,omitempty"`
+--- a/protocol/awg/endpoint.go
++++ b/protocol/awg/endpoint.go
+@@ -45,6 +45,7 @@
+ 	endpoint.Adapter
+ 	ctx       context.Context
+ 	address   []netip.Prefix
++	peerUsers map[netip.Addr]string
+ 	router    adapter.Router
+ 	logger    log.ContextLogger
+ 	dnsRouter adapter.DNSRouter
+@@ -71,11 +72,22 @@
+ 		return nil, err
+ 	}
+ 
++	peerUsers := make(map[netip.Addr]string)
+ 	var allowedPrefixBuilder netipx.IPSetBuilder
+ 	var excludedPrefixBuilder netipx.IPSetBuilder
+ 	for _, peer := range options.Peers {
+ 		for _, prefix := range peer.AllowedIPs {
+ 			allowedPrefixBuilder.AddPrefix(prefix)
++			if peer.Name == "" {
++				continue
++			}
++			if prefix.Bits() != prefix.Addr().BitLen() {
++				return nil, E.New("named AWG peer requires a host prefix: ", prefix)
++			}
++			if _, exists := peerUsers[prefix.Addr()]; exists {
++				return nil, E.New("duplicate named AWG peer address: ", prefix.Addr())
++			}
++			peerUsers[prefix.Addr()] = peer.Name
+ 		}
+ 
+ 		if addr, err := netip.ParseAddr(peer.Address); err == nil {
+@@ -152,6 +164,7 @@
+ 		Adapter:   endpoint.NewAdapterWithDialerOptions("awg", tag, []string{N.NetworkTCP, N.NetworkUDP}, options.DialerOptions),
+ 		ctx:       ctx,
+ 		address:   options.Address,
++		peerUsers: peerUsers,
+ 		router:    router,
+ 		logger:    logger,
+ 		dnsRouter: service.FromContext[adapter.DNSRouter](ctx),
+@@ -337,6 +350,7 @@
+ 	metadata.Inbound = e.Tag()
+ 	metadata.InboundType = e.Type()
+ 	metadata.Source = source
++	metadata.User = e.peerUsers[source.Addr]
+ 	metadata.Destination = destination
+ 	for _, addr := range e.address {
+ 		if destination.Addr == addr.Addr() {
+@@ -394,6 +408,7 @@
+ 	metadata.Inbound = w.Tag()
+ 	metadata.InboundType = w.Type()
+ 	metadata.Source = source
++	metadata.User = w.peerUsers[source.Addr]
+ 	for _, addr := range w.address {
+ 		if destination.Addr == addr.Addr() {
+ 			metadata.OriginDestination = destination
+@@ -421,7 +436,7 @@
+ 			return tun.FlowVerdict{Action: tun.ActionAccept}
+ 		}
+ 	}
+-	return adapter.JudgeFlow(e.router, adapter.InboundContext{Inbound: e.Tag(), InboundType: e.Type()}, network, source, destination, firstPacket)
++	return adapter.JudgeFlow(e.router, adapter.InboundContext{Inbound: e.Tag(), InboundType: e.Type(), User: e.peerUsers[source.Addr()]}, network, source, destination, firstPacket)
+ }
+ 
+ func (e *Endpoint) NewDNSPacket(payload []byte, source M.Socksaddr, destination M.Socksaddr, writer N.PacketWriter) {
