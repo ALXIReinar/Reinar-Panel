@@ -119,9 +119,11 @@ class Stand:
         uuid = re.escape(str(sub["uuid"]))
         path = re.escape(str(config.path))
         removed = f"Пользователь удалён из буфера | node_proto_id: {node_id} | uuid: "
+        delete_request = f"Операция над пользователями | action: delete; node_proto_id: {node_id};"
         absent = rf"Пользователя с uuid не существует в этом конфиге \| uuid: {uuid} \| config_file: {path}$"
         write = rf"Запись на диск \| {marker}.*\n"
         written = rf"Успешная запись \| {marker}"
+        completed_write = re.compile(rf"{write}[\s\S]*?{written}")
         while True:
             output = self.os.run(
                 "journalctl",
@@ -135,9 +137,13 @@ class Stand:
             journal = ANSI.sub("", output.stdout)
             # Завершение записи вставки может прийти уже после удаления из буфера.
             _, found_removal, after_removal = journal.rpartition(removed)
-            applied = found_removal and re.search(rf"{write}[\s\S]*?{written}", after_removal)
+            applied = found_removal and completed_write.search(after_removal)
             no_change = not found_removal and re.search(absent, journal, re.MULTILINE)
-            if (applied or no_change) and not self.db.user_actions_pending(node_id):
+            _, requested, after_request = journal.partition(delete_request)
+            revision_applied = (
+                requested and completed_write.search(after_request) and config.versioned_removal_applied(sub)
+            )
+            if (applied or no_change or revision_applied) and not self.db.user_actions_pending(node_id):
                 data, _ = config.wait_user(sub, False, 0)
                 if data is not None and self.os.show(unit_name(node), "ActiveState").get("ActiveState") == "active":
                     return

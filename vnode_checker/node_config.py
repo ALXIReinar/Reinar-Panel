@@ -27,6 +27,28 @@ class NodeConfig:
             raise ValueError("Конвертер конфига должен вернуть JSON-объект")
         return data
 
+    def versioned_removal_applied(self, subscription: Row) -> bool:
+        state_path = self.path.with_suffix(self.path.suffix + ".state.json")
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(state, dict) or state.get("pending") is not False:
+            return False
+        revisions = state.get("revisions")
+        users = state.get("users")
+        return (
+            isinstance(revisions, dict)
+            and str(subscription["id"]) in revisions
+            and isinstance(users, list)
+            and all(
+                isinstance(user, dict)
+                and isinstance(user.get("user_uuid"), str)
+                and user["user_uuid"] != str(subscription["uuid"])
+                for user in users
+            )
+        )
+
     def awg_peer(self, data: dict, sub_id: int) -> dict | None:
         network = ip_network(self.params.get("node_ipv6_subnet") or self.params["node_ipv4_subnet"], strict=False)
         offset = sub_id
