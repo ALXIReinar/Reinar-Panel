@@ -54,6 +54,8 @@ services:
         condition: service_healthy
       web-db-migrations:
         condition: service_completed_successfully
+      template-runner:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:${ADMIN_PORT}/api/v1/healthcheck')\""]
       interval: 30s
@@ -66,15 +68,40 @@ services:
     network_mode: host
     volumes:
       - web_logs:/app/web/web_logs
+      - template_socket:/run/reinar-template:ro
     secrets:
       - env.api.prod
       - private_key.pem
       - public_key.pem
 
+  template-runner:
+    build:
+      context: ../node_client
+      dockerfile: template_runtime/Dockerfile
+    command: ["--allow", "yaml", "--allow", "secrets"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 64
+    restart: unless-stopped
+    volumes:
+      - template_socket:/run/reinar-template
+    healthcheck:
+      test: ["CMD", "test", "-S", "/run/reinar-template/runner.sock"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
   web-db-migrations:
     build:
       context: .
       dockerfile: Dockerfile
+      target: with-template-client
+      additional_contexts:
+        template_code: ../node_client
     command: sh -c "alembic -c web/alembic.ini upgrade head && python web/db/seed_data.py"
     image: reinar_panel/web_service:latest
     container_name: web-db-migrations
@@ -132,6 +159,7 @@ services:
     network_mode: host
 
 volumes:
+  template_socket:
   pgdata:
     driver: local
   redis_data:

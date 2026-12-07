@@ -19,9 +19,12 @@ from unittest.mock import AsyncMock
 
 import orjson
 import pytest
+import pytest_asyncio
 
-from node_client.api.proto_core.write_behind_caching_file import flatten_key2value
+from node_client.api.proto_core.write_behind_caching_file import ConfigWriteBuffer, flatten_key2value
 from node_client.api.sandbox.hot_reload_executor import HotReloadExecutor
+from node_client.template_runtime.client import TemplateClient
+from node_client.template_runtime.server import TemplateServer
 from node_client.tests.utils.test_data_factory import create_vnode_service_data
 
 
@@ -167,6 +170,30 @@ def custom_converter_templates(templates: list[dict]) -> list[dict]:
     return selected
 
 
+@pytest_asyncio.fixture(loop_scope="function")
+async def ipc_config_client(client, tmp_path):
+    path = tmp_path / "config-runner.sock"
+    permitted = frozenset({"yaml", "secrets", "hashlib", "uuid", "base64", "ipaddress", "cryptography"})
+    server = TemplateServer(workers=2, queue_limit=2, permitted=permitted, max_deadline=5)
+    runner = TemplateClient(path)
+    buffer = ConfigWriteBuffer(runner=runner)
+    original = client.app.state.core_buffer
+    listener = None
+    try:
+        listener = await server.start(path)
+        client.app.state.core_buffer = buffer
+        yield client
+    finally:
+        client.app.state.core_buffer = original
+        await buffer.stop()
+        if listener is not None:
+            listener.close()
+        await runner.aclose()
+        await server.aclose()
+        if listener is not None:
+            await listener.wait_closed()
+
+
 def report(results: list[str], errors: list[str]) -> None:
     """Печатает отчёт по шаблонам и валит тест, если хоть один шаблон упал"""
     print("\n" + "\n".join(results + errors))
@@ -180,7 +207,9 @@ def report(results: list[str], errors: list[str]) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.db
-async def test_read_config_with_custom_converters_from_db(protocol_templates_with_extractors, client, tmp_path):
+async def test_read_config_with_custom_converters_from_db(
+    protocol_templates_with_extractors, ipc_config_client, tmp_path
+):
     """
     /read для шаблонов с кастомными конвертерами (conf, yaml): пользователи вырезаются.
 
@@ -189,6 +218,7 @@ async def test_read_config_with_custom_converters_from_db(protocol_templates_wit
     3. /read без служебных полей (exclude_users по умолчанию True)
     4. Ответ разбирается config2json: массивов пользователей быть не должно
     """
+    client = ipc_config_client
     buffer = client.app.state.core_buffer
     results, errors = [], []
 
@@ -222,7 +252,9 @@ async def test_read_config_with_custom_converters_from_db(protocol_templates_wit
 
 @pytest.mark.asyncio
 @pytest.mark.db
-async def test_write_config_with_custom_converters_from_db(protocol_templates_with_extractors, client, tmp_path):
+async def test_write_config_with_custom_converters_from_db(
+    protocol_templates_with_extractors, ipc_config_client, tmp_path
+):
     """
     /write для шаблонов с кастомными конвертерами: пользователи переносятся из старого файла.
 
@@ -231,6 +263,7 @@ async def test_write_config_with_custom_converters_from_db(protocol_templates_wi
     3. /write нового содержимого с пустыми массивами пользователей
     4. /read с exclude_users=False: в файле снова 3 пользователя из старого конфига
     """
+    client = ipc_config_client
     buffer = client.app.state.core_buffer
     results, errors = [], []
 

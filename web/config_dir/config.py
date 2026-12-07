@@ -12,7 +12,7 @@ from arq.connections import ArqRedis, RedisSettings
 from asyncpg import Connection
 from fastapi import Depends
 from passlib.context import CryptContext
-from pydantic import BaseModel, Field, field_validator, IPvAnyAddress  # noqa: F401
+from pydantic import BaseModel, Field, field_validator, IPvAnyAddress
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from dotenv import load_dotenv
 from starlette.requests import Request
@@ -110,6 +110,8 @@ class Settings(BaseSettings):
 
     # Sandbox settings
     lru_cache_max_size: int = os.getenv("LRU_CACHE_MAX_SIZE", 1000)
+    template_runner_socket: str = "/run/reinar-template/runner.sock"
+    template_runner_deadline_seconds: float = Field(default=3, gt=0)
 
     @field_validator('allowed_ips', 'trusted_proxies', mode='before')
     @classmethod

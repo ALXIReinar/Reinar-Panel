@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from node_client.api.proto_core.write_behind_caching_file import CoreBuffersDep
 from node_client.api.sandbox.core_api import call_core_api
+from node_client.api.sandbox.script_runner import TemplateScript, invoke_script
 from node_client.config import env
 from node_client.schemas.execute_schema import (
     ExecuteCommandSchema,
@@ -67,6 +68,11 @@ async def get_metrics(
     Сбор и парсинг метрик с впн-ядра виртуальной ноды.
     Все служебные данные (скрипты, команды) берутся из метаданных ноды.
     """
+    async with buffer.metrics_locks.setdefault(body.node_proto_id, asyncio.Lock()):
+        return await _collect_metrics(body, buffer, request)
+
+
+async def _collect_metrics(body: MetricsSchema, buffer: CoreBuffersDep, request: Request) -> dict[str, Any]:
     meta = buffer.get_metadata(body.node_proto_id)
 
     source: str | None = None
@@ -151,9 +157,10 @@ async def get_metrics(
     try:
         vpn_users = copy.deepcopy(buffer.buffer_storage.get(body.node_proto_id, {}))
         local_state = buffer.local_state.get(body.node_proto_id, {})
-        parsed_res = parser_func(raw, vpn_users, local_state)
-        if asyncio.iscoroutine(parsed_res):
-            parsed_res = await parsed_res
+        if isinstance(parser_func, TemplateScript):
+            parsed_res = await parser_func.parse_metrics(raw, vpn_users, local_state)
+        else:
+            parsed_res = await invoke_script(parser_func, raw, vpn_users, local_state)
 
         if isinstance(parsed_res, tuple) and len(parsed_res) == 2:
             traffic_consuming, troubles = parsed_res

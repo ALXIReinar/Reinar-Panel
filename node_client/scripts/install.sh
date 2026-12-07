@@ -17,6 +17,7 @@ INSTALL_DIR="$INSTALL_BASE/node"
 PYTHON_VERSION="3.12"
 UV_DIR="$INSTALL_DIR/uv"
 SERVICE_NAME="reinar-node"
+TEMPLATE_SERVICE_NAME="reinar-node-templates"
 
 echo -e "${BLUE}========================================${NC}"
 echo -e "${BLUE}  Reinar Node Client - Установка${NC}"
@@ -40,7 +41,7 @@ NODE_CLIENT_DIR="$(dirname "$SCRIPT_DIR")"
 # Проверка наличия необходимых файлов
 echo -e "\n${YELLOW}Проверка исходных файлов...${NC}"
 REQUIRED_FILES=("requirements.txt" "main.py" "config.py")
-REQUIRED_DIRS=("api" "schemas")
+REQUIRED_DIRS=("api" "schemas" "template_runtime")
 
 for file in "${REQUIRED_FILES[@]}"; do
     if [ ! -f "$NODE_CLIENT_DIR/$file" ]; then
@@ -279,10 +280,43 @@ fi
 
 # Создание systemd unit
 echo -e "\n${YELLOW}Создание systemd service...${NC}"
+cat > /etc/systemd/system/$TEMPLATE_SERVICE_NAME.service << EOF
+[Unit]
+Description=Reinar Node Template Runner
+PartOf=$SERVICE_NAME.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+DynamicUser=true
+RuntimeDirectory=reinar-template
+RuntimeDirectoryMode=0750
+WorkingDirectory=$INSTALL_DIR
+Environment="PYTHONPATH=$INSTALL_DIR"
+Environment="PYTHONDONTWRITEBYTECODE=1"
+EnvironmentFile=-/etc/reinar-template-runner
+ExecStart=$INSTALL_DIR/venv/bin/python -m node_client.template_runtime.server --socket /run/reinar-template/runner.sock --allow yaml --allow secrets --allow hashlib --allow uuid --allow base64 --allow ipaddress --allow cryptography --allow grpc --allow xtlsapi --allow google --allow time \$TEMPLATE_RUNNER_EXTRA_ARGS
+PrivateNetwork=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+TemporaryFileSystem=/opt/reinar_panel:ro
+BindReadOnlyPaths=$INSTALL_DIR/venv $UV_DIR/python $INSTALL_DIR/node_client/template_runtime $INSTALL_DIR/node_client/api/sandbox
+MemoryMax=256M
+TasksMax=96
+Restart=on-failure
+TimeoutStartSec=20
+EOF
+
 cat > /etc/systemd/system/$SERVICE_NAME.service << EOF
 [Unit]
 Description=Reinar Panel Node Client
-After=network.target
+Requires=$TEMPLATE_SERVICE_NAME.service
+After=network.target $TEMPLATE_SERVICE_NAME.service
 
 [Service]
 Type=simple

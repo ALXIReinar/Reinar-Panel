@@ -39,7 +39,11 @@ services:
       - "127.0.0.1:${REDIS_PORT}:6379"
 
   web-service:
-    build: .
+    build:
+      context: .
+      target: with-template-client
+      additional_contexts:
+        template_code: ../node_client
     image: reinar_panel/web_service:${IMAGE_TAG:-latest}
     command: >
       sh -c "alembic -c web/alembic.ini upgrade head &&

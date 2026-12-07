@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException
 from starlette.requests import Request
 
 from web.api.nodes.handlers import push_reinit
-from web.config_dir.config import NodeExecAiohttpDep
+from web.config_dir.config import NodeExecAiohttpDep, env
 from web.data.postgres import PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
 from web.schemas.nodes_protocols_schema import (
@@ -105,11 +105,13 @@ async def confirm_vnode(
             try:
                 if not node_info or not node_info['url_tmp']:
                     raise ValueError('В шаблоне виртуальной ноды отсутствует URL')
-                config_link = generate_config_link_from_raw_content(
+                config_link = await generate_config_link_from_raw_content(
                     raw_config_content=body.config_content,
                     url_template=node_info['url_tmp'],
                     config2json_script=node_info['config2json_script'],
                     conf_converter_libs=node_info['conf_converter_libs'],
+                    runner=getattr(request.app.state, 'template_runner', None),
+                    script_deadline=env.template_runner_deadline_seconds,
                 )
                 if not config_link.strip():
                     raise ValueError('Шаблон вернул пустую конфиг-ссылку')

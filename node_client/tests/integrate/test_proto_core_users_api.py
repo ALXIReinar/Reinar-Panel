@@ -229,6 +229,7 @@ async def test_metrics_grpc_deadline_uses_cli(client, mock_buffer, slow_grpc_cor
     }
     mock_buffer.buffer_storage = {}
     mock_buffer.local_state = {}
+    mock_buffer.metrics_locks = {}
 
     response = await client.post("/api/v1/server/node/metrics", json={"node_proto_id": 1, "metrics_port": port})
 

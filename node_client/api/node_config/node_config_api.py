@@ -26,6 +26,11 @@ async def read_config(body: ConfigReadSchema, buffer: CoreBuffersDep, request: R
     Читает содержимое конфигурационного файла на ноде.
     Удаляет список пользователей из ответа (если exclude_users=True, по умолчанию True).
     """
+    async with buffer.config_lock(body.node_proto_id):
+        return await _read_current_config(body, buffer, request)
+
+
+async def _read_current_config(body: ConfigReadSchema, buffer: CoreBuffersDep, request: Request):
     # Вне try: NodeNotRegisteredError должна дойти до глобального обработчика (428), а не стать 500
     meta = buffer.get_metadata(body.node_proto_id)
     file_path = node_config_path(body, meta, request)
@@ -44,12 +49,12 @@ async def read_config(body: ConfigReadSchema, buffer: CoreBuffersDep, request: R
         content = file_path.read_text(encoding='utf-8')
 
         if body.exclude_users:
-            json_content = buffer.read_config_json(body.node_proto_id, content)
+            json_content = await buffer.read_config_json(body.node_proto_id, content)
             for inj in meta.get('injectors', []):
                 cursor = inj.get('flatten_array_cursor')
                 if cursor:
                     flatten_key2value(json_content, cursor, delete_obj=True)
-            content = buffer.dump_config(body.node_proto_id, json_content).decode('utf-8')
+            content = (await buffer.dump_config(body.node_proto_id, json_content)).decode('utf-8')
 
         return ConfigReadResponseSchema(success=True, content=content, path=body.path)
     except PermissionError:
@@ -89,15 +94,14 @@ async def write_config(body: ConfigWriteSchema, buffer: CoreBuffersDep, request:
         # Вне try: NodeNotRegisteredError должна дойти до глобального обработчика (428), а не стать 500
         meta = buffer.get_metadata(body.node_proto_id)
         file_path = node_config_path(body, meta, request)
-        config_loader, config_dumper = meta['config2json_script'], meta['json2config_script']
         try:
-            new_file_json = config_loader(body.content)
+            new_file_json = await buffer.read_config_json(body.node_proto_id, body.content)
 
             # Файловые операции — в отдельном потоке, чтобы не блокировать event loop нод-клиента
             file_existed = await asyncio.to_thread(file_path.exists)
             if file_existed and body.transfer_users:
                 old_text = await asyncio.to_thread(file_path.read_text, encoding='utf-8')
-                old_file_json = config_loader(old_text)
+                old_file_json = await buffer.read_config_json(body.node_proto_id, old_text)
                 for inj in meta.get('injectors', []):
                     cursor = inj.get('flatten_array_cursor')
                     if cursor:
@@ -115,9 +119,7 @@ async def write_config(body: ConfigWriteSchema, buffer: CoreBuffersDep, request:
                         level='INFO',
                     )
 
-            new_content = config_dumper(new_file_json)
-            if isinstance(new_content, str):
-                new_content = new_content.encode('utf-8')
+            new_content = await buffer.dump_config(body.node_proto_id, new_file_json)
             await asyncio.to_thread(file_path.write_bytes, new_content)
 
             return ConfigWriteResponseSchema(

@@ -16,12 +16,16 @@ class TemplateError(Exception):
         super().__init__(code)
 
 
-async def read_frame(reader: asyncio.StreamReader) -> dict[str, Any]:
+async def read_payload(reader: asyncio.StreamReader) -> bytes:
     size = _LENGTH.unpack(await reader.readexactly(_LENGTH.size))[0]
     if not 0 < size <= MAX_FRAME_SIZE:
         raise TemplateError("invalid_frame")
+    return await reader.readexactly(size)
+
+
+async def read_frame(reader: asyncio.StreamReader) -> dict[str, Any]:
     try:
-        value = orjson.loads(await reader.readexactly(size))
+        value = orjson.loads(await read_payload(reader))
     except orjson.JSONDecodeError as exc:
         raise TemplateError("invalid_frame") from exc
     if not isinstance(value, dict):
@@ -29,13 +33,20 @@ async def read_frame(reader: asyncio.StreamReader) -> dict[str, Any]:
     return value
 
 
-async def write_frame(writer: asyncio.StreamWriter, value: dict[str, Any]) -> None:
+def encode(value: Any) -> bytes:
     try:
-        payload = orjson.dumps(value)
+        return orjson.dumps(value)
     except orjson.JSONEncodeError as exc:
         raise TemplateError("invalid_value") from exc
+
+
+async def write_payload(writer: asyncio.StreamWriter, payload: bytes) -> None:
     if len(payload) > MAX_FRAME_SIZE:
         raise TemplateError("frame_too_large")
     writer.write(_LENGTH.pack(len(payload)))
     writer.write(payload)
     await writer.drain()
+
+
+async def write_frame(writer: asyncio.StreamWriter, value: dict[str, Any]) -> None:
+    await write_payload(writer, encode(value))

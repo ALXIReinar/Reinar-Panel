@@ -12,7 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from node_client.template_runtime.protocol import TemplateError, read_frame, write_frame
+from node_client.template_runtime.protocol import TemplateError, read_frame, read_payload, write_frame, write_payload
 
 _MAX_SOURCE_SIZE = 1024 * 1024
 
@@ -59,11 +59,12 @@ class Worker:
         await self.process.wait()
         self.process = None
 
-    async def run(self, request: dict[str, Any]) -> dict[str, Any]:
+    async def run(self, request: dict[str, Any], payload: bytes) -> bytes:
         if self.process is None:
             await self.start()
         await write_frame(self.writer, request)
-        return await read_frame(self.reader)
+        await write_payload(self.writer, payload)
+        return await read_payload(self.reader)
 
 
 class TemplateServer:
@@ -74,7 +75,8 @@ class TemplateServer:
         self.max_pending = workers + queue_limit
         self.max_deadline = max_deadline
         self.pending = 0
-        self.idle: asyncio.Queue[Worker] = asyncio.Queue()
+        self.idle: list[Worker] = []
+        self.ready = asyncio.Condition()
         self.sources: OrderedDict[str, str] = OrderedDict()
         self.connections: set[asyncio.Task[None]] = set()
 
@@ -83,7 +85,7 @@ class TemplateServer:
         for worker in self.workers:
             async with asyncio.timeout(self.max_deadline):
                 await worker.start()
-            self.idle.put_nowait(worker)
+            self.idle.append(worker)
         return await asyncio.start_unix_server(self.handle, path=path)
 
     async def aclose(self) -> None:
@@ -93,15 +95,15 @@ class TemplateServer:
         await asyncio.gather(*connections, return_exceptions=True)
         await asyncio.gather(*(worker.stop() for worker in self.workers))
 
-    async def _run(self, request: dict[str, Any], deadline: float) -> dict[str, Any]:
+    async def _run(self, request: dict[str, Any], payload: bytes, deadline: float) -> bytes:
         if self.pending >= self.max_pending:
             raise TemplateError("overloaded")
         self.pending += 1
         worker = None
         try:
             async with asyncio.timeout(deadline - time.monotonic()):
-                worker = await self.idle.get()
-                return await worker.run(request)
+                worker = await self._take_worker(request.get("scope"))
+                return await worker.run(request, payload)
         except TimeoutError as exc:
             if worker is not None:
                 await worker.stop()
@@ -116,8 +118,23 @@ class TemplateServer:
             raise TemplateError("worker_failed") from exc
         finally:
             if worker is not None:
-                self.idle.put_nowait(worker)
+                async with self.ready:
+                    self.idle.append(worker)
+                    self.ready.notify_all()
             self.pending -= 1
+
+    async def _take_worker(self, scope: str | None) -> Worker:
+        async with self.ready:
+            if scope is None:
+                await self.ready.wait_for(lambda: bool(self.idle))
+                return self.idle.pop(0)
+            if not isinstance(scope, str) or len(scope) > 64:
+                raise TemplateError("invalid_scope")
+            index = int.from_bytes(sha256(scope.encode()).digest()[:4]) % len(self.workers)
+            worker = self.workers[index]
+            await self.ready.wait_for(lambda: worker in self.idle)
+            self.idle.remove(worker)
+            return worker
 
     async def _source(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, script_id: str) -> str:
         source = self.sources.get(script_id)
@@ -136,9 +153,9 @@ class TemplateServer:
         return source
 
     async def _run_until_disconnect(
-        self, reader: asyncio.StreamReader, request: dict[str, Any], deadline: float
-    ) -> dict[str, Any]:
-        job = asyncio.create_task(self._run(request, deadline))
+        self, reader: asyncio.StreamReader, request: dict[str, Any], payload: bytes, deadline: float
+    ) -> bytes:
+        job = asyncio.create_task(self._run(request, payload, deadline))
         disconnect = asyncio.create_task(reader.read(1))
         try:
             done, _ = await asyncio.wait((job, disconnect), return_when=asyncio.FIRST_COMPLETED)
@@ -164,17 +181,20 @@ class TemplateServer:
                 if not math.isfinite(duration_limit):
                     break
                 deadline = min(duration_limit, time.monotonic() + self.max_deadline)
+                if deadline <= time.monotonic():
+                    await write_frame(writer, {"error": "timeout"})
+                    break
                 try:
-                    if deadline <= time.monotonic():
-                        raise TemplateError("timeout")
                     async with asyncio.timeout(deadline - time.monotonic()):
+                        payload = await read_payload(reader)
                         request["source"] = await self._source(reader, writer, script_id)
-                    result = await self._run_until_disconnect(reader, request, deadline)
+                    result = await self._run_until_disconnect(reader, request, payload, deadline)
                 except TimeoutError:
                     break
                 except TemplateError as exc:
-                    result = {"error": exc.code}
-                await write_frame(writer, result)
+                    await write_frame(writer, {"error": exc.code})
+                else:
+                    await write_payload(writer, result)
         except (OSError, EOFError, TemplateError):
             pass
         finally:
@@ -202,6 +222,12 @@ async def serve(args: argparse.Namespace) -> None:
     listener = None
     try:
         listener = await server.start(args.socket)
+        args.socket.chmod(args.socket_mode)
+        if address := os.getenv("NOTIFY_SOCKET"):
+            if address.startswith("@"):
+                address = "\0" + address[1:]
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+                notify.sendto(b"READY=1", address)
         await exited.wait()
     finally:
         if listener is not None:
@@ -216,6 +242,7 @@ async def serve(args: argparse.Namespace) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Локальный исполнитель скриптов шаблонов")
     parser.add_argument("--socket", type=Path, required=True)
+    parser.add_argument("--socket-mode", type=lambda mode: int(mode, 8), default=0o770)
     parser.add_argument("--allow", action="append", default=[])
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--queue-limit", type=int, default=16)

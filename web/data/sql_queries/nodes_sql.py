@@ -145,6 +145,7 @@ class NodesQueries:
         )
         SELECT np.id                  AS node_proto_id,
                np.config_path         AS filepath,
+               np.metrics_port,
                COALESCE(aui.user_injectors, '[]'::json) AS user_injectors,
                np.reload_core_command AS reload_command,
                pt.config2json_script,

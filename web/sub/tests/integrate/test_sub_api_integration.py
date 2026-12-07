@@ -75,7 +75,11 @@ async def use_subscription_template(db_pool, vnode_ids, script, libraries=None):
             '''INSERT INTO proto_templates
                    (title, status, required_user_data_obj, constant_user_data_obj, sub_prepare_script, sub_required_libs)
                VALUES ($1, 1, $2, $3, $4, $5) RETURNING id''',
-            'test-subscription-ipc', {'user_uuid': '{USER_UUID}'}, {}, script, libraries,
+            'test-subscription-ipc',
+            {'user_uuid': '{USER_UUID}'},
+            {},
+            script,
+            libraries,
         )
         try:
             await conn.execute('UPDATE nodes_protocols SET tmp_id = $1 WHERE id = ANY($2)', template_id, vnode_ids)
@@ -110,7 +114,13 @@ def prepare_sub_batch(rows):
 
     @pytest.mark.parametrize('phase', ['initialization', 'call'])
     async def test_get_sub_timeout_releases_worker_and_keeps_other_locations(
-        self, test_client, sub_api_seed, db_pool, template_runtime, monkeypatch, phase,
+        self,
+        test_client,
+        sub_api_seed,
+        db_pool,
+        template_runtime,
+        monkeypatch,
+        phase,
     ):
         """Задержка на каждом этапе ограничена дедлайном и не мешает соседнему запросу."""
         delay = 'time.sleep(10)\n'
@@ -125,10 +135,11 @@ def prepare_sub_batch(rows):
         server, _ = template_runtime
         dispatched = asyncio.get_running_loop().create_future()
         for worker in server.workers:
-            async def observe(request, worker=worker, run=worker.run):
+
+            async def observe(request, payload, worker=worker, run=worker.run):
                 if request['source'] == source and not dispatched.done():
                     dispatched.set_result(worker.process)
-                return await run(request)
+                return await run(request, payload)
 
             monkeypatch.setattr(worker, 'run', observe)
 

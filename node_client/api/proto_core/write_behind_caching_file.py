@@ -19,10 +19,20 @@ from pydantic import ValidationError
 from starlette.requests import Request
 
 from node_client.api.sandbox.hot_reload_executor import HotReloadExecutor
+from node_client.api.sandbox.script_runner import TemplateScript, invoke_script
 from node_client.config import TMP_DIR, AdminPanelUris, AuditModes, env
 from node_client.exceptions import AdminPanelError, NodeInitError, NodeNotRegisteredError
 from node_client.schemas.node_startup_schema import VnodeServiceDataSchema
+from node_client.template_runtime.client import TemplateClient
 from node_client.utils.logger_config import log_event
+
+
+async def _transform_users(script, users: list[dict]) -> list:
+    if not users:
+        return []
+    if isinstance(script, TemplateScript):
+        return await script.transform_many(users)
+    return [script(user) for user in users]
 
 
 class ConfigWriteBuffer:
@@ -36,7 +46,7 @@ class ConfigWriteBuffer:
     - Ноды регистрируются при старте и при реинициализации (данные из админки, /startup)
     """
 
-    def __init__(self, max_batch: int = 5, timeout: float = 10.0):
+    def __init__(self, max_batch: int = 5, timeout: float = 10.0, *, runner: TemplateClient | None = None):
         """
         Args:
             max_batch: Максимум операций в батче (на каждую ноду)
@@ -44,6 +54,7 @@ class ConfigWriteBuffer:
         """
         self.max_batch = max_batch
         self.timeout = timeout
+        self.runner = runner
 
         # Хранилище пользователей {node_proto_id: {uuid: user_obj}}
         self.buffer_storage: dict[int, dict[str, dict]] = {}
@@ -65,6 +76,7 @@ class ConfigWriteBuffer:
         self.operation_revisions: dict[int, dict[str, int]] = {}
         self.retry_after: dict[int, float] = {}
         self.config_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
+        self.metrics_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         # Реинициализации идут строго по одной: иначе устаревший ответ админки может примениться последним
         self.reinit_lock = asyncio.Lock()
 
@@ -253,19 +265,19 @@ class ConfigWriteBuffer:
         # 1. Конвертеры конфига. Без скрипта конфиг считается JSON-ом
         config_loader: Callable = orjson.loads
         if data.config2json_script is not None:
-            config_loader = self._compile_script(
+            config_loader = await self._compile_script(
                 node_proto_id, 'config2json_script', data.config2json_script, 'config2json', data.conf_converter_libs
             )
         config_dumper: Callable = _dump_json_config
         if data.json2config_script is not None:
-            config_dumper = self._compile_script(
+            config_dumper = await self._compile_script(
                 node_proto_id, 'json2config_script', data.json2config_script, 'json2config', data.conf_converter_libs
             )
 
         # 2. Конфиг читается, курсоры инжекторов указывают на массивы
         try:
             _, file_content = await self._read_config(data.filepath, True)
-            json_content = config_loader(file_content)
+            json_content = await invoke_script(config_loader, file_content)
         except Exception as e:
             log_event(
                 f'\033[32m[NodeInit]\033[0m Путь к конфиг-файлу некорректный | filepath: \033[34m{data.filepath}\033[0m; node_proto_id: \033[31m{data.node_proto_id}\033[0m',
@@ -287,7 +299,7 @@ class ConfigWriteBuffer:
             injectors.append(
                 {
                     'flatten_array_cursor': inj.flatten_array_cursor,
-                    'extractor_script': self._compile_script(
+                    'extractor_script': await self._compile_script(
                         node_proto_id, f'{field}.extractor_script', inj.extractor_script, 'transform', inj.libs
                     ),
                 }
@@ -295,16 +307,33 @@ class ConfigWriteBuffer:
 
         # 3. Необязательные скрипты API операций и метрик (пустой скрипт — None)
         compile_optional = self._compile_optional
-        add_script = compile_optional(
-            node_proto_id, 'api_bulk_add_user_script', data.api_bulk_add_user_script, 'bulk_add_users', libs
+        add_script = await compile_optional(
+            node_proto_id,
+            'api_bulk_add_user_script',
+            data.api_bulk_add_user_script,
+            'bulk_add_users',
+            libs,
+            core_port=data.metrics_port,
         )
-        delete_script = compile_optional(
-            node_proto_id, 'api_bulk_delete_user_script', data.api_bulk_delete_user_script, 'bulk_delete_users', libs
+        delete_script = await compile_optional(
+            node_proto_id,
+            'api_bulk_delete_user_script',
+            data.api_bulk_delete_user_script,
+            'bulk_delete_users',
+            libs,
+            core_port=data.metrics_port,
         )
-        metrics_script = compile_optional(
-            node_proto_id, 'api_metrics_script', data.api_metrics_script, 'get_metrics', libs
+        metrics_script = await compile_optional(
+            node_proto_id,
+            'api_metrics_script',
+            data.api_metrics_script,
+            'get_metrics',
+            libs,
+            core_port=data.metrics_port,
         )
-        parser = compile_optional(node_proto_id, 'metrics_parser_code', data.metrics_parser_code, 'parse_metrics', libs)
+        parser = await compile_optional(
+            node_proto_id, 'metrics_parser_code', data.metrics_parser_code, 'parse_metrics', libs
+        )
 
         # 4. Метаданные ноды. В память их кладёт apply_nodes()
         log_event(
@@ -324,20 +353,42 @@ class ConfigWriteBuffer:
             'proto_python_lib': libs,
         }
 
-    @staticmethod
-    def _compile_script(node_proto_id: int, field: str, raw_script: str, func_name: str, libs: str | None) -> Callable:
+    async def _compile_script(
+        self,
+        node_proto_id: int,
+        field: str,
+        raw_script: str,
+        func_name: str,
+        libs: str | None,
+        *,
+        core_port: int | None = None,
+    ) -> Callable:
         """Компилирует скрипт шаблона и достаёт из него функцию; любая ошибка — NodeInitError с именем поля"""
         try:
-            return HotReloadExecutor.get_compiled_func(raw_script, func_name, libs)
+            if self.runner is None:
+                return HotReloadExecutor.get_compiled_func(raw_script, func_name, libs)
+            script = TemplateScript(
+                self.runner, raw_script, func_name, libs, env.template_runner_deadline_seconds, core_port=core_port
+            )
+            await script.validate()
+            return script
         except Exception as e:
             raise NodeInitError(node_proto_id, field, repr(e)) from e
 
-    @classmethod
-    def _compile_optional(
-        cls, node_proto_id: int, field: str, raw_script: str | None, func_name: str, libs: str | None
+    async def _compile_optional(
+        self,
+        node_proto_id: int,
+        field: str,
+        raw_script: str | None,
+        func_name: str,
+        libs: str | None,
+        *,
+        core_port: int | None = None,
     ) -> Callable | None:
         """Как _compile_script, но скрипт необязателен: пустой или не заданный — None"""
-        return cls._compile_script(node_proto_id, field, raw_script, func_name, libs) if raw_script else None
+        if not raw_script:
+            return None
+        return await self._compile_script(node_proto_id, field, raw_script, func_name, libs, core_port=core_port)
 
     async def apply_nodes(self, compiled: dict[int, dict]) -> None:
         """
@@ -474,17 +525,17 @@ class ConfigWriteBuffer:
             raise NodeNotRegisteredError(node_proto_id)
         return meta
 
-    def read_config_json(self, node_proto_id: int, text: str) -> dict:
+    async def read_config_json(self, node_proto_id: int, text: str) -> dict:
         """Конвертирует текст конфига в JSON (dict) через скомпилированный config2json_script ноды"""
         meta = self.get_metadata(node_proto_id)
         loader = meta['config2json_script']
-        return loader(text)
+        return await invoke_script(loader, text)
 
-    def dump_config(self, node_proto_id: int, data: dict) -> bytes:
+    async def dump_config(self, node_proto_id: int, data: dict) -> bytes:
         """Конвертирует JSON-структуру в байты конфига через скомпилированный json2config_script ноды"""
         meta = self.get_metadata(node_proto_id)
         dumper = meta['json2config_script']
-        res = dumper(data)
+        res = await invoke_script(dumper, data)
         if isinstance(res, str):
             return res.encode('utf-8')
         return res
@@ -773,7 +824,7 @@ class ConfigWriteBuffer:
                 "1. Читаем конфиги. Стейт - для формирирован (только для получения структуры)"
                 core_ok, config = await self._read_config(metadata['filepath'], True)
                 # Конвертация в json формат
-                config = metadata['config2json_script'](config)
+                config = await invoke_script(metadata['config2json_script'], config)
 
                 "2. Прогоняем каждый массив операций для конкретно этого ядра"
                 for inj in metadata['injectors']:
@@ -782,13 +833,15 @@ class ConfigWriteBuffer:
                     "3. Заменяем массив на актуальное состояние буфера. Фишка структуры O(1). Готовые пользовательские объекты для ядра получаем благодаря inj['extractor_script']"
                     clients_array.clear()
 
-                    transformed_clients = [inj['extractor_script'](su) for su in users.values()]
+                    transformed_clients = await _transform_users(inj['extractor_script'], list(users.values()))
                     clients_array.extend(transformed_clients)
 
                 "4. Атомарно записываем конфиг ядра"
                 # Конвертация из json в конифг-формат
-                config = metadata['json2config_script'](config)
-                await self._write_config_atomic(metadata['filepath'], config)
+                encoded = await invoke_script(metadata['json2config_script'], config)
+                if isinstance(encoded, str):
+                    encoded = encoded.encode('utf-8')
+                await self._write_config_atomic(metadata['filepath'], encoded)
                 "5. Перезагружаем ядро (если нужно)"
                 if metadata['reload_command']:
                     reloaded = await self._reload_core(metadata['reload_command'])
@@ -857,7 +910,7 @@ class ConfigWriteBuffer:
             if metadata['config2json_script'] is None:
                 config = orjson.loads(config)
             else:
-                config = metadata['config2json_script'](config)
+                config = await invoke_script(metadata['config2json_script'], config)
 
             state_users = state_users['users']
 
@@ -881,12 +934,8 @@ class ConfigWriteBuffer:
                 "Режимы 2 и 3: Глубокая проверка за O(N)"
 
                 # Крутим фарш в ожидаемые котлеты и сериализуем в строки/байты
-                expected_cutlets = set(
-                    orjson.dumps(
-                        injector['extractor_script'](u), option=orjson.OPT_SORT_KEYS
-                    )  # .decode() # Если байты не подойдут
-                    for u in state_users
-                )
+                expected = await _transform_users(injector['extractor_script'], state_users)
+                expected_cutlets = {orjson.dumps(user, option=orjson.OPT_SORT_KEYS) for user in expected}
 
                 # Сериализуем реальные котлеты из конфига
                 actual_cutlets = set(

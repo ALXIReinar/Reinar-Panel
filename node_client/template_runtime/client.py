@@ -6,7 +6,7 @@ from hashlib import sha256
 from os import PathLike
 from typing import Any
 
-from node_client.template_runtime.protocol import TemplateError, read_frame, write_frame
+from node_client.template_runtime.protocol import TemplateError, encode, read_frame, write_frame, write_payload
 
 
 class TemplateClient:
@@ -36,6 +36,9 @@ class TemplateClient:
         deadline_seconds: float,
         batch: bool = False,
         return_state: bool = False,
+        scope: str | None = None,
+        validate: bool = False,
+        core_socket: str | None = None,
     ) -> Any:
         """В режиме batch args содержит один элемент со списком записей."""
         deadline = time.monotonic() + deadline_seconds
@@ -48,23 +51,27 @@ class TemplateClient:
                     {
                         "script_id": sha256(script.encode()).hexdigest(),
                         "entrypoint": entrypoint,
-                        "args": list(args),
                         "libraries": libraries,
                         "deadline": deadline,
                         "batch": batch,
                         "return_state": return_state,
+                        "scope": scope,
+                        "validate": validate,
+                        "core_socket": core_socket,
                     },
+                    encode(list(args)),
                 )
         except TimeoutError as exc:
             raise TemplateError("timeout") from exc
         except (OSError, EOFError) as exc:
             raise TemplateError("unavailable") from exc
 
-    async def _request(self, script: str, request: dict[str, Any]) -> Any:
+    async def _request(self, script: str, request: dict[str, Any], payload: bytes) -> Any:
         reader, writer = await self._connection()
         reusable = False
         try:
             await write_frame(writer, request)
+            await write_payload(writer, payload)
             response = await read_frame(reader)
             if response.get("error") == "source_required":
                 await write_frame(writer, {"source": script})

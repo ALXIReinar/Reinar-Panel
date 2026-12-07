@@ -401,11 +401,11 @@ async def test_read_config_json_and_dump_config(empty_config):
     await buffer.register_node(create_vnode_service_data(node_proto_id=node_proto_id, filepath=str(empty_config)))
 
     raw_json = '{"inbounds": [{"port": 443}]}'
-    parsed = buffer.read_config_json(node_proto_id, raw_json)
+    parsed = await buffer.read_config_json(node_proto_id, raw_json)
     assert isinstance(parsed, dict)
     assert parsed["inbounds"][0]["port"] == 443
 
-    dumped_bytes = buffer.dump_config(node_proto_id, parsed)
+    dumped_bytes = await buffer.dump_config(node_proto_id, parsed)
     assert isinstance(dumped_bytes, bytes)
     assert b"443" in dumped_bytes
 

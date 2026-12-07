@@ -31,6 +31,7 @@ class VnodeServiceDataSchema(BaseModel):
     api_bulk_add_user_script: str | None = None
     api_bulk_delete_user_script: str | None = None
     metrics_command: str | None = None
+    metrics_port: int | None = Field(default=None, gt=0, le=65535)
     api_metrics_script: str | None = None
     proto_python_lib: str | None = None
     metrics_parser_code: str | None = None

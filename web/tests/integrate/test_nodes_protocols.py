@@ -5,7 +5,29 @@
 
 import pytest
 
+from node_client.template_runtime.client import TemplateClient
+from node_client.template_runtime.server import TemplateServer
 from web.tests.conftest import FakeAiohttpSession
+
+
+@pytest.fixture
+async def yaml_template_runner(client, tmp_path):
+    runner = TemplateServer(workers=1, queue_limit=1, permitted=frozenset({"yaml", "secrets"}), max_deadline=3)
+    path = tmp_path / "template.sock"
+    template_client = TemplateClient(path)
+    listener = None
+    try:
+        listener = await runner.start(path)
+        client.app.state.template_runner = template_client
+        yield
+    finally:
+        if listener is not None:
+            listener.close()
+            del client.app.state.template_runner
+        await template_client.aclose()
+        await runner.aclose()
+        if listener is not None:
+            await listener.wait_closed()
 
 
 class TestGetNodeProtocols:
@@ -886,7 +908,9 @@ class TestConfirmReinitPush:
     CONFIRM_URL = "/api/v1/server/nodes/protocols/confirm"
     REINIT_PATH = "/api/v1/server/node/reinit"
 
-    async def test_invalid_hysteria_config_keeps_registration_pending(self, client, physical_node_seed, db_pool):
+    async def test_invalid_hysteria_config_keeps_registration_pending(
+        self, client, physical_node_seed, db_pool, yaml_template_runner
+    ):
         """Ошибка YAML не меняет статус и не запускает reinit, корректный повтор завершает регистрацию."""
         async with db_pool.acquire() as conn:
             vnode_id = await conn.fetchval(

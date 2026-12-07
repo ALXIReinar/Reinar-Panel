@@ -60,6 +60,8 @@ class Settings(BaseSettings):
     lru_cache_max_size: int | None = os.getenv('LRU_CACHE_MAX_SIZE', 100)
     node_port: int
     command_timeout: int  # секунды
+    template_runner_socket: str = "/run/reinar-template/runner.sock"
+    template_runner_deadline_seconds: float = Field(default=20, gt=0)
 
     write_buffer_size: int  # Размер очереди пользователей в памяти на удаление/запись в файл
     write_buffer_interval: int  # Интервал записи очереди из памяти на диск (в файл)

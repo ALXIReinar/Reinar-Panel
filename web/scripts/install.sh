@@ -38,6 +38,8 @@ echo -e "${GREEN}✓${NC} OpenSSL найден: $(openssl version)"
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 # Скрипт находится в web/scripts/, поднимаемся на уровень выше в web/
 WEB_DIR="$(dirname "$SCRIPT_DIR")"
+TEMPLATE_SRC="$(dirname "$WEB_DIR")/node_client"
+TEMPLATE_INSTALL="$INSTALL_BASE/node_client"
 
 # Проверка наличия необходимых файлов
 echo -e "\n${YELLOW}Проверка исходных файлов...${NC}"
@@ -59,6 +61,11 @@ for dir in "${REQUIRED_DIRS[@]}"; do
         exit 1
     fi
 done
+
+if [ ! -f "$TEMPLATE_SRC/template_runtime/Dockerfile" ] || [ ! -f "$TEMPLATE_SRC/.dockerignore" ]; then
+    echo -e "${RED}✗${NC} Не найден код исполнителя шаблонов рядом с каталогом web/"
+    exit 1
+fi
 
 echo -e "${GREEN}✓${NC} Все необходимые файлы найдены"
 
@@ -263,6 +270,15 @@ echo -e "\n${YELLOW}Копирование файлов приложения...$
 
 # Копируем всю структуру web/ в /opt/reinar_panel/web/
 cp -r "$WEB_DIR"/* "$INSTALL_DIR/" 2>/dev/null || true
+
+if [ "$TEMPLATE_SRC" != "$TEMPLATE_INSTALL" ]; then
+    install -d "$TEMPLATE_INSTALL/template_runtime" "$TEMPLATE_INSTALL/api/sandbox"
+    install -m 0644 "$TEMPLATE_SRC/.dockerignore" "$TEMPLATE_INSTALL/.dockerignore"
+    install -m 0644 "$TEMPLATE_SRC/template_runtime/"*.py "$TEMPLATE_SRC/template_runtime/Dockerfile" \
+        "$TEMPLATE_INSTALL/template_runtime/"
+    install -m 0644 "$TEMPLATE_SRC/api/sandbox/ast_validator.py" "$TEMPLATE_SRC/api/sandbox/compiler.py" \
+        "$TEMPLATE_INSTALL/api/sandbox/"
+fi
 
 echo -e "${GREEN}✓${NC} Файлы скопированы"
 

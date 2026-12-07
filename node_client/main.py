@@ -10,13 +10,17 @@ from node_client.api.middleware import OnlyAdminAccessMiddleware
 from node_client.api.proto_core.write_behind_caching_file import ConfigWriteBuffer
 from node_client.config import env
 from node_client.exceptions import NodeNotRegisteredError
+from node_client.template_runtime.client import TemplateClient
 
 
 @asynccontextmanager
 async def lifespan(web_app: FastAPI):
     """"""
     "Глобальные объекты на всё время жизни нод-клиента: буфер записи и HTTP-сессия к админке"
-    web_app.state.core_buffer = ConfigWriteBuffer(max_batch=env.write_buffer_size, timeout=env.write_buffer_interval)
+    runner = TemplateClient(env.template_runner_socket)
+    web_app.state.core_buffer = ConfigWriteBuffer(
+        max_batch=env.write_buffer_size, timeout=env.write_buffer_interval, runner=runner
+    )
     web_app.state.admin_aiohttp = ClientSession(timeout=ClientTimeout(total=30))
 
     try:
@@ -25,8 +29,11 @@ async def lifespan(web_app: FastAPI):
         await web_app.state.core_buffer.phys_node_sys_init(web_app.state.admin_aiohttp)
         yield
     finally:
-        await web_app.state.core_buffer.stop()
-        await web_app.state.admin_aiohttp.close()
+        try:
+            await web_app.state.core_buffer.stop()
+        finally:
+            await runner.aclose()
+            await web_app.state.admin_aiohttp.close()
 
 
 app = FastAPI(lifespan=lifespan)

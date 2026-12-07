@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from redis.asyncio import Redis
 from starlette.middleware.cors import CORSMiddleware
 
+from node_client.template_runtime.client import TemplateClient
 from web.api import main_router
 from web.api.middleware import ASGILoggingMiddleware, AuthUXASGIMiddleware
 from web.config_dir.config import env, pool_settings, redis_settings, get_arq_redis_settings, get_arq_worker_settings
@@ -27,9 +28,11 @@ async def lifespan(web_app):
     web_app.state.redis = Redis(**redis_settings)
     "ARQ пул для фоновых задач"
     web_app.state.arq_pool = await create_arq_pool(get_arq_redis_settings(), **get_arq_worker_settings())
+    web_app.state.template_runner = TemplateClient(env.template_runner_socket)
     try:
         yield
     finally:
+        await web_app.state.template_runner.aclose()
         await web_app.state.pg_pool.close()
         await web_app.state.cmd_center_aiohttp.close()
         await web_app.state.redis.aclose()
