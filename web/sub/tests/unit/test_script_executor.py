@@ -78,14 +78,15 @@ async def test_xray_vmess_tls_ws_link_negotiates_http11(xray_vmess_tls_ws_templa
         ("-salamander-hopping", "20000-20099", True),
     ],
 )
-async def test_hysteria_seed_subscription_matches_userpass(seed_protocol_templates, suffix, port, salamander):
+async def test_hysteria_seed_subscription_matches_userpass(
+    seed_protocol_templates, suffix, port, salamander, template_runtime,
+):
     """Все варианты Hysteria2 передают имя пользователя и пароль в URI."""
     template = next(item for item in seed_protocol_templates if item["title"] == f"hysteria-hy2-tls{suffix}")
     node_config = {"obfs": {"salamander": {"password": "test-obfs-password"}}} if salamander else {}
-    success, variants = await ScriptExecutor.executing_link_processing(
-        sub_prepare_script=template["sub_prepare_script"],
-        required_libs=template["sub_required_libs"],
-        user_obj={
+    _, client = template_runtime
+    rows = [{
+        "user_obj": {
             "user_sub_id": "14",
             "user_uuid": "550e8400-e29b-41d4-a716-446655440000",
             "node_proto_port": 443,
@@ -93,13 +94,14 @@ async def test_hysteria_seed_subscription_matches_userpass(seed_protocol_templat
             "node_hop_end": 20099,
             "node_sni": "example.com",
         },
-        config_link={
-            "conf_url": render_config_link_for_test(template["url_tmp"], node_config),
-            "n_address": "example.com",
-            "n_title": "Test%20Node",
-        },
+        "config_link": render_config_link_for_test(template["url_tmp"], node_config),
+        "n_address": "example.com",
+        "n_title": "Test%20Node",
+    }]
+    [variants] = await client.run(
+        template["sub_prepare_script"], "prepare_sub", [rows], libraries=template["sub_required_libs"],
+        deadline_seconds=2, batch=True,
     )
-    assert success, variants
     link = urlsplit(variants["config_link"]["default"])
     userpass, address = link.netloc.rsplit("@", 1)
     assert link.scheme == "hysteria2"

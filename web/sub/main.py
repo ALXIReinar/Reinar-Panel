@@ -1,22 +1,21 @@
-import os  # noqa: F401, I001
-
-import uvicorn
 from contextlib import asynccontextmanager
 
+import uvicorn
 from aiohttp import ClientSession
-from asyncpg import create_pool
 from arq import create_pool as create_arq_pool
+from asyncpg import create_pool
 from fastapi import FastAPI
 from redis.asyncio import Redis
 
+from node_client.template_runtime.client import TemplateClient
 from web.sub.api import main_router
 from web.sub.api.tg_routing import tg_router
 from web.sub.config_dir.config import (
-    redis_settings,
-    pool_settings,
     env,
     get_arq_redis_settings,
     get_arq_worker_settings,
+    pool_settings,
+    redis_settings,
 )
 
 
@@ -34,9 +33,12 @@ async def lifespan(web_app: FastAPI):
 
     "ARQ пул для фоновых задач"
     web_app.state.arq_pool = await create_arq_pool(get_arq_redis_settings(), **get_arq_worker_settings())
+    template_client = TemplateClient(env.template_runner_socket)
+    web_app.state.template_client = template_client
     try:
         yield
     finally:
+        await template_client.aclose()
         await web_app.state.pg_pool.close()
         await web_app.state.robo_aiohttp.close()
         await web_app.state.redis.aclose()

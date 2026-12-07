@@ -26,11 +26,19 @@
 
 ## Контракт `sub_prepare_script`
 
-Скрипт шаблона выполняется в песочнице один раз на доступную локацию. Точка входа —
-`prepare_sub(user_obj, config_link, n_address, n_title)`. Аргументы содержат суперобъект
-пользователя, заготовку из `nodes_protocols.config_link`, адрес ноды и URL-кодированное
-название. Зависимости скрипта объявляются в `proto_templates.sub_required_libs`. Пакеты должны быть
-установлены в окружении сервиса и загружаются после проверки AST.
+`sub` группирует локации с одинаковыми исходником и объявленными зависимостями и отправляет
+каждую группу исполнителю через Unix-сокет. `prepare_sub_batch(rows)` получает список словарей
+с ключами `user_obj`, `config_link`, `n_address`, `n_title` и возвращает список той же длины
+и порядка. `None` отмечает ошибку локации. Исполнитель поддерживает прежнюю функцию
+`prepare_sub(user_obj, config_link, n_address, n_title)` и вызывает её для каждой записи.
+Аргументы содержат суперобъект пользователя, заготовку из `nodes_protocols.config_link`, адрес
+ноды и URL-кодированное название. Пакеты из `proto_templates.sub_required_libs` должны быть
+установлены и разрешены у исполнителя. Они загружаются после проверки AST.
+
+`TEMPLATE_RUNNER_SOCKET` задаёт путь к сокету (по умолчанию `/run/reinar-template/runner.sock`).
+`TEMPLATE_RUNNER_DEADLINE_SECONDS` задаёт дедлайн группы (по умолчанию 2 секунды, включая
+ожидание соединения, импорт, инициализацию и вызов). Результаты собираются в исходном порядке
+локаций. Сбой одной группы оставляет результаты остальных доступными.
 
 Запрос подписки читает скрипт и шаблон суперобъекта из текущей строки `proto_templates`,
 а заготовку ссылки из сохранённой `nodes_protocols.config_link`. При сборке суперобъекта
@@ -71,6 +79,7 @@ QR-кода, скачивания файла или сборки ZIP на фро
 | `PgSqlDep` | `web.sub.data.postgres` | фасад `PgSql` сервиса `sub` |
 | `RedisDep` | `web.sub.data.redis_storage` | клиент Redis |
 | `ArqDep` | `web.sub.config_dir.config` | `ArqRedis` — задачи в `arq_worker` |
+| `TemplateClientDep` | `web.sub.config_dir.config` | `TemplateClient` для локального исполнителя скриптов |
 | `RoboAiohttpDep` | `web.sub.config_dir.config` | `aiohttp.ClientSession` для API RoboKassa |
 | `TgRoutingAccessDep` | `web.sub.anything` | доступ только с IP бота (403 иначе) |
 
