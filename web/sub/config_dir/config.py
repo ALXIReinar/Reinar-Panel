@@ -14,6 +14,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from dotenv import load_dotenv
 from starlette.requests import Request
 
+from node_client.template_runtime.client import TemplateClient
 from web.sub.config_dir.env_modes import APP_MODE_CONFIG, AppMode, PayMode
 
 env_files = os.getenv('ENV_FILE') or os.getenv('ENV_LOCAL_TEST_FILE') or 'web/sub/.env.sub.prod'
@@ -64,6 +65,8 @@ class Settings(BaseSettings):
 
     tg_bot_token: str | None = os.getenv('TG_BOT_TOKEN')
     lru_cache_max_size: int | None = os.getenv('LRU_CACHE_MAX_SIZE', 512)
+    template_runner_socket: str = '/run/reinar-template/runner.sock'
+    template_runner_deadline_seconds: float = Field(default=2, gt=0, allow_inf_nan=False)
     tg_bot_link: str
     tg_bot_service_private_ip: str | set[str] | list[str]  # коллекция для удобства разработки и проверки в сваггере
 
@@ -89,6 +92,13 @@ def get_env_vars():
 
 
 env = get_env_vars()
+
+
+async def get_template_client(request: Request) -> TemplateClient:
+    return request.app.state.template_client
+
+
+TemplateClientDep = Annotated[TemplateClient, Depends(get_template_client)]
 
 
 "PostgreSQL"

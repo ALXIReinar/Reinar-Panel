@@ -3,7 +3,7 @@ Integration тесты для GET /sub/{b64_id} - выдача подписки 
 
 GET /sub/{b64_id}:
 1. Проверяет валидность подписки через get_sub_links()
-2. Обрабатывает каждую config_link через executing_link_processing()
+2. Группирует локации и передаёт их локальному исполнителю шаблонов
 3. Формирует response с заголовками для VPN-клиента
 4. Возвращает base64-encoded список ссылок
 
@@ -16,11 +16,14 @@ GET /sub/{b64_id}:
 """
 
 import pytest  # noqa: I001
+import asyncio
 import base64
+from contextlib import asynccontextmanager
 import httpx
 from fastapi import FastAPI
 
 from web.sub.api.sub_api import router
+from web.sub.data.postgres import PgSql
 
 
 pytestmark = pytest.mark.asyncio
@@ -37,7 +40,7 @@ def test_app():
 
 
 @pytest.fixture(scope="function")
-async def test_client(test_app, db_pool, sub_api_seed):
+async def test_client(test_app, db_pool, sub_api_seed, template_runtime):
     """
     HTTP клиент для тестирования API (создаётся для каждого теста).
 
@@ -52,6 +55,7 @@ async def test_client(test_app, db_pool, sub_api_seed):
     try:
         # Setup: устанавливаем db_pool
         test_app.state.pg_pool = db_pool
+        test_app.state.template_client = template_runtime[1]
         # Создаём HTTP клиент
         transport = httpx.ASGITransport(app=test_app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -60,10 +64,101 @@ async def test_client(test_app, db_pool, sub_api_seed):
         # Teardown: очищаем state
         if hasattr(test_app.state, 'pg_pool'):
             delattr(test_app.state, 'pg_pool')
+        delattr(test_app.state, 'template_client')
+
+
+@asynccontextmanager
+async def use_subscription_template(db_pool, vnode_ids, script, libraries=None):
+    async with db_pool.acquire() as conn:
+        original = await conn.fetch('SELECT id, tmp_id FROM nodes_protocols WHERE id = ANY($1)', vnode_ids)
+        template_id = await conn.fetchval(
+            '''INSERT INTO proto_templates
+                   (title, status, required_user_data_obj, constant_user_data_obj, sub_prepare_script, sub_required_libs)
+               VALUES ($1, 1, $2, $3, $4, $5) RETURNING id''',
+            'test-subscription-ipc', {'user_uuid': '{USER_UUID}'}, {}, script, libraries,
+        )
+        try:
+            await conn.execute('UPDATE nodes_protocols SET tmp_id = $1 WHERE id = ANY($2)', template_id, vnode_ids)
+            yield conn
+        finally:
+            await conn.executemany(
+                'UPDATE nodes_protocols SET tmp_id = $1 WHERE id = $2',
+                [(row['tmp_id'], row['id']) for row in original],
+            )
+            await conn.execute('DELETE FROM proto_templates WHERE id = $1', template_id)
 
 
 class TestGetSubEndpoint:
     """Integration тесты для GET /sub/{b64_id}"""
+
+    async def test_get_sub_batches_locations_with_the_same_template(self, test_client, sub_api_seed, db_pool):
+        """Обе локации попадают в один вызов, ответ сохраняет порядок запроса к БД."""
+        source = '''
+def prepare_sub_batch(rows):
+    return [{'conf': str(len(rows)) + ':' + row['n_address']} for row in rows]
+'''
+        b64_id = sub_api_seed['active_user']['b64_id']
+        vnode_ids = [sub_api_seed['vnode_id_10'], sub_api_seed['vnode_id_11']]
+        async with use_subscription_template(db_pool, vnode_ids, source) as conn:
+            _, locations = await PgSql(conn).sub.get_sub_links(b64_id)
+            response = await test_client.get(f'/api/v1/public/sub/{b64_id}?format=conf')
+        assert response.status_code == 200
+        assert response.json() == [
+            {'sub_node_id': row['sub_node_id'], 'title': row['title'], 'config': f'2:{row["node_address"]}'}
+            for row in locations
+        ]
+
+    @pytest.mark.parametrize('phase', ['initialization', 'call'])
+    async def test_get_sub_timeout_releases_worker_and_keeps_other_locations(
+        self, test_client, sub_api_seed, db_pool, template_runtime, monkeypatch, phase,
+    ):
+        """Задержка на каждом этапе ограничена дедлайном и не мешает соседнему запросу."""
+        delay = 'time.sleep(10)\n'
+        source = 'import time\n'
+        if phase == 'initialization':
+            source += delay
+        source += 'def prepare_sub_batch(rows):\n'
+        if phase == 'call':
+            source += '    ' + delay
+        source += '    return [{"config_link": {"default": "test://slow"}} for row in rows]\n'
+
+        server, _ = template_runtime
+        dispatched = asyncio.get_running_loop().create_future()
+        for worker in server.workers:
+            async def observe(request, worker=worker, run=worker.run):
+                if request['source'] == source and not dispatched.done():
+                    dispatched.set_result(worker.process)
+                return await run(request)
+
+            monkeypatch.setattr(worker, 'run', observe)
+
+        vnode_id = sub_api_seed['vnode_id_10']
+        path = f'/api/v1/public/sub/{sub_api_seed["active_user"]["b64_id"]}'
+        async with use_subscription_template(db_pool, [vnode_id], source, 'time') as conn:
+            slow = asyncio.create_task(test_client.get(path))
+            try:
+                worker_process = await asyncio.wait_for(dispatched, 4)
+                assert worker_process is not None
+                await conn.execute('UPDATE nodes_protocols SET user_visible = false WHERE id = $1', vnode_id)
+                try:
+                    neighbor = await asyncio.wait_for(test_client.get(path), 1.5)
+                    assert not slow.done()
+                finally:
+                    await conn.execute('UPDATE nodes_protocols SET user_visible = true WHERE id = $1', vnode_id)
+                response = await asyncio.wait_for(slow, 4)
+                assert neighbor.status_code == response.status_code == 200
+                assert base64.b64decode(response.content) == base64.b64decode(neighbor.content)
+                assert b'vnode11.test.com' in base64.b64decode(response.content)
+                await asyncio.wait_for(worker_process.wait(), 2)
+                assert worker_process.returncode is not None
+                assert server.pending == 0
+            finally:
+                if not slow.done():
+                    slow.cancel()
+                await asyncio.gather(slow, return_exceptions=True)
+        recovered = await test_client.get(path)
+        assert recovered.status_code == 200
+        assert b'vnode10.test.com' in base64.b64decode(recovered.content)
 
     async def test_get_sub_selects_template_variant(self, test_client, sub_api_seed, db_pool):
         vnode_id = sub_api_seed['vnode_id_10']

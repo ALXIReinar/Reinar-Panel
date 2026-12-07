@@ -1,5 +1,8 @@
 import os
 
+from node_client.template_runtime.client import TemplateClient
+from node_client.template_runtime.server import TemplateServer
+
 "ВАЖНО: Устанавливаем переменную окружения ДО любых импортов из web/"
 os.environ['ENV_LOCAL_TEST_FILE'] = 'web/sub/.env.sub.test'
 
@@ -14,6 +17,24 @@ from web.sub.anything import VnodeRegStatuses  # noqa: E402
 
 env = cfg.env
 pool_settings = cfg.pool_settings
+
+
+@pytest.fixture
+async def template_runtime(tmp_path):
+    path = tmp_path / 'runner.sock'
+    runtime = TemplateServer(workers=2, queue_limit=8, permitted=frozenset({'time'}), max_deadline=5)
+    client = TemplateClient(path)
+    listener = None
+    try:
+        listener = await runtime.start(path)
+        yield runtime, client
+    finally:
+        if listener is not None:
+            listener.close()
+        await client.aclose()
+        await runtime.aclose()
+        if listener is not None:
+            await listener.wait_closed()
 
 
 @pytest.fixture(scope="session", autouse=True)
