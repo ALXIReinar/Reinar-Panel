@@ -1,7 +1,10 @@
-from dataclasses import dataclass  # noqa: I001
-from typing import Annotated
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Annotated, Any
 
-from fastapi import HTTPException, Depends
+from asyncpg import Record
+from fastapi import Depends, HTTPException
+from pydantic import BeforeValidator
 from starlette.requests import Request
 
 from web.sub.config_dir.config import env
@@ -81,3 +84,15 @@ class VnodeRegStatuses:
     pending: int = 1
     success: int = 2
     failed: int = 3
+
+
+def _record_to_dict(value: Any) -> Any:
+    """Преобразует asyncpg.Record или Mapping в dict для валидации в Pydantic v2."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, (Record, Mapping)):
+        return dict(value)
+    return value
+
+
+RecordDict = Annotated[dict[str, Any], BeforeValidator(_record_to_dict)]

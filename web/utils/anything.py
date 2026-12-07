@@ -1,6 +1,10 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 from ipaddress import IPv4Network, IPv6Network, ip_address
+from typing import Annotated, Any
 
+from asyncpg import Record
+from pydantic import BeforeValidator
 from starlette.requests import Request
 from starlette.types import Scope
 
@@ -106,3 +110,15 @@ def ip_in_networks(ip: str, networks: list[IPv4Network | IPv6Network]) -> bool:
 
 def hide_log_param(param, start=3, end=8):
     return param[:start] + '*' * len(param[start : -end - 1]) + param[-end:]
+
+
+def _record_to_dict(value: Any) -> Any:
+    """Преобразует asyncpg.Record или Mapping в dict для валидации в Pydantic v2."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, (Record, Mapping)):
+        return dict(value)
+    return value
+
+
+RecordDict = Annotated[dict[str, Any], BeforeValidator(_record_to_dict)]

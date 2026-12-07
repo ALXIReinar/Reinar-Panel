@@ -34,5 +34,6 @@
 - Схемы: `web/schemas/*_schema.py`.
 - Общая логика эндпоинтов модуля — `handlers.py` рядом с роутером (`web/api/users/handlers.py`); `db`, `arq` передавай аргументами.
 - SQL: `web/data/sql_queries/<сущность>_sql.py`, регистрация в `PgSql` — `web/data/postgres.py`.
-- `RecordDict`: **пока нет** (бэклог J1) — отдавай словарь, не вводи схемы ответа с записями БД.
 - Тесты: `web/tests/unit`, `web/tests/integrate`; `./run.py web tests/<путь> -q`.
+- `RecordDict`: `from web.utils.anything import RecordDict` — преобразует `asyncpg.Record` в `dict` для Pydantic v2 схем ответа (см. скилл `fastapi-endpoint`).
+>>>>>>> 8d4efee (Добавить RecordDict для Pydantic v2 схем ответа в web и sub (J1))

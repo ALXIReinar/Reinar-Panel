@@ -67,5 +67,6 @@ return {
 - Схемы: `web/sub/schemas/`.
 - SQL: `web/sub/data/sql_queries/<сущность>_sql.py`, регистрация в `web/sub/data/postgres.py`.
 - Время в платёжном API без таймзоны (бэклог D6): не усугубляй, попутно не чини.
-- `RecordDict`: **пока нет** (бэклог J1).
 - Тесты: `web/sub/tests`; `./run.py sub tests/<путь> -q`.
+- `RecordDict`: `from web.sub.anything import RecordDict` — преобразует `asyncpg.Record` в `dict` для Pydantic v2 схем ответа (см. скилл `fastapi-endpoint`).
+>>>>>>> 8d4efee (Добавить RecordDict для Pydantic v2 схем ответа в web и sub (J1))
