@@ -2,7 +2,7 @@ import orjson
 from flatten_json import flatten
 from jinja2 import Template
 
-from node_client.template_runtime.client import TemplateClient
+from template_runner.client import TemplateClient
 
 
 async def generate_config_link_from_raw_content(

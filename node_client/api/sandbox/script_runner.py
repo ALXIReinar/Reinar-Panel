@@ -4,9 +4,9 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from node_client.template_runtime.client import TemplateClient
-from node_client.template_runtime.protocol import TemplateError
-from node_client.template_runtime.relay import unix_relay
+from template_runner.client import TemplateClient
+from template_runner.protocol import TemplateError
+from template_runner.relay import unix_relay
 
 
 async def invoke_script(script, *args) -> Any:

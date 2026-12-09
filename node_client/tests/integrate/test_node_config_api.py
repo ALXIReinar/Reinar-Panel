@@ -23,8 +23,8 @@ import pytest_asyncio
 
 from node_client.api.proto_core.write_behind_caching_file import ConfigWriteBuffer, flatten_key2value
 from node_client.api.sandbox.hot_reload_executor import HotReloadExecutor
-from node_client.template_runtime.client import TemplateClient
-from node_client.template_runtime.server import TemplateServer
+from template_runner.client import TemplateClient
+from template_runner.server import TemplateServer
 from node_client.tests.utils.test_data_factory import create_vnode_service_data
 
 
@@ -173,7 +173,9 @@ def custom_converter_templates(templates: list[dict]) -> list[dict]:
 @pytest_asyncio.fixture(loop_scope="function")
 async def ipc_config_client(client, tmp_path):
     path = tmp_path / "config-runner.sock"
-    permitted = frozenset({"yaml", "secrets", "hashlib", "uuid", "base64", "ipaddress", "cryptography"})
+    permitted = frozenset(
+        {"yaml", "secrets", "hashlib", "uuid", "base64", "ipaddress", "cryptography", "operator_package"}
+    )
     server = TemplateServer(workers=2, queue_limit=2, permitted=permitted, max_deadline=5)
     runner = TemplateClient(path)
     buffer = ConfigWriteBuffer(runner=runner)
@@ -192,6 +194,13 @@ async def ipc_config_client(client, tmp_path):
         await server.aclose()
         if listener is not None:
             await listener.wait_closed()
+
+
+@pytest.mark.asyncio
+async def test_node_library_policy_reads_live_runner(ipc_config_client):
+    response = await ipc_config_client.get("/api/v1/server/node/template-library-policy")
+    assert response.status_code == 200
+    assert "operator_package" in response.json()["allowed_packages"]
 
 
 def report(results: list[str], errors: list[str]) -> None:

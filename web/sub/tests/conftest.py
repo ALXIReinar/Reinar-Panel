@@ -1,7 +1,7 @@
 import os
 
-from node_client.template_runtime.client import TemplateClient
-from node_client.template_runtime.server import TemplateServer
+from template_runner.client import TemplateClient
+from template_runner.server import TemplateServer
 
 "ВАЖНО: Устанавливаем переменную окружения ДО любых импортов из web/"
 os.environ['ENV_LOCAL_TEST_FILE'] = 'web/sub/.env.sub.test'
@@ -22,7 +22,14 @@ pool_settings = cfg.pool_settings
 @pytest.fixture
 async def template_runtime(tmp_path):
     path = tmp_path / 'runner.sock'
-    runtime = TemplateServer(workers=2, queue_limit=8, permitted=frozenset({'time'}), max_deadline=5)
+    runtime = TemplateServer(
+        workers=2,
+        queue_limit=8,
+        permitted=frozenset(
+            {"base64", "urllib", "cryptography", "hashlib", "uuid", "ipaddress", "ast", "random", "time"}
+        ),
+        max_deadline=5,
+    )
     client = TemplateClient(path)
     listener = None
     try:

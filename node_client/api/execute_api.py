@@ -15,6 +15,7 @@ from node_client.schemas.execute_schema import (
     MetricsSchema,
 )
 from node_client.utils.logger_config import log_event
+from template_runner.protocol import TemplateError
 
 router = APIRouter(prefix='/node', tags=['Execute'])
 
@@ -189,8 +190,9 @@ async def _collect_metrics(body: MetricsSchema, buffer: CoreBuffersDep, request:
 
     except Exception as e:
         error = str(e) if source == "api" else type(e).__name__
+        detail = f" ({e.detail})" if isinstance(e, TemplateError) and e.detail else ""
         log_event(
-            f"\033[35m[Metrics]\033[0m Ошибка парсера метрик ({error}) | metrics_source: \033[34m{source}\033[0m; node_proto_id: \033[33m{body.node_proto_id}\033[0m",
+            f"\033[35m[Metrics]\033[0m Ошибка парсера метрик ({error}{detail}) | metrics_source: \033[34m{source}\033[0m; node_proto_id: \033[33m{body.node_proto_id}\033[0m",
             request=request,
             level='ERROR',
         )

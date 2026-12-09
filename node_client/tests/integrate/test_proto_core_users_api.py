@@ -26,11 +26,11 @@ from httpx import ASGITransport, AsyncClient
 
 from node_client.api import main_router
 from node_client.api.proto_core.write_behind_caching_file import ConfigWriteBuffer, get_proto_cores_buffer
-from node_client.api.sandbox.compiler import TemplateCompiler
 from node_client.config import env
 from node_client.exceptions import NodeNotRegisteredError
 from node_client.main import node_not_registered_handler
 from node_client.tests.utils.test_data_factory import create_test_user, create_vnode_item_with_config
+from template_runner.compiler import TemplateCompiler
 
 # ========== Fixtures ==========
 

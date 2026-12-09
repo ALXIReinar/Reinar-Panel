@@ -1,3 +1,8 @@
+# Обновление sub и IPC-исполнителя с пересборкой обоих образов:
+#   docker compose -f docker-compose.yml build sub-service template-runner && docker compose -f docker-compose.yml up -d
+# При переходе на пакетный формат шаблонов (без legacy-фолбэка) сначала соберите образы,
+# остановите старые sub-service и template-runner ДО запуска сида админки (web-db-migrations),
+# и запустите обновлённый sub уже после завершения сида (см. web/docker-compose.admin.yml).
 name: reinar_panel_sub
 
 services:
@@ -6,7 +11,7 @@ services:
       context: ..
       target: with-template-client
       additional_contexts:
-        template_code: ../../node_client
+        template_code: ../../template_runner
     container_name: sub-service
     image: reinar_panel/web_service
     command: python -m web.sub.main
@@ -31,8 +36,8 @@ services:
 
   template-runner:
     build:
-      context: ../../node_client
-      dockerfile: template_runtime/Dockerfile
+      context: ../../template_runner
+      dockerfile: Dockerfile
     command: ["--allow", "base64", "--allow", "urllib", "--allow", "cryptography", "--allow", "hashlib", "--allow", "uuid", "--allow", "ipaddress", "--allow", "ast", "--allow", "random"]
     network_mode: none
     read_only: true
@@ -45,9 +50,9 @@ services:
     volumes:
       - template_socket:/run/reinar-template
     healthcheck:
-      test: ["CMD", "test", "-S", "/run/reinar-template/runner.sock"]
+      test: ["CMD", "python", "-B", "-m", "template_runner.client", "--check", "/run/reinar-template/runner.sock"]
       interval: 3s
-      timeout: 2s
+      timeout: 5s
       retries: 10
 
 secrets:

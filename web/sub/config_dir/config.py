@@ -14,7 +14,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from dotenv import load_dotenv
 from starlette.requests import Request
 
-from node_client.template_runtime.client import TemplateClient
+from template_runner.client import TemplateClient
 from web.sub.config_dir.env_modes import APP_MODE_CONFIG, AppMode, PayMode
 
 env_files = os.getenv('ENV_FILE') or os.getenv('ENV_LOCAL_TEST_FILE') or 'web/sub/.env.sub.prod'

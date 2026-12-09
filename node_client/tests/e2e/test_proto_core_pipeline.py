@@ -78,25 +78,28 @@ def create_default_user_injectors(flatten_array_cursor: str = "inbounds___1___se
         {
             "flatten_array_cursor": flatten_array_cursor,
             "extractor_script": """
-def transform(user_obj):
+def transform(users):
     '''
-    Трансформирует суперобъект в объект для ядра xray/vless
-    
+    Трансформирует суперобъекты в объекты для ядра xray/vless
+
     Суперобъект (из state конфига):
         {user_uuid, user_sub_id, flow, level, ...}
-    
+
     Объект ядра (для config.json):
         {id, email, flow, level, ...}
     '''
     # user_uuid → id (для xray конфига)
     # user_sub_id → email (для идентификации в метриках)
-    return {
-        'id': user_obj['user_uuid'],
-        'email': user_obj.get('user_sub_id', 'unknown'),
-        'flow': user_obj.get('flow', 'xtls-rprx-vision'),
-        'level': user_obj.get('level', 0)
-    }
-""",  # noqa: W293
+    return [
+        {
+            'id': user_obj['user_uuid'],
+            'email': user_obj.get('user_sub_id', 'unknown'),
+            'flow': user_obj.get('flow', 'xtls-rprx-vision'),
+            'level': user_obj.get('level', 0),
+        }
+        for user_obj in users
+    ]
+""",
             "libs": None,
         }
     ]

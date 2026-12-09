@@ -15,6 +15,8 @@ from datetime import datetime
 import orjson
 from asyncpg import create_pool, Connection
 
+from web.db.verify_batch_contracts import verify_batch_template_contracts
+
 # Путь к JSON файлу с данными
 SEED_DATA_PATH = Path(__file__).parent / "seed_data.json"
 
@@ -227,7 +229,21 @@ async def seed_all(conn: Connection, seed_data: dict[str, Any]) -> None:
     await insert_adaptive(conn, "whitelist_commands", seed_data.get("whitelist_commands", []), ["command"])
     # 2. Сложные таблицы с FK и вложенными данными
     print("\n6. Шаблоны протоколов (с вложенными данными)...")
-    await insert_proto_templates(conn, seed_data.get("proto_templates", []))
+    seed_templates = seed_data.get("proto_templates", [])
+    await insert_proto_templates(conn, seed_templates)
+    print("\n7. Проверка совместимости всех шаблонов в БД с пакетным контрактом...")
+    static_only_custom = await verify_batch_template_contracts(
+        conn,
+        seed_templates=seed_templates,
+    )
+    if static_only_custom:
+        print(
+            "⚠ Пользовательские скрипты прошли только статическую проверку (IPC не подтверждал форму результата): "
+            f"{', '.join(static_only_custom)}. "
+            "Выполните: python -m web.db.verify_batch_contracts --socket /run/reinar-template/runner.sock"
+        )
+    else:
+        print("✓ Все шаблоны и экстракторы в БД совместимы с пакетным контрактом")
     print("\n=== Инициализация данных завершена ===\n")
 
 

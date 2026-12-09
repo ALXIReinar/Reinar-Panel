@@ -12,7 +12,8 @@ import flatten_json
 import jmespath
 import orjson
 
-from node_client.api.sandbox.ast_validator import CodeSandboxValidator
+from template_runner.ast_validator import CodeSandboxValidator
+from template_runner.protocol import BASE_ALLOWED_PACKAGES
 
 # Принудительная очистка кэша - для библиотек из шаблонов-скриптов
 importlib.invalidate_caches()
@@ -21,15 +22,7 @@ importlib.invalidate_caches()
 class TemplateCompiler:
     """Компиляция функций шаблона в изолированном окружении."""
 
-    allowed_packages = {
-        "json",
-        "asyncio",
-        "orjson",
-        "re",
-        "math",
-        "jmespath",
-        "flatten_json",
-    }
+    allowed_packages = set(BASE_ALLOWED_PACKAGES)
 
     base_globals = {
         # Доступные модули по умолчанию
@@ -79,52 +72,32 @@ class TemplateCompiler:
 
     @classmethod
     def _prepare_globals(cls, lib_names: str | None = None) -> dict[str, Any]:
-        """Формирует изолированный global_scope для конкретного запуска"""
-
+        """Формирует изолированный global_scope для конкретного запуска."""
         libraries = [name.strip() for name in (lib_names or '').split(',') if name.strip()]
 
-        # Shallow copy словарь — это предотвратит кашу при замусоривании скоупа скриптом
+        # Shallow copy предотвращает загрязнение базового скоупа между запусками
         g_scope = cls.base_globals.copy()
         g_scope["__builtins__"] = cls.safe_builtins.copy()
-        # Подменяем __import__ на нашу защиту
         inner_allowed_packages = cls.allowed_packages.copy()
 
-        "Добавляем в g_scope, чтобы были доступны без импорта"
+        # Добавляем объявленные библиотеки в g_scope, чтобы были доступны без явного import
         for lib in libraries:
             g_scope[lib] = importlib.import_module(lib)
             inner_allowed_packages.add(lib.split('.')[0])
 
-        "Применяем упрощённый импорт в конце, чтобы все нужные либы были доступны ч/з import"
+        # Подменяем __import__ на ограниченную версию
         g_scope['__builtins__']['__import__'] = cls._create_restricted_import(inner_allowed_packages)
         return g_scope
 
     @classmethod
     def _create_restricted_import(cls, allowed_libs: set[str]):
-        """
-        Создает безопасную функцию __import__, разрешающую импорт только из allowed_libs.
-
-        Поддерживает:
-        - import module
-        - from module import attr
-        - from module.submodule import attr as alias
-        """
+        """Создает безопасную функцию __import__, разрешающую импорт только из allowed_libs."""
 
         def restricted_import(name, globals=None, locals=None, fromlist=(), level=0):
-            # Получаем корневое имя пакета (например, 'cryptography' из 'cryptography.hazmat.primitives')
             root_package = name.split('.')[0]
-
             if root_package not in allowed_libs:
                 raise ImportError(f"Импорт модуля '{name}' запрещен в песочнице.")
-
-            # Выполняем импорт через встроенный __import__
-            module = __import__(name, globals, locals, fromlist, level)
-            # ВАЖНО: если fromlist не пустой (т.е. это from X import Y),
-            # __import__ возвращает самый глубокий модуль, а не корневой
-            # Например:
-            # - import json → возвращает json
-            # - from json import dumps → возвращает json (с атрибутом dumps)
-            # - from json.encoder import JSONEncoder → возвращает json.encoder
-            return module
+            return __import__(name, globals, locals, fromlist, level)
 
         return restricted_import
 
@@ -136,14 +109,11 @@ class TemplateCompiler:
 
     @classmethod
     def get_compiled_func(cls, func_script: str, func_name: str, libs: str | None = None) -> Callable:
-        # Используем global_scope как для globals так и для locals
-        # чтобы импорты были доступны внутри функций
         compiled_code = cls._get_compiled_code(func_script)
         global_scope = cls._prepare_globals(libs)
 
         exec(compiled_code, global_scope, global_scope)
 
-        "Достаём рабочую функцию"
         compiled_func = global_scope.get(func_name)
         if not compiled_func:
             raise ValueError(f"Функция не найдена в скрипте: {func_name}")

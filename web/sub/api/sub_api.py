@@ -6,47 +6,19 @@ from urllib.parse import quote
 from fastapi import APIRouter, Path, Query, Response
 from starlette.requests import Request
 
-from node_client.template_runtime.client import TemplateClient
-from node_client.template_runtime.protocol import TemplateError
 from web.sub.api.handlers.prepare_func import (
     create_vpn_like_user,
     urlsafe_address,
 )
+from web.sub.api.handlers.sub_batch import prepare_location_batch
 from web.sub.api.handlers.subscription_response import SubMetaFormats
-from web.sub.config_dir.config import TemplateClientDep, env
+from web.sub.config_dir.config import TemplateClientDep
 from web.sub.config_dir.logger_config import log_event
 from web.sub.data.postgres import PgSqlDep
 from web.sub.schemas.sub_robo_schema import SubUrlSchema
 from web.sub.schemas.subscription_schema import ConfLocation, PreparedLocation, SubscriptionFormat, SupportedVPNClients
 
 router = APIRouter(prefix='/api/v1/public', tags=['Subscriptions Service'])
-
-
-async def _prepare_location_batch(
-    client: TemplateClient,
-    source: str,
-    libraries: str | None,
-    batch: list[tuple[int, dict]],
-    request: Request,
-) -> dict[int, Any]:
-    rows = [row for _, row in batch]
-    try:
-        results = await client.run(
-            source,
-            'prepare_sub',
-            [rows],
-            libraries=libraries,
-            deadline_seconds=env.template_runner_deadline_seconds,
-            batch=True,
-        )
-    except TemplateError as error:
-        log_event(
-            f'Сбой исполнения скрипта подписки | код: \033[31m{error.code}\033[0m; локаций: \033[35m{len(batch)}\033[0m',
-            request=request,
-            level='ERROR',
-        )
-        return {}
-    return {index: value for (index, _), value in zip(batch, results, strict=True)}
 
 
 @router.get(
@@ -117,12 +89,14 @@ async def sub(
         batches[key].append((index, row))
 
     results: dict[int, Any] = {}
-    jobs = (
-        _prepare_location_batch(template_client, source, libraries, batch, request)
-        for (source, libraries), batch in batches.items()
-    )
-    for batch_results in await asyncio.gather(*jobs):
-        results.update(batch_results)
+    batch_tasks: list[asyncio.Task[dict[int, Any]]] = []
+    async with asyncio.TaskGroup() as group:
+        for (source, libraries), batch in batches.items():
+            batch_tasks.append(
+                group.create_task(prepare_location_batch(template_client, source, libraries, batch, request))
+            )
+    for task in batch_tasks:
+        results.update(task.result())
 
     locations: list[ConfLocation] = []
     errors: list[int] = []

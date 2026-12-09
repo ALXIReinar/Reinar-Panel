@@ -1,4 +1,7 @@
 import os
+import subprocess
+import sys
+import time
 
 from starlette.requests import Request
 
@@ -11,6 +14,7 @@ import pytest  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from redis.asyncio import Redis  # noqa: E402
 
+from template_runner import TemplateClient  # noqa: E402
 from web.config_dir import config as cfg  # noqa: E402
 from web.config_dir.config import encryption, redis_settings  # noqa: E402
 
@@ -140,12 +144,23 @@ async def db_seed(db_pool):
             "deleted_user_2",
         )
 
-    return {
-        "admin_id": admin_id,
-        "admin_login": test_admin_login,
-        "admin_pass": test_admin_pass,
-        "deleted_user_ids": [deleted_user_1_id, deleted_user_2_id],
-    }
+    try:
+        yield {
+            "admin_id": admin_id,
+            "admin_login": test_admin_login,
+            "admin_pass": test_admin_pass,
+            "deleted_user_ids": [deleted_user_1_id, deleted_user_2_id],
+        }
+    finally:
+        # Оставляем в общей тестовой БД только эталонные шаблоны из seed_data.json,
+        # чтобы повторный `./run.py env init` не спотыкался о тестовые шаблоны после прогона.
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM nodes_protocols WHERE tmp_id IN ("
+                "SELECT id FROM proto_templates WHERE NOT (title = ANY($1::text[])))",
+                SEED_TEMPLATE_TITLES,
+            )
+            await conn.execute("DELETE FROM proto_templates WHERE NOT (title = ANY($1::text[]))", SEED_TEMPLATE_TITLES)
 
 
 # ========== FastAPI Client и App ==========
@@ -192,8 +207,68 @@ def test_app():
     return app
 
 
+@pytest.fixture(scope="session")
+def template_runner_socket(tmp_path_factory):
+    """Единый изолированный процесс template_runner на всю тестовую сессию админки."""
+    socket_path = tmp_path_factory.mktemp("template_runner") / "runner.sock"
+    cmd = [
+        sys.executable,
+        "-m",
+        "template_runner.server",
+        "--socket",
+        str(socket_path),
+        "--workers",
+        "1",
+        "--queue-limit",
+        "8",
+        "--max-deadline",
+        "5",
+        "--allow",
+        "yaml",
+        "--allow",
+        "secrets",
+        "--allow",
+        "base64",
+        "--allow",
+        "urllib",
+        "--allow",
+        "cryptography",
+        "--allow",
+        "hashlib",
+        "--allow",
+        "ipaddress",
+        "--allow",
+        "uuid",
+        "--allow",
+        "ast",
+        "--allow",
+        "random",
+        "--allow",
+        "time",
+    ]
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 5.0
+    try:
+        while time.monotonic() < deadline:
+            if socket_path.is_socket():
+                break
+            if proc.poll() is not None:
+                raise RuntimeError(f"template_runner завершился с кодом {proc.returncode}")
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("template_runner не создал Unix-сокет за 5 с")
+        yield socket_path
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 @pytest.fixture(scope="function")
-async def client(test_app, db_pool, db_seed):
+async def client(test_app, db_pool, db_seed, template_runner_socket):
     """
     HTTP клиент для тестирования API (создаётся для каждого теста).
 
@@ -208,8 +283,9 @@ async def client(test_app, db_pool, db_seed):
     2. Закрывает Redis
     3. Очищает state и overrides
     """
-    # Setup: создаём Redis
+    # Setup: создаём Redis и клиент исполнителя шаблонов
     redis = Redis(**redis_settings)
+    template_client = TemplateClient(template_runner_socket)
 
     try:
         # Настраиваем app.state
@@ -219,6 +295,7 @@ async def client(test_app, db_pool, db_seed):
         test_app.state.default_session_id = 'test-session'
         test_app.state.seed_info = db_seed
         test_app.state.cmd_center_aiohttp = FakeAiohttpSession()
+        test_app.state.template_runner = template_client
 
         # Настраиваем dependency overrides
         test_app.dependency_overrides.clear()
@@ -232,11 +309,12 @@ async def client(test_app, db_pool, db_seed):
 
     finally:
         # Teardown: очищаем ресурсы
+        await template_client.aclose()
         await redis.aclose()
         test_app.dependency_overrides.clear()
 
         # Очищаем state (чтобы избежать утечек между тестами)
-        for attr in ['pg_pool', 'redis', 'seed_info', 'cmd_center_aiohttp']:
+        for attr in ['pg_pool', 'redis', 'seed_info', 'cmd_center_aiohttp', 'template_runner']:
             if hasattr(test_app.state, attr):
                 delattr(test_app.state, attr)
 
@@ -394,7 +472,12 @@ async def proto_template_seed(db_pool, db_seed):
             "#!/bin/bash\necho 'another'",
         )
 
-        return {"tmp_id": tmp_id, "tmp_id_2": tmp_id_2}
+    try:
+        yield {"tmp_id": tmp_id, "tmp_id_2": tmp_id_2}
+    finally:
+        async with db_pool.acquire() as conn:
+            await conn.execute("DELETE FROM nodes_protocols WHERE tmp_id = ANY($1::int[])", [tmp_id, tmp_id_2])
+            await conn.execute("DELETE FROM proto_templates WHERE id = ANY($1::int[])", [tmp_id, tmp_id_2])
 
 
 @pytest.fixture

@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from redis.asyncio import Redis
 from starlette.middleware.cors import CORSMiddleware
 
-from node_client.template_runtime.client import TemplateClient
+from template_runner.client import TemplateClient
 from web.api import main_router
 from web.api.middleware import ASGILoggingMiddleware, AuthUXASGIMiddleware
 from web.config_dir.config import env, pool_settings, redis_settings, get_arq_redis_settings, get_arq_worker_settings

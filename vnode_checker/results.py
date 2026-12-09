@@ -1,6 +1,8 @@
 import fcntl
 import hashlib
 import json
+import re
+import shlex
 import shutil
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -8,7 +10,7 @@ from pathlib import Path
 
 from vnode_checker.config import CORE_BINARIES
 from vnode_checker.db import Row
-from vnode_checker.isolation import Stand
+from vnode_checker.isolation import Stand, unit_name
 from vnode_checker.log import logger
 from vnode_checker.manifest import CORE_INSTALL_SCRIPTS, ManifestEntry
 
@@ -38,7 +40,25 @@ def record(root: Path, result: dict) -> None:
         stream.write(json.dumps(result, ensure_ascii=False, default=str) + "\n")
 
 
-def versions(stand: Stand, entry: ManifestEntry, template: Row) -> dict:
+def _unit_binary(stand: Stand, node: Row | None) -> str | None:
+    if not node or not node.get("service_name"):
+        return None
+    try:
+        exec_start = stand.os.show(unit_name(node), "ExecStart").get("ExecStart", "")
+    except (RuntimeError, ValueError):
+        return None
+    if not exec_start:
+        return None
+    if match := re.search(r"\bpath=([^;\s}]+)", exec_start):
+        return match.group(1)
+    try:
+        parts = shlex.split(exec_start)
+    except ValueError:
+        return None
+    return parts[0].lstrip("-+@!:") if parts else None
+
+
+def versions(stand: Stand, entry: ManifestEntry, template: Row, node: Row | None = None) -> dict:
     root = stand.cfg.scripts_root
     files = {
         "install_script": root / entry.install_script if entry.install_script else None,
@@ -51,12 +71,17 @@ def versions(stand: Stand, entry: ManifestEntry, template: Row) -> dict:
     for key in ("config2json_script", "json2config_script", "url_tmp", "sub_prepare_script"):
         text = template.get(key)
         evidence[f"{key.removesuffix('_script')}_sha256"] = hashlib.sha256(text.encode()).hexdigest() if text else None
+    binary = (
+        CORE_BINARIES[entry.core]
+        if entry.core == "amneziawg"
+        else (_unit_binary(stand, node) or CORE_BINARIES[entry.core])
+    )
     try:
         version_arg = "--version" if entry.core == "amneziawg" else "version"
-        output = stand.os.run(CORE_BINARIES[entry.core], version_arg).stdout.splitlines()
+        output = stand.os.run(binary, version_arg).stdout.splitlines()
     except RuntimeError:
         output = []
-    return evidence | {"core_version": output[0] if output else "unknown"}
+    return evidence | {"core_binary": binary, "core_version": output[0] if output else "unknown"}
 
 
 def snapshot(root: Path, stand: Stand, result: dict, install_dir: Path, rows: list[Row]) -> None:

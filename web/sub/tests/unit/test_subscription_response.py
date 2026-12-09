@@ -6,9 +6,11 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import pytest
 
+from template_runner.execution import execute
 from web.sub.api.handlers.prepare_func import create_vpn_like_user, normalize_url
-from web.sub.sandbox.script_executor import ScriptExecutor
 from web.sub.tests.utils.prepare_sub_helpers import render_config_link_for_test
+
+SUB_PERMITTED = frozenset({"base64", "urllib", "cryptography", "hashlib", "uuid", "ipaddress", "ast", "random"})
 
 TEST_UUID = "550e8400-e29b-41d4-a716-446655440000"
 
@@ -59,17 +61,24 @@ async def prepare_location(template, inbound):
         constant_node_data_obj={"sub_link_grpc_mode": "gun", "sub_link_fp": "chrome"},
     )
     assert ok, user_obj
-    ok, variants = await ScriptExecutor.executing_link_processing(
-        sub_prepare_script=template["sub_prepare_script"],
-        required_libs=template["sub_required_libs"],
-        user_obj=user_obj,
-        config_link={
-            "conf_url": render_config_link_for_test(template["url_tmp"], {"inbounds": [inbound]}),
-            "n_address": "vpn.example",
-            "n_title": quote("Тестовая нода"),
-        },
+    [variants] = await execute(
+        template["sub_prepare_script"],
+        "prepare_sub",
+        [
+            [
+                {
+                    "user_obj": user_obj,
+                    "config_link": render_config_link_for_test(template["url_tmp"], {"inbounds": [inbound]}),
+                    "n_address": "vpn.example",
+                    "n_title": quote("Тестовая нода"),
+                }
+            ]
+        ],
+        libraries=template["sub_required_libs"],
+        permitted=SUB_PERMITTED,
+        batch=True,
     )
-    assert ok, variants
+    assert variants is not None
     return variants
 
 
@@ -153,23 +162,30 @@ async def test_awg_template_builds_native_profile(seed_templates, title, network
     }
     public_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE="
     family = "ipv4" if has_link else "ipv6"
-    ok, variants = await ScriptExecutor.executing_link_processing(
-        sub_prepare_script=template["sub_prepare_script"],
-        required_libs=template["sub_required_libs"],
-        user_obj={
-            **template["constant_user_data_obj"],
-            "user_uuid": TEST_UUID,
-            "user_sub_id": 14,
-            "node_public_key": public_key,
-            f"node_{family}_subnet": network,
-        },
-        config_link={
-            "conf_url": render_config_link_for_test(template["url_tmp"], node),
-            "n_address": "2001:db8::1",
-            "n_title": "test",
-        },
+    [variants] = await execute(
+        template["sub_prepare_script"],
+        "prepare_sub",
+        [
+            [
+                {
+                    "user_obj": {
+                        **template["constant_user_data_obj"],
+                        "user_uuid": TEST_UUID,
+                        "user_sub_id": 14,
+                        "node_public_key": public_key,
+                        f"node_{family}_subnet": network,
+                    },
+                    "config_link": render_config_link_for_test(template["url_tmp"], node),
+                    "n_address": "2001:db8::1",
+                    "n_title": "test",
+                }
+            ]
+        ],
+        libraries=template["sub_required_libs"],
+        permitted=SUB_PERMITTED,
+        batch=True,
     )
-    assert ok, variants
+    assert variants is not None
     conf = ConfigParser(interpolation=None)
     conf.read_string(variants["conf"])
     assert conf["Interface"]["Address"] == address
@@ -192,25 +208,34 @@ async def test_awg_template_builds_native_profile(seed_templates, title, network
 async def test_singbox_ipv6_wg_provides_native_profile(seed_templates, suffix):
     template = seed_templates[f"singbox-wg-ipv6{suffix}"]
     public_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE="
-    ok, variants = await ScriptExecutor.executing_link_processing(
-        sub_prepare_script=template["sub_prepare_script"],
-        required_libs=template["sub_required_libs"],
-        user_obj={
-            **template["constant_user_data_obj"],
-            "user_uuid": TEST_UUID,
-            "user_sub_id": 14,
-            "node_public_key": public_key,
-            "node_ipv6_subnet": "fd42::/64",
-            "node_hop_start": 20142,
-            "node_hop_end": 20142,
-        },
-        config_link={
-            "conf_url": render_config_link_for_test(template["url_tmp"], {"endpoints": [{"listen_port": 51820}]}),
-            "n_address": "2001:db8::1",
-            "n_title": "test",
-        },
+    [variants] = await execute(
+        template["sub_prepare_script"],
+        "prepare_sub",
+        [
+            [
+                {
+                    "user_obj": {
+                        **template["constant_user_data_obj"],
+                        "user_uuid": TEST_UUID,
+                        "user_sub_id": 14,
+                        "node_public_key": public_key,
+                        "node_ipv6_subnet": "fd42::/64",
+                        "node_hop_start": 20142,
+                        "node_hop_end": 20142,
+                    },
+                    "config_link": render_config_link_for_test(
+                        template["url_tmp"], {"endpoints": [{"listen_port": 51820}]}
+                    ),
+                    "n_address": "2001:db8::1",
+                    "n_title": "test",
+                }
+            ]
+        ],
+        libraries=template["sub_required_libs"],
+        permitted=SUB_PERMITTED,
+        batch=True,
     )
-    assert ok, variants
+    assert variants is not None
     assert "conf" in variants
     assert not variants.get("config_link")
     conf = ConfigParser(interpolation=None)

@@ -60,10 +60,18 @@
 переключается на `.venv`.
 
 ```bash
+./run.py env up                                        # поднять единый локальный стек (PG 15432 + Redis 16379)
+./run.py env init                                      # накатить alembic upgrade head и seed_data.json
+./run.py env status                                    # проверить доступность, ревизию Alembic и число шаблонов
+./run.py env down [--clean]                            # остановить стек (--clean удалит тома)
 ./run.py <сервис> <путь_к_тестам> [аргументы pytest]   # путь — относительно каталога сервиса
 ./run.py <сервис> run [аргументы приложения]
 ./run.py check                                         # глубокая проверка изменённого кода
 ```
+
+Единый тестовый стек (`.claude/test-stack.env`) автоматически подхватывается `./run.py` для всех
+сервисов (`web`, `sub`, `arq_worker`, `node_client`) и MCP `test-postgresql` — и в основном checkout,
+и в любом `git worktree`. Отдельные временные контейнеры БД и ручной `ENV_FILE=...` больше не нужны.
 
 Примеры: `./run.py web tests/unit/test_jwt_factory.py -q`, `./run.py bot tests -q`,
 `./run.py node_client tests/unit -q -k test_connection`.

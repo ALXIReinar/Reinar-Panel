@@ -41,10 +41,16 @@ class Database:
         """Возвращает метаданные шаблона по имени."""
         return self._one(
             """
-            SELECT id, title, url_tmp, config2json_script, json2config_script, conf_converter_libs,
-                   sub_prepare_script, metrics_command
-            FROM proto_templates
-            WHERE title = %s
+            SELECT pt.id, pt.title, pt.url_tmp, pt.config2json_script, pt.json2config_script, pt.conf_converter_libs,
+                   pt.sub_prepare_script, pt.metrics_command,
+                   ARRAY(
+                       SELECT ext.flatten_array_cursor
+                       FROM templates_users_extractors AS ext
+                       WHERE ext.tmp_id = pt.id
+                       ORDER BY ext.id
+                   ) AS user_cursors
+            FROM proto_templates AS pt
+            WHERE pt.title = %s
             """,
             title,
         )

@@ -7,7 +7,7 @@ from asyncpg import create_pool
 from fastapi import FastAPI
 from redis.asyncio import Redis
 
-from node_client.template_runtime.client import TemplateClient
+from template_runner.client import TemplateClient
 from web.sub.api import main_router
 from web.sub.api.tg_routing import tg_router
 from web.sub.config_dir.config import (

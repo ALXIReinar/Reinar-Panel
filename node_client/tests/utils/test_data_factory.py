@@ -109,14 +109,17 @@ def create_user_injectors(
         # Дефолтный скрипт для xray/vless конфигов
         # Преобразует наш внутренний формат в формат ядра
         extractor_script = """
-def transform(user_obj):
-    '''Трансформирует суперобъект в объект для ядра xray/vless'''
-    return {
-        'id': user_obj.get('user_uuid', user_obj.get('id')),
-        'email': user_obj.get('email', 'test@test.com'),
-        'flow': user_obj.get('flow', 'xtls-rprx-vision'),
-        'level': user_obj.get('level', 0)
-    }
+def transform(users):
+    '''Трансформирует список суперобъектов в объекты для ядра xray/vless'''
+    return [
+        {
+            'id': user_obj.get('user_uuid', user_obj.get('id')),
+            'email': user_obj.get('email', 'test@test.com'),
+            'flow': user_obj.get('flow', 'xtls-rprx-vision'),
+            'level': user_obj.get('level', 0),
+        }
+        for user_obj in users
+    ]
 """
     return [{'flatten_array_cursor': flatten_array_cursor, 'extractor_script': extractor_script, 'libs': libs}]
 

@@ -7,6 +7,7 @@ import orjson
 from arq.connections import RedisSettings
 from asyncpg import Connection
 from dotenv import load_dotenv
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from web.arq_worker.utils.env_modes import AppMode
@@ -46,6 +47,8 @@ class Settings(BaseSettings):
     arq_job_timeout: int
     action_on_core_proto_limit: int
     node_client_command_timeout: int = os.getenv('NODE_CLIENT_COMMAND_TIMEOUT', 120)
+    # Интервал запуска traffic_sync_scheduler в секундах (по умолчанию 300 с = 5 мин; локально для sweep — 30 с).
+    metrics_sync_interval_seconds: int = Field(default=300, gt=0)
     model_config = SettingsConfigDict(extra='allow', env_file_encoding='utf-8')
 
 

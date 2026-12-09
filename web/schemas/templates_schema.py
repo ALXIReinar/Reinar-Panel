@@ -1,4 +1,4 @@
-from typing import Literal, Annotated  # noqa: I001
+from typing import Annotated, Literal
 
 from fastapi.params import Depends
 from pydantic import BaseModel, Field, field_validator
@@ -52,6 +52,14 @@ class UpdateTmpSchema(BaseModel):
     json2config_script: str | None | int = Field(0, description='Конвертер-скрпт из json-структуры в dict')
     conf_converter_libs: str | None | int = Field(0)
     cli_cmds: list[CommandUpdateItemSchema] | None = Field(None)
+    test_config_link: str | None = Field(
+        None,
+        description='Тестовая заготовка config_link для динамической проверки prepare_sub до регистрации локаций',
+    )
+    test_constant_node_data_obj: dict | None = Field(
+        None,
+        description='Тестовые константы виртуальной ноды (constant_node_data_obj) для проверки prepare_sub до регистрации локаций',
+    )
 
     @field_validator('url_tmp')
     @classmethod
@@ -92,11 +100,15 @@ class EditUserInjectorsSchema(BaseModel):
     user_injectors: list["UserInjector"] = Field(
         description='State инжекторов шаблона. Передавать Итоговое состояние ВСЕХ инжекторов, если произошло хотя бы одно изменение'
     )
+    test_constant_node_data_obj: dict | None = Field(
+        None,
+        description='Тестовые параметры виртуальной ноды (constant_node_data_obj) для проверки пакетного контракта экстракторов',
+    )
 
 
 class UserInjector(BaseModel):
     flatten_array_cursor: str = Field(max_length=1024)
-    extractor_script: str
+    extractor_script: str = Field(min_length=1, max_length=256 * 1024)
     libs: list[str] | str | None = Field(None, description='Требуемые библиотеки для подписки')
 
     @field_validator('libs', mode='after')
@@ -104,16 +116,4 @@ class UserInjector(BaseModel):
     def libs_validator(cls, v):
         if isinstance(v, list):
             return ','.join(v)
-        return v
-
-    @field_validator('extractor_script', mode='after')
-    @classmethod
-    def extractor_script_validator(cls, v):
-        # Проверяем что скрипт содержит def transform( и return, но НЕ содержит async
-        if 'def transform(' not in v or 'return' not in v:
-            raise ValueError(
-                'Extractor Script должен содержать функцию transform (def transform(user_obj):) с оператором return'
-            )
-        if 'async' in v:
-            raise ValueError('Extractor Script должен быть синхронным (не async)')
         return v

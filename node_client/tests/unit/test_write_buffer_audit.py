@@ -26,25 +26,31 @@ from node_client.tests.utils.test_data_factory import create_superuser_object  #
 
 # xray-vless extractor (simple)
 VLESS_EXTRACTOR_SCRIPT = """
-def transform(user_obj: dict) -> dict:
-    return {
-        "id": user_obj["user_uuid"],
-        "email": user_obj["user_sub_id"],
-        "flow": user_obj["flow"],
-        "level": user_obj.get("level", 0),
-    }
+def transform(users: list[dict]) -> list[dict]:
+    return [
+        {
+            "id": user_obj["user_uuid"],
+            "email": user_obj["user_sub_id"],
+            "flow": user_obj["flow"],
+            "level": user_obj.get("level", 0),
+        }
+        for user_obj in users
+    ]
 """
 
 # xray-shadowsocks extractor (with crypto)
 SHADOWSOCKS_EXTRACTOR_SCRIPT = """
-def transform(user_obj: dict) -> dict:
-    raw = uuid.UUID(user_obj['user_uuid']).bytes
-    final_bytes = hashlib.sha256(raw).digest()
-    user_psk = base64.b64encode(final_bytes).decode('utf-8')
-    return {
-        'password': user_psk,
-        'email': user_obj['user_sub_id'],
-    }
+def transform(users: list[dict]) -> list[dict]:
+    results = []
+    for user_obj in users:
+        raw = uuid.UUID(user_obj['user_uuid']).bytes
+        final_bytes = hashlib.sha256(raw).digest()
+        user_psk = base64.b64encode(final_bytes).decode('utf-8')
+        results.append({
+            'password': user_psk,
+            'email': user_obj['user_sub_id'],
+        })
+    return results
 """
 
 
@@ -123,7 +129,7 @@ async def registered_vless_node(buffer, tmp_path, vless_extractor):
         for i in range(1, 4)
     ]
     # Трансформируем в котлеты
-    cutlets = [vless_extractor(u) for u in superusers]
+    cutlets = vless_extractor(superusers)
     # Создаём конфиг ядра (с котлетами)
     config = {
         "log": {"loglevel": "warning"},
@@ -166,7 +172,7 @@ async def registered_shadowsocks_node(buffer, tmp_path, shadowsocks_extractor):
     # Создаём 2 суперобъекта
     superusers = [create_shadowsocks_superuser(user_uuid=str(uuid_lib.uuid4()), user_sub_id=i) for i in range(1, 3)]
     # Трансформируем в котлеты
-    cutlets = [shadowsocks_extractor(u) for u in superusers]
+    cutlets = shadowsocks_extractor(superusers)
     # Создаём конфиг
     config = {
         "inbounds": [
@@ -500,7 +506,7 @@ async def test_audit_multiple_injectors_all_pass(buffer, tmp_path, vless_extract
     # Создаём суперобъекты
     superusers = [create_vless_superuser(user_uuid=str(uuid_lib.uuid4()), user_sub_id=i) for i in range(1, 4)]
     # Котлеты
-    cutlets = [vless_extractor(u) for u in superusers]
+    cutlets = vless_extractor(superusers)
     # Конфиг с двумя inbound'ами (два массива клиентов)
     config = {
         "inbounds": [
@@ -567,7 +573,7 @@ async def test_audit_multiple_injectors_one_fails(buffer, tmp_path, vless_extrac
     config_path = tmp_path / "multi_fail_config.json"
     state_path = tmp_path / "multi_fail_config.json.state.json"
     superusers = [create_vless_superuser(user_uuid=str(uuid_lib.uuid4()), user_sub_id=i) for i in range(1, 3)]
-    cutlets = [vless_extractor(u) for u in superusers]
+    cutlets = vless_extractor(superusers)
     # Первый inbound - правильные котлеты
     # Второй inbound - чужие котлеты (расхождение)
     alien_cutlets = [

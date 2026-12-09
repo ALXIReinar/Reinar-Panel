@@ -4,11 +4,11 @@ import traceback
 from functools import lru_cache
 from typing import Literal
 
-from node_client.api.sandbox.ast_validator import SecurityError
-from node_client.api.sandbox.compiler import TemplateCompiler
 from node_client.api.sandbox.core_api import call_core_api
 from node_client.config import env
 from node_client.utils.logger_config import log_event
+from template_runner.ast_validator import SecurityError
+from template_runner.compiler import TemplateCompiler
 
 
 class HotReloadExecutor(TemplateCompiler):

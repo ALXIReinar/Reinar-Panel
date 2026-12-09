@@ -1,8 +1,0 @@
-**
-!template_runtime/
-!template_runtime/*.py
-!template_runtime/Dockerfile
-!api/
-!api/sandbox/
-!api/sandbox/compiler.py
-!api/sandbox/ast_validator.py

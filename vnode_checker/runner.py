@@ -207,7 +207,7 @@ class Runner:
                     (row for row in rows if row["id"] == installation.node_id and row["tmp_id"] == template["id"]), None
                 )
                 result["s1"] = run_s1(stand, self.client, entry, installation, node, template, rows)
-            result["versions"] = versions(stand, entry, template)
+            result["versions"] = versions(stand, entry, template, node=node)
             if node:
                 self._set_artifacts(result, node)
             critical = any(

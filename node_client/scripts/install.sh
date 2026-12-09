@@ -18,6 +18,7 @@ PYTHON_VERSION="3.12"
 UV_DIR="$INSTALL_DIR/uv"
 SERVICE_NAME="reinar-node"
 TEMPLATE_SERVICE_NAME="reinar-node-templates"
+DEFAULT_TEMPLATE_RUNNER_SOCKET="/run/reinar-template/runner.sock"
 
 echo -e "${BLUE}========================================${NC}"
 echo -e "${BLUE}  Reinar Node Client - Установка${NC}"
@@ -36,12 +37,13 @@ echo -e "${GREEN}✓${NC} Права root подтверждены"
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 
 NODE_CLIENT_DIR="$(dirname "$SCRIPT_DIR")"
+TEMPLATE_RUNNER_DIR="$(dirname "$NODE_CLIENT_DIR")/template_runner"
 
 
 # Проверка наличия необходимых файлов
 echo -e "\n${YELLOW}Проверка исходных файлов...${NC}"
 REQUIRED_FILES=("requirements.txt" "main.py" "config.py")
-REQUIRED_DIRS=("api" "schemas" "template_runtime")
+REQUIRED_DIRS=("api" "schemas")
 
 for file in "${REQUIRED_FILES[@]}"; do
     if [ ! -f "$NODE_CLIENT_DIR/$file" ]; then
@@ -59,7 +61,40 @@ for dir in "${REQUIRED_DIRS[@]}"; do
     fi
 done
 
+if [ ! -f "$TEMPLATE_RUNNER_DIR/server.py" ]; then
+    echo -e "${RED}✗${NC} Не найден пакет template_runner рядом с каталогом node_client/"
+    exit 1
+fi
+
 echo -e "${GREEN}✓${NC} Все необходимые файлы найдены"
+
+# Единый путь Unix-сокета для юнита исполнителя, .env.node.prod (нод-клиента) и проверки готовности.
+# Разрешаем и проверяем до любых изменений системы и остановки сервисов, чтобы ошибочный путь не оставил ноду выключенной.
+if [ -z "$TEMPLATE_RUNNER_SOCKET" ] && [ -f "$INSTALL_DIR/.env.node.prod" ]; then
+    TEMPLATE_RUNNER_SOCKET="$(grep -E '^TEMPLATE_RUNNER_SOCKET=' "$INSTALL_DIR/.env.node.prod" | tail -n 1 | cut -d= -f2- | sed -E "s/^[[:space:]]*['\"]?//; s/['\"]?[[:space:]]*$//" || true)"
+fi
+if [ -z "$TEMPLATE_RUNNER_SOCKET" ] && [ -f /etc/reinar-template-runner ]; then
+    TEMPLATE_RUNNER_SOCKET="$(grep -E '^TEMPLATE_RUNNER_SOCKET=' /etc/reinar-template-runner | tail -n 1 | cut -d= -f2- | sed -E "s/^[[:space:]]*['\"]?//; s/['\"]?[[:space:]]*$//" || true)"
+fi
+TEMPLATE_RUNNER_SOCKET="${TEMPLATE_RUNNER_SOCKET:-$DEFAULT_TEMPLATE_RUNNER_SOCKET}"
+if [[ "$TEMPLATE_RUNNER_SOCKET" == /var/run/* ]]; then
+    TEMPLATE_RUNNER_SOCKET="/run/${TEMPLATE_RUNNER_SOCKET#/var/run/}"
+fi
+if ! [[ "$TEMPLATE_RUNNER_SOCKET" =~ ^/run/reinar-template/([A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$ ]] \
+    || [[ "${TEMPLATE_RUNNER_SOCKET}/" == */./* ]] \
+    || [[ "${TEMPLATE_RUNNER_SOCKET}/" == */../* ]]; then
+    echo -e "${RED}✗${NC} Некорректный путь TEMPLATE_RUNNER_SOCKET: '${TEMPLATE_RUNNER_SOCKET}'"
+    echo -e "${YELLOW}  Поддерживаются только пути в зарезервированном каталоге /run/reinar-template/ (RuntimeDirectory для DynamicUser), например ${DEFAULT_TEMPLATE_RUNNER_SOCKET}${NC}"
+    exit 1
+fi
+SOCKET_DIR="$(dirname "$TEMPLATE_RUNNER_SOCKET")"
+PROXY_SOCKET_EXAMPLE="${SOCKET_DIR}/core-0123456789abcdef.sock"
+if [ "${#TEMPLATE_RUNNER_SOCKET}" -gt 107 ] || [ "${#PROXY_SOCKET_EXAMPLE}" -gt 107 ]; then
+    echo -e "${RED}✗${NC} Слишком длинный путь сокета (лимит AF_UNIX — 107 байт; runner=${#TEMPLATE_RUNNER_SOCKET}, прокси ядра=${#PROXY_SOCKET_EXAMPLE}): '${TEMPLATE_RUNNER_SOCKET}'"
+    exit 1
+fi
+RUNTIME_DIR_NAME="${SOCKET_DIR#/run/}"
+echo -e "${GREEN}✓${NC} Сокет исполнителя шаблонов: ${TEMPLATE_RUNNER_SOCKET}"
 
 if [ -z "$CI" ]; then
     echo -e "\nОбновление системы"
@@ -165,12 +200,15 @@ while ! [[ "$ADMIN_PANEL_PORT" =~ ^[0-9]+$ ]] || [ "$ADMIN_PANEL_PORT" -lt 1 ] |
 done
 echo -e "${GREEN}✓${NC} Порт админки: $ADMIN_PANEL_PORT"
 
-# Остановка существующего сервиса если запущен
-if systemctl is-active --quiet $SERVICE_NAME; then
-    echo -e "\n${YELLOW}Остановка существующего сервиса...${NC}"
-    systemctl stop $SERVICE_NAME
-    echo -e "${GREEN}✓${NC} Сервис остановлен"
-fi
+# Остановка существующих сервисов перед обновлением кода и виртуального окружения
+for unit in "$SERVICE_NAME" "$TEMPLATE_SERVICE_NAME"; do
+    unit_state="$(systemctl is-active "$unit" 2>/dev/null || true)"
+    if [ -n "$unit_state" ] && [ "$unit_state" != "inactive" ] && [ "$unit_state" != "unknown" ] && [ "$unit_state" != "not-found" ]; then
+        echo -e "\n${YELLOW}Остановка существующего сервиса ${unit}...${NC}"
+        systemctl stop "$unit"
+        echo -e "${GREEN}✓${NC} Сервис ${unit} остановлен"
+    fi
+done
 
 # Создание директории установки
 echo -e "\n${YELLOW}Создание директории ${INSTALL_DIR}...${NC}"
@@ -180,9 +218,18 @@ echo -e "${GREEN}✓${NC} Директория создана"
 # Копирование файлов
 echo -e "\n${YELLOW}Копирование файлов приложения...${NC}"
 
-# Копируем папку node_client как пакет
-mkdir -p $INSTALL_DIR/node_client
-cp -r $NODE_CLIENT_DIR/* $INSTALL_DIR/node_client
+# Копируем папку node_client и пакет template_runner, удаляя устаревшие модули прежней установки
+if [ "$NODE_CLIENT_DIR" != "$INSTALL_DIR/node_client" ]; then
+    rm -rf "$INSTALL_DIR/node_client/template_runtime"
+    rm -f "$INSTALL_DIR/node_client/api/sandbox/ast_validator.py" "$INSTALL_DIR/node_client/api/sandbox/compiler.py"
+    mkdir -p "$INSTALL_DIR/node_client"
+    cp -r "$NODE_CLIENT_DIR"/* "$INSTALL_DIR/node_client"
+fi
+if [ "$TEMPLATE_RUNNER_DIR" != "$INSTALL_DIR/template_runner" ]; then
+    rm -rf "$INSTALL_DIR/template_runner"
+    mkdir -p "$INSTALL_DIR/template_runner"
+    install -m 0644 "$TEMPLATE_RUNNER_DIR/"*.py "$INSTALL_DIR/template_runner/"
+fi
 
 
 echo -e "${GREEN}✓${NC} Файлы скопированы"
@@ -214,7 +261,11 @@ echo -e "${GREEN}✓${NC} Зависимости установлены"
 
 # Сервис работает от root — владельцем кода тоже должен быть root, иначе другой пользователь
 # мог бы подменить код, который исполняется с правами root
-chown -R root:root $INSTALL_DIR
+chown -R root:root "$INSTALL_DIR"
+# Непривилегированный reinar-node-templates (DynamicUser=true) должен читать venv, Python и template_runner
+# даже при строгой umask 077 у root. Файл .env.node.prod оставляем доступным только root.
+chmod a+rx "$INSTALL_BASE" "$INSTALL_DIR" "$UV_DIR"
+chmod -R a+rX "$INSTALL_DIR/venv" "$UV_DIR/python" "$INSTALL_DIR/template_runner"
 
 # Создание .env файла если его нет
 if [ ! -f "$INSTALL_DIR/.env.node.prod" ]; then
@@ -230,6 +281,9 @@ PYTHONUNBUFFERED=1
 # Write Buffer Settings (батчинг записи конфигов)
 WRITE_BUFFER_INTERVAL=10
 WRITE_BUFFER_SIZE=5
+
+# Сокет изолированного исполнителя шаблонов
+TEMPLATE_RUNNER_SOCKET=${TEMPLATE_RUNNER_SOCKET}
 
 # Приватный IP и порт админ-панели
 ADMIN_PANEL_PRIVATE_IP=${ADMIN_PANEL_PRIVATE_IP}
@@ -274,9 +328,17 @@ else
         echo "WRITE_BUFFER_INTERVAL=10" >> $INSTALL_DIR/.env.node.prod
         echo "WRITE_BUFFER_SIZE=5" >> $INSTALL_DIR/.env.node.prod
     fi
+
+    # Синхронизируем путь сокета исполнителя с юнитом reinar-node-templates и проверкой готовности
+    if grep -q "^TEMPLATE_RUNNER_SOCKET=" "$INSTALL_DIR/.env.node.prod"; then
+        sed -i "s|^TEMPLATE_RUNNER_SOCKET=.*|TEMPLATE_RUNNER_SOCKET=$TEMPLATE_RUNNER_SOCKET|" "$INSTALL_DIR/.env.node.prod"
+    else
+        echo "TEMPLATE_RUNNER_SOCKET=$TEMPLATE_RUNNER_SOCKET" >> "$INSTALL_DIR/.env.node.prod"
+    fi
     
     echo -e "${GREEN}✓${NC} Конфигурация обновлена"
 fi
+chmod 0600 "$INSTALL_DIR/.env.node.prod"
 
 # Создание systemd unit
 echo -e "\n${YELLOW}Создание systemd service...${NC}"
@@ -289,13 +351,13 @@ PartOf=$SERVICE_NAME.service
 Type=notify
 NotifyAccess=main
 DynamicUser=true
-RuntimeDirectory=reinar-template
+RuntimeDirectory=$RUNTIME_DIR_NAME
 RuntimeDirectoryMode=0750
 WorkingDirectory=$INSTALL_DIR
 Environment="PYTHONPATH=$INSTALL_DIR"
 Environment="PYTHONDONTWRITEBYTECODE=1"
 EnvironmentFile=-/etc/reinar-template-runner
-ExecStart=$INSTALL_DIR/venv/bin/python -m node_client.template_runtime.server --socket /run/reinar-template/runner.sock --allow yaml --allow secrets --allow hashlib --allow uuid --allow base64 --allow ipaddress --allow cryptography --allow grpc --allow xtlsapi --allow google --allow time \$TEMPLATE_RUNNER_EXTRA_ARGS
+ExecStart=$INSTALL_DIR/venv/bin/python -m template_runner.server --allow yaml --allow secrets --allow hashlib --allow uuid --allow base64 --allow ipaddress --allow cryptography --allow grpc --allow xtlsapi --allow google --allow time \$TEMPLATE_RUNNER_EXTRA_ARGS --socket "$TEMPLATE_RUNNER_SOCKET"
 PrivateNetwork=true
 PrivateTmp=true
 PrivateDevices=true
@@ -305,7 +367,7 @@ NoNewPrivileges=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=true
 TemporaryFileSystem=/opt/reinar_panel:ro
-BindReadOnlyPaths=$INSTALL_DIR/venv $UV_DIR/python $INSTALL_DIR/node_client/template_runtime $INSTALL_DIR/node_client/api/sandbox
+BindReadOnlyPaths=$INSTALL_DIR/venv $UV_DIR/python $INSTALL_DIR/template_runner
 MemoryMax=256M
 TasksMax=96
 Restart=on-failure
@@ -349,25 +411,49 @@ echo -e "\n${YELLOW}Включение автозапуска...${NC}"
 systemctl enable $SERVICE_NAME
 echo -e "${GREEN}✓${NC} Автозапуск включен"
 
-# Запуск сервиса
-echo -e "\n${YELLOW}Запуск сервиса...${NC}"
-systemctl start $SERVICE_NAME
-sleep 3
+# Перезапуск сервисов с новыми unit-файлами и кодом (restart заменяет работающие процессы при обновлении)
+echo -e "\n${YELLOW}Перезапуск сервисов ${TEMPLATE_SERVICE_NAME} и ${SERVICE_NAME}...${NC}"
+START_OK=true
+if ! systemctl restart "$TEMPLATE_SERVICE_NAME" "$SERVICE_NAME"; then
+    START_OK=false
+fi
 
-# Проверка статуса с выводом логов при ошибке
-if systemctl is-active --quiet $SERVICE_NAME; then
-    echo -e "${GREEN}✓${NC} Сервис успешно запущен"
+if [ "$START_OK" = true ]; then
+    sleep 3
+fi
+
+# Проверка готовности нового исполнителя шаблонов и нод-клиента
+RUNNER_READY=false
+if [ "$START_OK" = true ] && systemctl is-active --quiet "$TEMPLATE_SERVICE_NAME"; then
+    echo -e "${YELLOW}Проверка готовности исполнителя шаблонов (${TEMPLATE_RUNNER_SOCKET})...${NC}"
+    for _ in 1 2 3 4 5; do
+        if PYTHONPATH="$INSTALL_DIR" "$INSTALL_DIR/venv/bin/python" -B -m template_runner.client --check "$TEMPLATE_RUNNER_SOCKET"; then
+            RUNNER_READY=true
+            break
+        fi
+        sleep 1
+    done
+fi
+
+# Проверка статуса с выводом логов обоих сервисов при ошибке
+if [ "$START_OK" = true ] && [ "$RUNNER_READY" = true ] && systemctl is-active --quiet "$TEMPLATE_SERVICE_NAME" && systemctl is-active --quiet "$SERVICE_NAME"; then
+    echo -e "${GREEN}✓${NC} Исполнитель шаблонов и сервис нод-клиента успешно запущены"
 else
-    echo -e "${RED}✗${NC} Ошибка запуска сервиса"
-    echo -e "\n${RED}========== Логи сервиса (последние 50 строк) ==========${NC}"
-    journalctl -u $SERVICE_NAME -n 50 --no-pager || true
-    echo -e "\n${RED}========== Статус сервиса ==========${NC}"
-    systemctl status $SERVICE_NAME --no-pager || true
+    echo -e "${RED}✗${NC} Ошибка запуска сервисов"
+    echo -e "\n${RED}========== Логи ${TEMPLATE_SERVICE_NAME} (последние 50 строк) ==========${NC}"
+    journalctl -u "$TEMPLATE_SERVICE_NAME" -n 50 --no-pager || true
+    echo -e "\n${RED}========== Статус ${TEMPLATE_SERVICE_NAME} ==========${NC}"
+    systemctl status "$TEMPLATE_SERVICE_NAME" --no-pager || true
+    echo -e "\n${RED}========== Логи ${SERVICE_NAME} (последние 50 строк) ==========${NC}"
+    journalctl -u "$SERVICE_NAME" -n 50 --no-pager || true
+    echo -e "\n${RED}========== Статус ${SERVICE_NAME} ==========${NC}"
+    systemctl status "$SERVICE_NAME" --no-pager || true
     echo -e "\n${BLUE}========== Конфигурация .env.node.prod ==========${NC}"
-    cat $INSTALL_DIR/.env.node.prod || true
+    cat "$INSTALL_DIR/.env.node.prod" || true
     echo -e "\n${BLUE}========== Структура $INSTALL_DIR ==========${NC}"
-    ls -la $INSTALL_DIR/ || true
-    ls -la $INSTALL_DIR/node_client/ || true
+    ls -la "$INSTALL_DIR/" || true
+    ls -la "$INSTALL_DIR/node_client/" || true
+    ls -la "$INSTALL_DIR/template_runner/" || true
     exit 1
 fi
 

@@ -1,12 +1,12 @@
 # Dev-надстройка над docker-compose.admin.yml: код сервисов монтируется с диска, образ нужен только ради зависимостей
 # (пересборка — лишь при смене requirements.txt). Для локальной разработки и дев-стенда; на проде НЕ использовать.
 #
-# Запуск (из каталога web/):
+# Запуск (из каталога web/; при добавлении сервисов/томов вроде template-runner сначала up -d):
 #   docker compose -f docker-compose.admin.yml -f docker-compose.admin.dev.yml up -d
-# Применить изменения кода:
-#   docker compose -f docker-compose.admin.yml -f docker-compose.admin.dev.yml restart web-service arq-sub-worker
-# Пересобрать образ после смены requirements.txt (только админку, без Caddy):
-#   docker compose -f docker-compose.admin.yml -f docker-compose.admin.dev.yml build web-db-migrations
+# Применить изменения кода web/ и template_runner/:
+#   docker compose -f docker-compose.admin.yml -f docker-compose.admin.dev.yml restart web-service arq-sub-worker template-runner
+# Пересобрать образы после смены requirements.txt или зависимостей template_runner (без Caddy):
+#   docker compose -f docker-compose.admin.yml -f docker-compose.admin.dev.yml build web-db-migrations template-runner
 # Миграции и сид:
 #   docker compose -f docker-compose.admin.yml -f docker-compose.admin.dev.yml run --rm web-db-migrations
 #
@@ -16,11 +16,17 @@ services:
   web-service:
     volumes:
       - .:/app/web
+      - ../template_runner:/app/template_runner:ro
+
+  template-runner:
+    volumes:
+      - ../template_runner:/app/template_runner:ro
 
   web-db-migrations:
     volumes:
       # Не :ro — web/config_dir/config.py при импорте создаёт web_logs
       - .:/app/web
+      - ../template_runner:/app/template_runner:ro
 
   arq-sub-worker:
     volumes:

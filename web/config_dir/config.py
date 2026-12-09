@@ -112,6 +112,10 @@ class Settings(BaseSettings):
     lru_cache_max_size: int = os.getenv("LRU_CACHE_MAX_SIZE", 1000)
     template_runner_socket: str = "/run/reinar-template/runner.sock"
     template_runner_deadline_seconds: float = Field(default=3, gt=0)
+    # Необязательные настройки политики библиотек сервиса подписок:
+    # путь к Unix-сокету исполнителя sub или явный список разрешённых пакетов через запятую.
+    sub_template_runner_socket: str | None = None
+    sub_template_allowed_libs: str | None = None
 
     @field_validator('allowed_ips', 'trusted_proxies', mode='before')
     @classmethod

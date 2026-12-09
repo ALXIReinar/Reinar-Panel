@@ -8,7 +8,7 @@ from jinja2 import Template
 
 from vnode_checker.amneziawg import profile_checks
 from vnode_checker.db import Row
-from vnode_checker.isolation import Stand, unit_name
+from vnode_checker.isolation import Stand, stability_window, unit_name
 from vnode_checker.node_config import NodeConfig, leaves
 from vnode_checker.stage_s1 import check, stage
 from vnode_checker.sub_service import SubService
@@ -110,10 +110,51 @@ def structural_checks(link: str, port: int, hop_range: tuple[int, int] | None = 
     return checks
 
 
+def _wait_config_applied(
+    stand: Stand,
+    config: NodeConfig,
+    unit: str,
+    node: Row,
+    subscription: Row,
+    before_pid: str | None,
+    already_present: bool,
+    deadline: float,
+    timeout: int,
+) -> tuple[bool, str]:
+    restarts_core = "restart" in (node.get("reload_core_command") or "")
+    has_revision = config.has_subscription_revision(subscription)
+    if not restarts_core and not has_revision:
+        return True, "Ожидание перезапуска не требуется"
+    while True:
+        state = stand.os.show(unit, "ActiveState", "MainPID")
+        active_state = state.get("ActiveState")
+        if active_state == "failed":
+            return False, "Unit перешёл в состояние failed во время применения конфига"
+        has_revision = config.has_subscription_revision(subscription)
+        if has_revision:
+            applied = config.versioned_addition_applied(subscription) and active_state == "active"
+        else:
+            current_pid = state.get("MainPID")
+            pid_ok = (
+                bool(current_pid)
+                and current_pid != "0"
+                and (already_present or not before_pid or before_pid == "0" or current_pid != before_pid)
+            )
+            applied = active_state == "active" and pid_ok
+        if applied:
+            return True, "Конфиг применён ядром"
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False, f"Применение конфига ядром не подтверждено за {timeout} с"
+        # Конфиг уже записан на диск; ждём завершения штатного рестарта ядра перед окном стабильности.
+        time.sleep(min(0.25, remaining))
+
+
 def run_s15(stand: Stand, service: SubService, node: Row, template: Row, subscription: Row) -> dict:
     unit = unit_name(node)
     node_id = node["id"]
     config = NodeConfig(node, template)
+    already_present = config.wait_user(subscription, True, 0)[0] is not None
     before = stand.os.show(unit, "MainPID").get("MainPID")
     stand.panel.set_visible(node_id, True)
     stand.panel.add_vnode(stand.cfg.test_sub_plan_id, node_id)
@@ -138,6 +179,16 @@ def run_s15(stand: Stand, service: SubService, node: Row, template: Row, subscri
     }
     if data is None:
         return result | stage(checks)
+    if not config.is_awg:
+        applied, apply_detail = _wait_config_applied(
+            stand, config, unit, node, subscription, before, already_present, deadline, timeout
+        )
+        if not applied:
+            checks.append(check("core_after_bind", False, apply_detail))
+        else:
+            stable, evidence = stand.os.stable(unit, stability_window(stand.cfg))
+            checks.append(check("core_after_bind", stable, evidence))
+            result["main_pid_after"] = evidence["after"].get("MainPID")
     if config.is_awg:
         peer = config.awg_peer(data, subscription["id"])
         if peer is None:

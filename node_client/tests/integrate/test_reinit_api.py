@@ -32,7 +32,9 @@ async def test_reinit_broken_node_keeps_old_metadata(client_with_real_buffer, fa
     old_meta_1 = fast_buffer.node_metadata[1]
     old_meta_2 = fast_buffer.node_metadata[2]
 
-    new_1 = make_item(tmp_path, 1, extractor_script="def transform(user_obj):\n    return {'changed': True}\n")
+    new_1 = make_item(
+        tmp_path, 1, extractor_script="def transform(users):\n    return [{'changed': True} for _ in users]\n"
+    )
     broken_2 = make_item(tmp_path, 2, extractor_script=BROKEN_EXTRACTOR)
 
     with patch.object(fast_buffer, "fetch_startup_data", startup_answer([new_1, broken_2])):
@@ -70,7 +72,9 @@ async def test_reinit_success_keeps_users_and_local_state(client_with_real_buffe
     old_meta = fast_buffer.node_metadata[1]
     old_worker = fast_buffer.worker_tasks[1]
 
-    new_1 = make_item(tmp_path, 1, extractor_script="def transform(user_obj):\n    return {'changed': True}\n")
+    new_1 = make_item(
+        tmp_path, 1, extractor_script="def transform(users):\n    return [{'changed': True} for _ in users]\n"
+    )
     with patch.object(fast_buffer, "fetch_startup_data", startup_answer([new_1])):
         resp = await client_with_real_buffer.post(REINIT_URL, json={"node_proto_ids": [1]})
 

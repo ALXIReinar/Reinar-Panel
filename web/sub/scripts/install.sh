@@ -13,6 +13,9 @@ NC='\033[0m' # No Color
 INSTALL_BASE="/opt/reinar_panel"
 INSTALL_DIR="$INSTALL_BASE/web"
 SUB_DIR="$INSTALL_DIR/sub"
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+TEMPLATE_SRC="$(dirname "$(dirname "$(dirname "$SCRIPT_DIR")")")/template_runner"
+TEMPLATE_INSTALL="$INSTALL_BASE/template_runner"
 
 echo -e "${BLUE}========================================${NC}"
 echo -e "${BLUE}  VPN Sub Service - Установка${NC}"
@@ -620,6 +623,16 @@ if [ "$DEPLOYMENT_MODE" = "shared" ]; then
     cat "$ENV_SUB_FILE" || echo -e "${RED}Файл $ENV_SUB_FILE не найден${NC}"
     
     echo -e "\n${YELLOW}Проверка завершена. Продолжаем запуск Sub Service...${NC}"
+fi
+
+# Подготовка кода исполнителя шаблонов для сборки контейнеров sub-service и template-runner
+if [ -f "$TEMPLATE_SRC/Dockerfile" ] && [ "$TEMPLATE_SRC" != "$TEMPLATE_INSTALL" ]; then
+    install -d "$TEMPLATE_INSTALL"
+    install -m 0644 "$TEMPLATE_SRC/.dockerignore" "$TEMPLATE_INSTALL/.dockerignore"
+    install -m 0644 "$TEMPLATE_SRC/"*.py "$TEMPLATE_SRC/Dockerfile" "$TEMPLATE_INSTALL/"
+elif [ ! -f "$TEMPLATE_INSTALL/Dockerfile" ]; then
+    echo -e "${RED}✗${NC} Не найден код template_runner ($TEMPLATE_SRC или $TEMPLATE_INSTALL)"
+    exit 1
 fi
 
 # Перезапуск Docker Compose

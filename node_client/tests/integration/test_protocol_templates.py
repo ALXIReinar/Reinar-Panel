@@ -713,7 +713,7 @@ async def test_template_metrics_parsing(protocol_templates_with_extractors, use_
             else:
                 # AWG - уже строка
                 raw_metrics_str = raw_metrics_data
-            if core_type in (*XRAY_LIKE_CORES, 'amneziawg'):
+            if core_type in (*XRAY_LIKE_CORES, 'amneziawg', 'hysteria'):
                 # Первый опрос задаёт точку отсчёта. Начинаем с пустого ответа ядра.
                 empty = sample_metrics['empty']
                 success, _ = await HotReloadExecutor.execute_action_script(
@@ -1238,7 +1238,7 @@ def test_amneziawg_seed_writes_native_peer_config(seed_proto_templates, family, 
         load = HotReloadExecutor.get_compiled_func(
             template['config2json_script'], 'config2json', template['conf_converter_libs']
         )
-        peer = transform(user)
+        [peer] = transform([user])
         config = dump({'Peers': [peer]}).decode()
 
         assert f'AllowedIPs = {expected_allowed_ips}' in config.splitlines(), template['title']
@@ -1288,7 +1288,7 @@ async def test_singbox_seed_metrics_use_user_counters_and_string_ids(singbox_see
             transform = HotReloadExecutor.get_compiled_func(
                 extractor['extractor_script'], 'transform', extractor['libs']
             )
-            assert transform({'user_sub_id': 7001}) == '7001', title
+            assert transform([{'user_sub_id': 7001}]) == ['7001'], title
 
             success, raw = await HotReloadExecutor.execute_action_script(
                 script=template['api_metrics_script'],
@@ -1320,7 +1320,7 @@ def test_singbox_seed_vless_reality_flow_matches_subscription(singbox_seed_templ
 
     link = parse_qs(urlsplit(template['url_tmp']).query)
     assert 'flow' not in link
-    assert 'flow' not in transform(user)
+    assert 'flow' not in transform([user])[0]
     assert 'flow' not in template['constant_user_data_obj']
 
 

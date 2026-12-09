@@ -1,7 +1,23 @@
 # Продовый compose админки: код сервисов — только из образа (Dockerfile: COPY . /app/web/), после изменения кода
-# нужна пересборка образа админки и пересоздание контейнеров:
-#   docker compose -f docker-compose.admin.yml build web-db-migrations && docker compose -f docker-compose.admin.yml up -d
-# `up -d --build` без имени сервиса пересобирает и Caddy — он нужен только после правки Dockerfile.caddy
+# в рамках текущего пакетного контракта нужна пересборка образов админки и IPC-исполнителя и пересоздание контейнеров:
+#   docker compose -f docker-compose.admin.yml build web-db-migrations template-runner && docker compose -f docker-compose.admin.yml up -d
+#
+# ВАЖНО — порядок обновления при переходе на пакетный формат шаблонов (без legacy-фолбэка):
+# сид web-db-migrations сразу заменяет скрипты в общей БД, поэтому старые sub и node_client нельзя оставлять
+# работающими поверх обновлённой БД:
+#   1. Собрать новые образы админки (build web-db-migrations template-runner) и sub (web/sub: build sub-service template-runner)
+#   2. Остановить старых потребителей: docker compose -f web/sub/docker-compose.yml stop sub-service template-runner
+#      (и не запускать реинициализацию старых нод до их обновления)
+#   3. Поднять новые IPC-исполнители отдельно от потребителей:
+#      docker compose -f docker-compose.admin.yml up -d --no-deps template-runner
+#      docker compose -f web/sub/docker-compose.yml up -d --no-deps template-runner
+#   4. Проверить пользовательские шаблоны на новых исполнителях (CLI проверяет совместимость через check_ready()):
+#      python -m web.db.verify_batch_contracts --pre-seed --sub-socket <sub.sock> --node-socket <node.sock>
+#   5. Применить миграции/сид и поднять обновлённую админку: docker compose -f docker-compose.admin.yml up -d
+#   6. Запустить обновлённый sub (docker compose -f web/sub/docker-compose.yml up -d) и обновить ноды
+#      (node_client/scripts/install.sh перезапускает reinar-node-templates и reinar-node и проверяет пакетный контракт)
+#
+# `up -d --build` без имён сервисов пересобирает и Caddy — он нужен только после правки Dockerfile.caddy
 # Для разработки и дев-стенда — надстройка docker-compose.admin.dev.yml (код с диска, без пересборок)
 name: reinar_panel_admin
 
@@ -76,9 +92,9 @@ services:
 
   template-runner:
     build:
-      context: ../node_client
-      dockerfile: template_runtime/Dockerfile
-    command: ["--allow", "yaml", "--allow", "secrets"]
+      context: ../template_runner
+      dockerfile: Dockerfile
+    command: ["--allow", "yaml", "--allow", "secrets", "--allow", "base64", "--allow", "urllib", "--allow", "cryptography", "--allow", "hashlib", "--allow", "ipaddress", "--allow", "uuid", "--allow", "ast", "--allow", "random", "--allow", "time"]
     network_mode: none
     read_only: true
     cap_drop: [ALL]
@@ -90,9 +106,9 @@ services:
     volumes:
       - template_socket:/run/reinar-template
     healthcheck:
-      test: ["CMD", "test", "-S", "/run/reinar-template/runner.sock"]
+      test: ["CMD", "python", "-B", "-m", "template_runner.client", "--check", "/run/reinar-template/runner.sock"]
       interval: 3s
-      timeout: 2s
+      timeout: 5s
       retries: 10
 
   web-db-migrations:
@@ -101,7 +117,7 @@ services:
       dockerfile: Dockerfile
       target: with-template-client
       additional_contexts:
-        template_code: ../node_client
+        template_code: ../template_runner
     command: sh -c "alembic -c web/alembic.ini upgrade head && python web/db/seed_data.py"
     image: reinar_panel/web_service:latest
     container_name: web-db-migrations

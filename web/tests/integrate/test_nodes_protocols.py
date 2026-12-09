@@ -5,8 +5,8 @@
 
 import pytest
 
-from node_client.template_runtime.client import TemplateClient
-from node_client.template_runtime.server import TemplateServer
+from template_runner.client import TemplateClient
+from template_runner.server import TemplateServer
 from web.tests.conftest import FakeAiohttpSession
 
 

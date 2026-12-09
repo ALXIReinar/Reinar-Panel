@@ -5,7 +5,6 @@ name: test_reinar_panel_sub
 services:
   pg_db:
     image: postgres:16
-    container_name: pg_db
     environment:
       - POSTGRES_USER=${PG_ADMIN}
       - POSTGRES_PASSWORD=${PG_ADMIN_PASSWORD}
@@ -25,7 +24,6 @@ services:
 
   redis:
     image: redis:7.2-alpine
-    container_name: redis
     command:
       - redis-server
       - --requirepass
@@ -45,7 +43,6 @@ services:
       sh -c "alembic -c web/alembic.ini upgrade head &&
              python web/db/seed_data.py &&
              python -m pytest web/sub/tests -v"
-    container_name: test_sub-service
     network_mode: host
     depends_on:
       pg_db:

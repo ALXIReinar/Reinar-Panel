@@ -44,8 +44,8 @@ class ProtoTemplatesQueries:
         tmps = await self.conn.fetch(query, *params)
         return tmps
 
-    async def get_by_id(self, tmp_id: int):
-        """Получить шаблон по ID с привязанными"""
+    async def get_by_id(self, tmp_id: int, *, for_update: bool = False):
+        """Возвращает шаблон с инжекторами. По запросу блокирует строку шаблона до конца транзакции."""
         template_query = """
         WITH user_injectors AS (
             SELECT tmp_id, 
@@ -71,6 +71,8 @@ class ProtoTemplatesQueries:
         WHERE pt.id = $1
         """  # noqa: W291, W293
 
+        if for_update:
+            template_query += "FOR UPDATE OF pt"
         template = await self.conn.fetchrow(template_query, tmp_id)
         if not template:
             return None
@@ -102,11 +104,11 @@ class ProtoTemplatesQueries:
         url_tmp: str | None,
         required_user_data_obj: dict | None,
         constant_user_data_obj: dict | None,
-        proto_python_lib: str | None,
-        sub_prepare_script: str | None,
-        sub_required_libs: str | None,
-        api_bulk_delete_user_script: str | None,
-        api_bulk_add_user_script: str | None,
+        proto_python_lib: str | int | None,
+        sub_prepare_script: str | int | None,
+        sub_required_libs: str | int | None,
+        api_bulk_delete_user_script: str | int | None,
+        api_bulk_add_user_script: str | int | None,
         metrics_parser_code: str | None,
         metrics_command: str | None,
         bulk_delete_script_custom_params: dict | None,
@@ -292,3 +294,58 @@ class ProtoTemplatesQueries:
             return True
         except ForeignKeyViolationError:
             return False
+
+    async def get_registered_node_constants(self, tmp_id: int) -> list[dict]:
+        """Возвращает constant_node_data_obj всех зарегистрированных виртуальных нод шаблона."""
+        query = """
+        SELECT constant_node_data_obj
+        FROM nodes_protocols
+        WHERE tmp_id = $1 AND reg_status = 2
+        ORDER BY id
+        """
+        rows = await self.conn.fetch(query, tmp_id)
+        return [row['constant_node_data_obj'] or {} for row in rows]
+
+    async def get_registered_subscription_locations(self, tmp_id: int):
+        """Возвращает сохранённые локации шаблона с видимостью и привязкой к тарифам для пачек выдачи подписки."""
+        query = """
+        SELECT np.id, np.tmp_id, np.config_link, np.constant_node_data_obj,
+               COALESCE(np.sub_node_address, n.ip) AS node_address, np.title,
+               np.user_visible, n.is_active AS node_is_active, vsp.sub_plan_id
+        FROM nodes_protocols np
+        JOIN nodes n ON n.id = np.node_id
+        LEFT JOIN vnodes_sub_plans vsp ON vsp.node_proto_id = np.id
+        WHERE np.tmp_id = $1 AND np.reg_status = 2
+        ORDER BY vsp.sub_plan_id NULLS LAST, np.id
+        """
+        return await self.conn.fetch(query, tmp_id)
+
+    async def get_peer_plan_locations(self, tmp_id: int, plan_ids: list[int], script: str, libs: str | None):
+        """Возвращает видимые локации других шаблонов в тех же тарифах с тем же (sub_prepare_script, sub_required_libs)."""
+        if not plan_ids:
+            return []
+        query = """
+        SELECT np.id, np.tmp_id, np.config_link, np.constant_node_data_obj,
+               COALESCE(np.sub_node_address, n.ip) AS node_address, np.title,
+               vsp.sub_plan_id, pt.required_user_data_obj, pt.constant_user_data_obj
+        FROM vnodes_sub_plans vsp
+        JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.user_visible = true
+        JOIN nodes n ON n.id = np.node_id AND n.is_active = true
+        JOIN proto_templates pt ON pt.id = np.tmp_id
+        WHERE vsp.sub_plan_id = ANY($2::int[])
+          AND pt.id <> $1
+          AND pt.sub_prepare_script = $3
+          AND pt.sub_required_libs IS NOT DISTINCT FROM $4
+        ORDER BY vsp.sub_plan_id, np.id
+        """
+        return await self.conn.fetch(query, tmp_id, plan_ids, script, libs)
+
+    async def get_registered_runner_nodes(self, tmp_id: int):
+        """Возвращает физические ноды, исполняющие экстракторы шаблона."""
+        query = """
+        SELECT DISTINCT n.private_ip, n.api_port
+        FROM nodes_protocols np
+        JOIN nodes n ON n.id = np.node_id
+        WHERE np.tmp_id = $1 AND np.reg_status = 2
+        """
+        return await self.conn.fetch(query, tmp_id)

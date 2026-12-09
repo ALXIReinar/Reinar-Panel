@@ -38,8 +38,8 @@ echo -e "${GREEN}✓${NC} OpenSSL найден: $(openssl version)"
 SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 # Скрипт находится в web/scripts/, поднимаемся на уровень выше в web/
 WEB_DIR="$(dirname "$SCRIPT_DIR")"
-TEMPLATE_SRC="$(dirname "$WEB_DIR")/node_client"
-TEMPLATE_INSTALL="$INSTALL_BASE/node_client"
+TEMPLATE_SRC="$(dirname "$WEB_DIR")/template_runner"
+TEMPLATE_INSTALL="$INSTALL_BASE/template_runner"
 
 # Проверка наличия необходимых файлов
 echo -e "\n${YELLOW}Проверка исходных файлов...${NC}"
@@ -62,7 +62,7 @@ for dir in "${REQUIRED_DIRS[@]}"; do
     fi
 done
 
-if [ ! -f "$TEMPLATE_SRC/template_runtime/Dockerfile" ] || [ ! -f "$TEMPLATE_SRC/.dockerignore" ]; then
+if [ ! -f "$TEMPLATE_SRC/Dockerfile" ] || [ ! -f "$TEMPLATE_SRC/.dockerignore" ]; then
     echo -e "${RED}✗${NC} Не найден код исполнителя шаблонов рядом с каталогом web/"
     exit 1
 fi
@@ -272,12 +272,9 @@ echo -e "\n${YELLOW}Копирование файлов приложения...$
 cp -r "$WEB_DIR"/* "$INSTALL_DIR/" 2>/dev/null || true
 
 if [ "$TEMPLATE_SRC" != "$TEMPLATE_INSTALL" ]; then
-    install -d "$TEMPLATE_INSTALL/template_runtime" "$TEMPLATE_INSTALL/api/sandbox"
+    install -d "$TEMPLATE_INSTALL"
     install -m 0644 "$TEMPLATE_SRC/.dockerignore" "$TEMPLATE_INSTALL/.dockerignore"
-    install -m 0644 "$TEMPLATE_SRC/template_runtime/"*.py "$TEMPLATE_SRC/template_runtime/Dockerfile" \
-        "$TEMPLATE_INSTALL/template_runtime/"
-    install -m 0644 "$TEMPLATE_SRC/api/sandbox/ast_validator.py" "$TEMPLATE_SRC/api/sandbox/compiler.py" \
-        "$TEMPLATE_INSTALL/api/sandbox/"
+    install -m 0644 "$TEMPLATE_SRC/"*.py "$TEMPLATE_SRC/Dockerfile" "$TEMPLATE_INSTALL/"
 fi
 
 echo -e "${GREEN}✓${NC} Файлы скопированы"
@@ -544,6 +541,25 @@ echo -e "\n${YELLOW}Подготовка директорий логов...${NC}
 mkdir -p "$INSTALL_DIR/web_logs" "$INSTALL_DIR/arq_worker/arq_logs"
 chmod -R 777 "$INSTALL_DIR/web_logs" "$INSTALL_DIR/arq_worker/arq_logs"
 echo -e "${GREEN}✓${NC} Директории логов подготовлены"
+
+# Защита от запуска сида поверх работающего старого sub (без пакетного контракта):
+# если на этом хосте запущен sub-service / reinar_panel_sub, проверяем пакетный контракт его template-runner
+# и при несовместимости прерываем обновление до запуска сида.
+SUB_RUNNING="$(docker ps --filter "label=com.docker.compose.project=reinar_panel_sub" --filter "status=running" --format '{{.Names}}' 2>/dev/null || true)"
+if [ -n "$SUB_RUNNING" ] || docker ps --filter "name=^/sub-service$" --filter "status=running" --format '{{.Names}}' 2>/dev/null | grep -q .; then
+    SUB_RUNNER_CID="$(docker ps --filter "label=com.docker.compose.project=reinar_panel_sub" --filter "label=com.docker.compose.service=template-runner" --filter "status=running" --format '{{.ID}}' 2>/dev/null | head -n 1 || true)"
+    if [ -z "$SUB_RUNNER_CID" ] || ! docker exec "$SUB_RUNNER_CID" python -B -m template_runner.client --check /run/reinar-template/runner.sock >/dev/null 2>&1; then
+        echo -e "${RED}✗${NC} Обнаружен запущенный сервис sub со старым или несовместимым исполнителем шаблонов!"
+        echo -e "${YELLOW}  Сид админки сразу перепишет скрипты в общей БД на пакетный контракт и сломает старый sub.${NC}"
+        echo -e "${YELLOW}  Выполните согласованное обновление (см. web/sub/api/CLAUDE.md):${NC}"
+        echo -e "  1. Соберите образы админки (build web-db-migrations template-runner) и sub (build sub-service template-runner)"
+        echo -e "  2. Остановите старый sub: docker compose -f ${INSTALL_DIR}/sub/docker-compose.yml stop sub-service template-runner"
+        echo -e "  3. При необходимости проверьте пользовательские шаблоны на новых template-runner (--pre-seed)"
+        echo -e "  4. Повторите установку/обновление админки (применит сид)"
+        echo -e "  5. Запустите обновлённый sub (docker compose -f ${INSTALL_DIR}/sub/docker-compose.yml up -d) и обновите нод-клиенты"
+        exit 1
+    fi
+fi
 
 # Остановка существующих контейнеров
 echo -e "\n${YELLOW}Остановка существующих контейнеров...${NC}"

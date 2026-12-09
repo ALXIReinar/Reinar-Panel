@@ -12,9 +12,17 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from node_client.template_runtime.protocol import TemplateError, read_frame, read_payload, write_frame, write_payload
+from template_runner.protocol import (
+    BASE_ALLOWED_PACKAGES,
+    TemplateError,
+    read_frame,
+    read_payload,
+    write_frame,
+    write_payload,
+)
 
 _MAX_SOURCE_SIZE = 1024 * 1024
+_RESPONSE_WRITE_TIMEOUT = 5.0
 
 
 class Worker:
@@ -28,7 +36,7 @@ class Worker:
             self.process = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-m",
-                "node_client.template_runtime.worker",
+                "template_runner.worker",
                 str(child.fileno()),
                 *sorted(self.permitted),
                 pass_fds=(child.fileno(),),
@@ -72,6 +80,7 @@ class TemplateServer:
         if workers < 1 or queue_limit < 0 or max_deadline <= 0 or not math.isfinite(max_deadline):
             raise ValueError("Некорректные лимиты исполнителя")
         self.workers = [Worker(permitted) for _ in range(workers)]
+        self.allowed_packages = sorted(BASE_ALLOWED_PACKAGES | permitted)
         self.max_pending = workers + queue_limit
         self.max_deadline = max_deadline
         self.pending = 0
@@ -171,38 +180,65 @@ class TemplateServer:
         task = asyncio.current_task()
         if task is not None:
             self.connections.add(task)
+        write_timeout = min(_RESPONSE_WRITE_TIMEOUT, self.max_deadline)
+        aborted = False
         try:
             while True:
-                request = await read_frame(reader)
-                script_id = request.get("script_id")
+                request = await read_frame(reader, frame_timeout=self.max_deadline)
                 duration_limit = request.get("deadline")
-                if not isinstance(script_id, str) or not isinstance(duration_limit, (float, int)):
+                if not isinstance(duration_limit, (float, int)):
                     break
                 if not math.isfinite(duration_limit):
                     break
                 deadline = min(duration_limit, time.monotonic() + self.max_deadline)
                 if deadline <= time.monotonic():
-                    await write_frame(writer, {"error": "timeout"})
+                    async with asyncio.timeout(write_timeout):
+                        await write_frame(writer, {"error": "timeout"})
+                    break
+                if request.get("operation") == "allowed_packages":
+                    async with asyncio.timeout(deadline - time.monotonic()):
+                        await read_payload(reader)
+                    async with asyncio.timeout(write_timeout):
+                        await write_frame(writer, {"result": self.allowed_packages})
+                    continue
+                script_id = request.get("script_id")
+                if not isinstance(script_id, str):
                     break
                 try:
                     async with asyncio.timeout(deadline - time.monotonic()):
                         payload = await read_payload(reader)
                         request["source"] = await self._source(reader, writer, script_id)
                     result = await self._run_until_disconnect(reader, request, payload, deadline)
-                except TimeoutError:
-                    break
                 except TemplateError as exc:
-                    await write_frame(writer, {"error": exc.code})
+                    error_frame: dict[str, Any] = {"error": exc.code}
+                    if exc.detail:
+                        error_frame["detail"] = exc.detail
+                    async with asyncio.timeout(write_timeout):
+                        await write_frame(writer, error_frame)
                 else:
-                    await write_payload(writer, result)
+                    async with asyncio.timeout(write_timeout):
+                        await write_payload(writer, result)
+        except TimeoutError:
+            aborted = True
         except (OSError, EOFError, TemplateError):
             pass
         finally:
-            if task is not None:
-                self.connections.discard(task)
-            writer.close()
-            with suppress(ConnectionError):
-                await writer.wait_closed()
+            try:
+                if aborted or writer.transport.get_write_buffer_size() > 0:
+                    writer.transport.abort()
+                else:
+                    writer.close()
+                    try:
+                        async with asyncio.timeout(write_timeout):
+                            await writer.wait_closed()
+                    except BaseException:
+                        writer.transport.abort()
+                        raise
+            except (OSError, TimeoutError):
+                writer.transport.abort()
+            finally:
+                if task is not None:
+                    self.connections.discard(task)
 
 
 async def serve(args: argparse.Namespace) -> None:

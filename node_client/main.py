@@ -10,7 +10,7 @@ from node_client.api.middleware import OnlyAdminAccessMiddleware
 from node_client.api.proto_core.write_behind_caching_file import ConfigWriteBuffer
 from node_client.config import env
 from node_client.exceptions import NodeNotRegisteredError
-from node_client.template_runtime.client import TemplateClient
+from template_runner.client import TemplateClient
 
 
 @asynccontextmanager

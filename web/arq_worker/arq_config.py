@@ -48,6 +48,22 @@ async def shutdown(ctx: dict):
     logging.warning('[ARQ Worker] Остановка завершена!')
 
 
+def _metrics_sync_cron_kwargs(interval_seconds: int) -> dict:
+    """Строит параметры arq.cron для traffic_sync_scheduler из интервала в секундах."""
+    if interval_seconds < 60:
+        if 60 % interval_seconds != 0:
+            raise ValueError(
+                f'METRICS_SYNC_INTERVAL_SECONDS={interval_seconds} < 60 должен делить 60 без остатка (например, 15, 20, 30)'
+            )
+        return {'second': set(range(0, 60, interval_seconds))}
+    if interval_seconds % 60 != 0 or 3600 % interval_seconds != 0:
+        raise ValueError(
+            f'METRICS_SYNC_INTERVAL_SECONDS={interval_seconds} >= 60 должен быть кратен 60 и делить 3600 (например, 60, 120, 300)'
+        )
+    step_minutes = interval_seconds // 60
+    return {'minute': set(range(0, 60, step_minutes)), 'second': 0}
+
+
 class WorkerSettings:
     """Настройки ARQ воркера"""
 
@@ -74,9 +90,8 @@ class WorkerSettings:
         # Ретраим Outbox залипшие операции
         cron(retry_stuck_core_proto_actions, hour={3}, minute={0}, unique=True),
         # cron(retry_stuck_core_proto_actions, minute=set(i for i in range(61) if i % 2 != 0), unique=True),
-        # Сбор трафика, удаление из ядер протоколов
-        # cron(traffic_sync_scheduler, minute=set(range(0, 60, 5)), unique=True),
-        cron(traffic_sync_scheduler, minute=set(range(0, 60, 2)), unique=True),
+        # Сбор трафика, удаление из ядер протоколов (интервал задаётся METRICS_SYNC_INTERVAL_SECONDS, по умолчанию 300 с)
+        cron(traffic_sync_scheduler, **_metrics_sync_cron_kwargs(env.metrics_sync_interval_seconds), unique=True),
         # Очистка просроченных refresh токенов (13 и 28 числа в 01:02)
         cron(run_rT_cleaner, day={13, 28}, hour=1, minute=2, unique=True),
     ]

@@ -26,7 +26,7 @@ PANEL_URL="http://${ADMIN_PANEL_IP:-10.0.0.1}:$ADMIN_PANEL_PORT"
 PANEL_CALLBACK_URL="$PANEL_URL/api/v1/server/nodes/protocols/register"
 PANEL_CONFIRM_URL="$PANEL_URL/api/v1/server/nodes/protocols/confirm"
 
-mkdir -p "$CONFIG_DIR" "$CERT_DIR"
+mkdir -p "$CONFIG_DIR"
 
 # 1. Поиск свободных портов
 find_free_port() {

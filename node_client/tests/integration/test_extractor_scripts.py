@@ -80,8 +80,8 @@ async def test_extractor_scripts_execution(protocol_templates_with_extractors):
                 transform_func = HotReloadExecutor.get_compiled_func(
                     func_script=extractor['extractor_script'], func_name='transform', libs=extractor.get('libs')
                 )
-                # 4. Вызываем transform
-                result = transform_func(user_obj)
+                # 4. Вызываем transform со списком пользователей
+                [result] = transform_func([user_obj])
                 # 5. Валидация по типу
                 expected_type = get_expected_type_for_cursor(cursor)
                 if expected_type == 'string':

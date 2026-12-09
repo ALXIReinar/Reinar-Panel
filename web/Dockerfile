@@ -28,8 +28,12 @@ CMD ["python", "-m", "web.main"]
 
 FROM app AS with-template-client
 
-COPY --from=template_code /template_runtime/*.py /app/node_client/template_runtime/
-COPY --from=template_code /api/sandbox/compiler.py /api/sandbox/ast_validator.py /app/node_client/api/sandbox/
+COPY --from=template_code /__init__.py /client.py /protocol.py /app/template_runner/
+
+
+FROM with-template-client AS with-template-runner
+
+COPY --from=template_code /ast_validator.py /compiler.py /execution.py /process_limits.py /relay.py /server.py /worker.py /app/template_runner/
 
 
 # По умолчанию образ используется также тестовыми миграциями и сидом.

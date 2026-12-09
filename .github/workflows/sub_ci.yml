@@ -54,8 +54,8 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: ./web
-          target: with-template-client
-          build-contexts: template_code=./node_client
+          target: with-template-runner
+          build-contexts: template_code=./template_runner
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

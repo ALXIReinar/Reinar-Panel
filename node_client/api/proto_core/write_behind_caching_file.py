@@ -23,8 +23,8 @@ from node_client.api.sandbox.script_runner import TemplateScript, invoke_script
 from node_client.config import TMP_DIR, AdminPanelUris, AuditModes, env
 from node_client.exceptions import AdminPanelError, NodeInitError, NodeNotRegisteredError
 from node_client.schemas.node_startup_schema import VnodeServiceDataSchema
-from node_client.template_runtime.client import TemplateClient
 from node_client.utils.logger_config import log_event
+from template_runner.client import TemplateClient
 
 
 async def _transform_users(script, users: list[dict]) -> list:
@@ -32,7 +32,7 @@ async def _transform_users(script, users: list[dict]) -> list:
         return []
     if isinstance(script, TemplateScript):
         return await script.transform_many(users)
-    return [script(user) for user in users]
+    return script(users)
 
 
 class ConfigWriteBuffer:

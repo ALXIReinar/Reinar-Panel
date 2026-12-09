@@ -98,7 +98,7 @@ class TestGetSubEndpoint:
     async def test_get_sub_batches_locations_with_the_same_template(self, test_client, sub_api_seed, db_pool):
         """Обе локации попадают в один вызов, ответ сохраняет порядок запроса к БД."""
         source = '''
-def prepare_sub_batch(rows):
+def prepare_sub(rows):
     return [{'conf': str(len(rows)) + ':' + row['n_address']} for row in rows]
 '''
         b64_id = sub_api_seed['active_user']['b64_id']
@@ -110,6 +110,30 @@ def prepare_sub_batch(rows):
         assert response.json() == [
             {'sub_node_id': row['sub_node_id'], 'title': row['title'], 'config': f'2:{row["node_address"]}'}
             for row in locations
+        ]
+
+    async def test_get_sub_unserializable_location_keeps_neighbor(self, test_client, sub_api_seed, db_pool):
+        """P2: несериализуемый результат одной локации не убирает из подписки соседнюю локацию."""
+        source = '''
+def prepare_sub(rows):
+    out = []
+    for row in rows:
+        if row['n_address'] == 'vnode10.test.com':
+            out.append({'conf': {1, 2}})
+        else:
+            out.append({'conf': 'ok:' + row['n_address']})
+    return out
+'''
+        b64_id = sub_api_seed['active_user']['b64_id']
+        vnode_ids = [sub_api_seed['vnode_id_10'], sub_api_seed['vnode_id_11']]
+        async with use_subscription_template(db_pool, vnode_ids, source) as conn:
+            _, locations = await PgSql(conn).sub.get_sub_links(b64_id)
+            response = await test_client.get(f'/api/v1/public/sub/{b64_id}?format=conf')
+        assert response.status_code == 200
+        expected = [row for row in locations if row['node_address'] == 'vnode11.test.com']
+        assert response.json() == [
+            {'sub_node_id': row['sub_node_id'], 'title': row['title'], 'config': 'ok:vnode11.test.com'}
+            for row in expected
         ]
 
     @pytest.mark.parametrize('phase', ['initialization', 'call'])
@@ -127,7 +151,7 @@ def prepare_sub_batch(rows):
         source = 'import time\n'
         if phase == 'initialization':
             source += delay
-        source += 'def prepare_sub_batch(rows):\n'
+        source += 'def prepare_sub(rows):\n'
         if phase == 'call':
             source += '    ' + delay
         source += '    return [{"config_link": {"default": "test://slow"}} for row in rows]\n'
@@ -192,9 +216,9 @@ def prepare_sub_batch(rows):
                 {'user_uuid': '{USER_UUID}'},
                 {},
                 (
-                    'def prepare_sub(user_obj, config_link, n_address, n_title):\n'
-                    '    return {"config_link": {"default": "test://default", "karing": "test://karing", '
-                    f'"hiddify": None}}, "conf": {profile!r}}}\n'
+                    'def prepare_sub(rows):\n'
+                    '    return [{"config_link": {"default": "test://default", "karing": "test://karing", '
+                    f'"hiddify": None}}, "conf": {profile!r}}} for _ in rows]\n'
                 ),
             )
             try:

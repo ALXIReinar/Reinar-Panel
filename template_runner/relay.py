@@ -57,7 +57,8 @@ async def unix_relay(path: Path, port: int):
     relay = Relay(lambda: asyncio.open_connection("127.0.0.1", port))
     listener = await asyncio.start_unix_server(relay.forward, path=path)
     try:
-        os.chmod(path, 0o666)
+        # Сокет лежит в RuntimeDirectory с правами 0750; 0666 нужен для connect() от DynamicUser.
+        os.chmod(path, 0o666)  # nosemgrep
         yield
     finally:
         await relay.close(listener)

@@ -42,7 +42,7 @@ def test_cleanup_waits_for_removal_write_before_stopping_unit(tmp_path, monkeypa
     ]
     stand.cleanup(
         {"id": 101, "service_name": "reinar-vmess-101", "user_visible": True, "config_path": str(path)},
-        {"config2json_script": None},
+        {"config2json_script": None, "user_cursors": ["clients"]},
         sub,
     )
 
@@ -80,7 +80,7 @@ def test_cleanup_waits_for_versioned_removal_to_be_applied(tmp_path, monkeypatch
     try:
         stand._wait_unbound(
             {"id": 101, "service_name": "reinar-vmess-101", "config_path": str(config)},
-            {"config2json_script": None},
+            {"config2json_script": None, "user_cursors": ["clients"]},
             {"id": 14, "uuid": "550e8400-e29b-41d4-a716-446655440000"},
             datetime.now(UTC),
         )

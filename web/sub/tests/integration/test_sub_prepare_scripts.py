@@ -18,14 +18,16 @@ import re  # noqa: I001
 import pytest
 import uuid as uuid_lib
 
+from template_runner.execution import execute
 from web.sub.api.handlers.prepare_func import create_vpn_like_user, normalize_url
-from web.sub.sandbox.script_executor import ScriptExecutor
 from web.sub.schemas.subscription_schema import PreparedLocation
 from web.sub.tests.utils.prepare_sub_helpers import (
     extract_jinja_placeholders,
     generate_mock_node_config,
     render_config_link_for_test,
 )
+
+SUB_PERMITTED = frozenset({"base64", "urllib", "cryptography", "hashlib", "uuid", "ipaddress", "ast", "random"})
 
 
 @pytest.mark.asyncio
@@ -88,26 +90,31 @@ async def test_sub_prepare_script_execution(sub_prepare_infrastructure):
                 errors.append({'template': template['title'], 'step': 'create_user_super_obj', 'error': user_super_obj})
                 continue
 
-            # 5. Вызываем prepare_sub через ScriptExecutor
-            # ВАЖНО: config_link теперь dict с conf_url, n_address, n_title
-            success, output = await ScriptExecutor.executing_link_processing(
-                sub_prepare_script=template['sub_prepare_script'],
-                required_libs=template['sub_required_libs'],
-                user_obj=user_super_obj,
-                config_link={
-                    'conf_url': conf_url,  # Рендеренная ссылка с двойными плейсхолдерами
-                    'n_address': node_address,  # Из фикстуры (БД)
-                    'n_title': node_title,  # Из фикстуры (БД)
-                },
+            # 5. Вызываем prepare_sub через template_runner
+            rows = [
+                {
+                    'user_obj': user_super_obj,
+                    'config_link': conf_url,
+                    'n_address': node_address,
+                    'n_title': node_title,
+                }
+            ]
+            [output] = await execute(
+                template['sub_prepare_script'],
+                'prepare_sub',
+                [rows],
+                libraries=template['sub_required_libs'],
+                permitted=SUB_PERMITTED,
+                batch=True,
             )
 
             # 6. Проверки результата
-            if not success:
+            if output is None:
                 errors.append(
                     {
                         'template': template['title'],
                         'step': 'execute_prepare_sub',
-                        'error': output,
+                        'error': 'prepare_sub вернул None',
                         'conf_url': conf_url[:200],  # Первые 200 символов для дебага
                     }
                 )
@@ -267,16 +274,24 @@ async def test_sub_prepare_no_double_encoding(sub_prepare_infrastructure):
             if not ok:
                 # Пропускаем если не смогли создать user_obj
                 continue
-            # 3. Выполняем prepare_sub с dict config_link
-            success, output = await ScriptExecutor.executing_link_processing(
-                sub_prepare_script=template['sub_prepare_script'],
-                required_libs=template['sub_required_libs'],
-                user_obj=user_super_obj,
-                config_link={'conf_url': conf_url, 'n_address': node_address, 'n_title': node_title},
+            # 3. Выполняем prepare_sub через template_runner
+            rows = [
+                {
+                    'user_obj': user_super_obj,
+                    'config_link': conf_url,
+                    'n_address': node_address,
+                    'n_title': node_title,
+                }
+            ]
+            [output] = await execute(
+                template['sub_prepare_script'],
+                'prepare_sub',
+                [rows],
+                libraries=template['sub_required_libs'],
+                permitted=SUB_PERMITTED,
+                batch=True,
             )
-            if not success:
-                # Пропускаем если prepare_sub провалился
-                # (это проверяется в основном тесте)
+            if output is None:
                 continue
             # 3.1. Применяем normalize_url() как в production (sub_api.py)
             try:

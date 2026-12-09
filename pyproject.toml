@@ -58,7 +58,7 @@ ignore = [
 extend-select = ["RUF100"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["web", "bot", "node_client"]
+known-first-party = ["web", "bot", "node_client", "template_runner"]
 
 [tool.mutmut]
 # mutmut 3: что мутировать и как гонять тесты. Сузь paths_to_mutate до модуля,

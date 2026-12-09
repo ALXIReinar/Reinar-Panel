@@ -24,7 +24,7 @@ if [[ "$IP_VERSION" != "4" && "$IP_VERSION" != "6" ]]; then
     exit 1
 fi
 
-SINGBOX_BIN="/usr/local/bin/sing-box"
+SINGBOX_BIN=${SINGBOX_BIN:-/usr/local/bin/sing-box}
 CONFIG_DIR="/etc/reinar/configs/sing-box/wg"
 PANEL_URL="http://${ADMIN_PANEL_IP:-10.0.0.1}:$ADMIN_PANEL_PORT"
 PANEL_CALLBACK_URL="$PANEL_URL/api/v1/server/nodes/protocols/register"

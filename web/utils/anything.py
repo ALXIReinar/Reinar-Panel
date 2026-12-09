@@ -14,6 +14,7 @@ class NodeUris:
     get_config_file: str = '/api/v1/server/node/config/read'
     write_config_file: str = '/api/v1/server/node/config/write'
     ping: str = '/api/v1/server/node/ping'
+    template_library_policy: str = '/api/v1/server/node/template-library-policy'
     proto_core_bulk_action: str = '/api/v1/server/proto_core/user/bulk/action'
     reinit: str = '/api/v1/server/node/reinit'
 
