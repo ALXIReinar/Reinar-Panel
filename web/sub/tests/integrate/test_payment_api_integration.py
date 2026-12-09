@@ -9,6 +9,7 @@ Integration тесты для Robokassa Payment API.
 """
 
 import pytest  # noqa: I001
+from datetime import UTC, datetime
 from urllib.parse import urlparse, parse_qs
 import httpx
 
@@ -231,6 +232,34 @@ class TestCreatePaymentLink:
         expected_signature = crypt_strategy[env.robo_crypt_algorithm](signature_string.encode('utf-8')).hexdigest()
         # Сравниваем
         assert signature_from_url.lower() == expected_signature.lower()
+
+    async def test_create_pay_link_expiration_date_iso_utc(self, test_payment_client, payment_seed):
+        """
+        ExpirationDate должен быть в формате ISO 8601 с явным UTC (суффикс Z)
+        и указывать время ~+15 минут от текущего UTC.
+        """
+        payload = {
+            'user_id': payment_seed['user_id'],
+            'sub_plan_id': payment_seed['plan_id'],
+            'offer_id': payment_seed['offer_id'],
+            'description': 'Проверка ExpirationDate',
+        }
+        before = datetime.now(UTC)
+        response = await test_payment_client.post('/api/v1/robokassa/get_pay_link', json=payload)
+        after = datetime.now(UTC)
+
+        assert response.status_code == 200
+        parsed_url = urlparse(response.json()['payment_url'])
+        query_params = parse_qs(parsed_url.query)
+        assert 'ExpirationDate' in query_params
+
+        exp_raw = query_params['ExpirationDate'][0]
+        assert exp_raw.endswith('Z'), f"Ожидался ISO 8601 UTC с суффиксом Z, получено: {exp_raw}"
+        assert 'T' in exp_raw, f"Ожидался разделитель T (ISO 8601), получено: {exp_raw}"
+        exp_dt = datetime.fromisoformat(exp_raw)
+        assert exp_dt.tzinfo == UTC
+        # С учётом округления до секунд: 899..901 сек от момента запроса
+        assert 898 <= (exp_dt - before).total_seconds() <= 902 + (after - before).total_seconds()
 
     async def test_create_pay_link_creates_order_in_db(self, test_payment_client, payment_seed, db_pool):
         """

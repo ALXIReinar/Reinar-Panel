@@ -60,7 +60,7 @@ async def mw_client(db_pool, db_seed, monkeypatch):
     app.state.pg_pool = db_pool  # Middleware ожидает pg_pool, а не db_pool
 
     async with db_pool.acquire() as conn:
-        now_dt = datetime.now(UTC).replace(tzinfo=None)
+        now_dt = datetime.now(UTC)
         exp_dt = now_dt + timedelta(hours=1)
         await conn.execute(
             """

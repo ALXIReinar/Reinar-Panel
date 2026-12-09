@@ -1,12 +1,8 @@
+from datetime import UTC, datetime, timedelta
+
 import jwt
 import pytest
 
-# Testing PostToolUse hook trigger
-# Test comment for linter hook verification
-# Second test to verify hook execution
-# Third attempt to trigger the linter hook
-# Fourth attempt with debug hook enabled
-# Fifth attempt - testing agent hook type!
 from web.utils import jwt_factory
 
 
@@ -53,10 +49,19 @@ def test_get_jwt_decode_payload_invalid(jwt_mod):
     assert decoded == 401
 
 
+def test_get_jwt_decode_payload_immature_iat_returns_401(jwt_mod):
+    future = datetime.now(UTC) + timedelta(minutes=5)
+    token = jwt_mod.set_jwt_encode({"sub": "1", "iat": future, "exp": future + timedelta(minutes=10)})
+    decoded = jwt_mod.get_jwt_decode_payload(token)
+    assert decoded == 401
+
+
 def test_add_ttl_limit_sets_exp(jwt_mod):
     base = {}
     res = jwt_mod.add_ttl_limit(base, "access_token")
     assert "iat" in res and "exp" in res
+    assert res["iat"].tzinfo == UTC
+    assert res["exp"].tzinfo == UTC
     assert res["exp"] > res["iat"]
 
 
@@ -74,7 +79,7 @@ async def test_issue_token_refresh(jwt_mod):
 @pytest.mark.asyncio
 async def test_issue_token_access_sets_sid(jwt_mod):
     token = await jwt_mod.issue_token({"sub": "1", "role": "r"}, "access_token", session_id="sess2")
-    decoded = jwt.decode(token, jwt_mod.env.JWTs.public_key, algorithms=[jwt_mod.env.JWTs.algorithm])
+    decoded = jwt.decode(token, jwt_mod.env.JWTs.public_key, algorithms=[jwt_mod.env.JWTs.algorithm], leeway=10)
     assert decoded["s_id"] == "sess2"
 
 
@@ -85,7 +90,7 @@ async def test_issue_aT_rT_existing_session(jwt_mod):
     db = DummyDb(auth)
     token_schema = type("TS", (), {"id": 1, "user_agent": "ua", "ip": "127.0.0.1"})
     aT, rT = await jwt_mod.issue_aT_rT(db, token_schema)
-    decoded = jwt.decode(aT, jwt_mod.env.JWTs.public_key, algorithms=[jwt_mod.env.JWTs.algorithm])
+    decoded = jwt.decode(aT, jwt_mod.env.JWTs.public_key, algorithms=[jwt_mod.env.JWTs.algorithm], leeway=10)
     assert decoded["sub"] == "1"
     assert decoded["s_id"]
     assert isinstance(rT, str) and rT.startswith("hashed:")
@@ -98,7 +103,7 @@ async def test_reissue_aT_success(jwt_mod):
     db = DummyDb(auth)
     access = {"sub": "1", "s_id": "sess3", "role": "methodist"}
     new_at = await jwt_mod.reissue_aT(access, "stored", db)
-    decoded = jwt.decode(new_at, jwt_mod.env.JWTs.public_key, algorithms=[jwt_mod.env.JWTs.algorithm])
+    decoded = jwt.decode(new_at, jwt_mod.env.JWTs.public_key, algorithms=[jwt_mod.env.JWTs.algorithm], leeway=10)
     assert decoded["sub"] == "1"
     assert decoded["s_id"] == "sess3"
 

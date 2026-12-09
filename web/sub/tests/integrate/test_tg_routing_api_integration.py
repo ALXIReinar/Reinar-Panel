@@ -15,6 +15,7 @@ Integration тесты для Telegram Bot Routing API.
 """
 
 import pytest  # noqa: I001
+from datetime import datetime
 import httpx
 from unittest.mock import patch
 
@@ -89,6 +90,10 @@ class TestAddTgUser:
         assert 'user_id' in data
         assert data['sub_count'] == 0
         assert 'registered_at' in data
+        reg_dt = datetime.fromisoformat(data['registered_at'])
+        assert reg_dt.tzinfo is not None, (
+            f"registered_at должен содержать часовой пояс, получено: {data['registered_at']}"
+        )
 
     async def test_add_new_tg_user_without_return_data(self, test_tg_routing_client, tg_routing_seed):
         """

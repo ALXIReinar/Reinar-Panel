@@ -20,7 +20,7 @@ class TgRoutingQueries:
 
         "Зарегался только что, значит подписок ещё нет => у него ещё нет подписок"
         if insert_res['registered_at'] + timedelta(minutes=1) > datetime.now(UTC):
-            return True, {'sub_count': 0, 'user_id': insert_res['id'], 'registered_at': datetime.now()}
+            return True, {'sub_count': 0, 'user_id': insert_res['id'], 'registered_at': insert_res['registered_at']}
 
         "Если нужны данные"
         if return_data:

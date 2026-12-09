@@ -1,5 +1,5 @@
 import secrets  # noqa: I001
-from datetime import timedelta, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated
 from urllib.parse import urlencode
@@ -71,7 +71,7 @@ async def create_payment_give_link(body: CreateRoboPayLinkSchema, request: Reque
         "Description": body.description,
         "SignatureValue": signature,
         "IsTest": 0 if env.pay_mode == PayMode.PROD else 1,
-        "ExpirationDate": datetime.now() + timedelta(seconds=900),
+        "ExpirationDate": (datetime.now(UTC) + timedelta(seconds=900)).strftime('%Y-%m-%dT%H:%M:%SZ'),
         **payment_meta,
     }
     payment_url = f'{RobokassaUrls.create_payment}?{urlencode(payment_params)}'

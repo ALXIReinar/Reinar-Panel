@@ -6,7 +6,7 @@ import jwt
 
 from typing import Any
 
-from jwt import DecodeError, ExpiredSignatureError
+from jwt import InvalidTokenError
 
 from web.config_dir.config import env, encryption
 from web.data.postgres import PgSqlDep
@@ -32,16 +32,13 @@ def get_jwt_decode_payload(
             options={'verify_exp': verify_exp},
             leeway=10,
         )
-    except DecodeError:
-        decoded = 401
-    except ExpiredSignatureError:
+    except InvalidTokenError:
         decoded = 401
     return decoded
 
 
 def add_ttl_limit(data: dict, token_ttl: str):
     created_at = datetime.now(UTC)
-    # created_at = datetime.utcnow()
     ttl = env.JWTs.ttl_aT
     if Constants.token_types[token_ttl] == TokenTypes.refresh_token:
         ttl = env.JWTs.ttl_rT
