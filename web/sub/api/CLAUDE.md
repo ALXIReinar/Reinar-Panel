@@ -1,63 +1,41 @@
 # sub (сервис подписок): эндпоинты и зависимости
 
-Карточка сервиса для скиллов `fastapi-endpoint` и `sql-queries`. Здесь только то, что
-отличает `sub` от других сервисов; общие правила — в скиллах.
-Подготовка данных для скрипта описана в [жизненном цикле конфиг-ссылки](../CLAUDE.md).
+Карточка `sub` для `fastapi-endpoint` и `sql-queries` (только отличия). Подготовка данных — в [жизненном цикле конфиг-ссылки](../CLAUDE.md).
 
-Код `sub` лежит внутри `web/`, но это отдельный сервис: импортируй только из `web.sub.*`, не из
-`web.data`, `web.utils` или `web.config_dir` админки.
+Отдельный сервис внутри `web/`: импортируй только из `web.sub.*`, не из `web.data`, `web.utils`, `web.config_dir` админки.
 
 ## Роутеры и доступ
 
-Глобальной авторизации (middleware) нет — доступ задаёт сам роутер. Кроме `/public` из общей
-модели, у `sub` два особых сегмента:
+Глобальной auth-middleware нет — доступ задаёт роутер. Кроме `/public`, два сегмента:
 
 | Сегмент | Роутер | Кто вызывает | Доступ |
 |---|---|---|---|
-| `/api/v1/public` | `web/sub/api/sub_api.py` | клиенты VPN (ссылка подписки) | без авторизации; снаружи — через `/sub/*` в `sub.caddy` |
-| `/api/v1/tg-bot` | `web/sub/api/tg_routing/` | **только Telegram-бот этого проекта** | IP бота: `APIRouter(dependencies=[Depends(tg_routing_is_tg_bot_access)])`; наружу не отдаётся |
-| `/api/v1/<платёжка>` | `web/sub/api/robo_payment/` | пользователь (оплата) и сервера провайдера (вебхук) | см. `web/sub/api/robo_payment/CLAUDE.md` |
+| `/api/v1/public` | `web/sub/api/sub_api.py` | клиенты VPN (подписка) | без авторизации; снаружи через `/sub/*` в `sub.caddy` |
+| `/api/v1/tg-bot` | `web/sub/api/tg_routing/` | **только Telegram-бот проекта** | IP бота: `APIRouter(dependencies=[Depends(tg_routing_is_tg_bot_access)])`; наружу закрыт |
+| `/api/v1/<платёжка>` | `web/sub/api/robo_payment/` | пользователь (оплата) и провайдер (вебхук) | см. `web/sub/api/robo_payment/CLAUDE.md` |
 
-- `/tg-bot` — пример API для конкретного микросервиса: по адресу видно, кто им пользуется.
-  Новый эндпоинт для бота — сюда; проверка IP уже стоит на уровне роутера, отдельная
-  зависимость не нужна.
-- Публичный роутер и роутеры платёжек подключаются в `web/sub/api/__init__.py` (`main_router`),
-  роутер бота — `tg_router` в `web/sub/api/tg_routing/__init__.py`; оба подключены в `web/sub/main.py`.
+- Новые эндпоинты бота — в `/tg-bot` (проверка IP уже на роутере, доп. зависимость не нужна).
+- Публичный и платёжные роутеры — в `web/sub/api/__init__.py` (`main_router`), бота — `tg_router` в `web/sub/api/tg_routing/__init__.py`; оба подключены в `web/sub/main.py`.
 
 ## Контракт `sub_prepare_script`
 
-`sub` группирует локации с одинаковыми исходником и объявленными зависимостями и отправляет
-каждую группу исполнителю `template_runner` через Unix-сокет. `prepare_sub(rows)` всегда получает
-список словарей с ключами `user_obj`, `config_link`, `n_address`, `n_title` и возвращает список
-той же длины и порядка (`None` отмечает ошибку локации).
-Элементы словаря содержат суперобъект пользователя, заготовку из `nodes_protocols.config_link`, адрес
-ноды и URL-кодированное название. Пакеты из `proto_templates.sub_required_libs` должны быть
-установлены и разрешены у исполнителя. Они загружаются после проверки AST.
+`sub` группирует локации с одинаковыми исходником и зависимостями и шлёт в `template_runner` по Unix-сокету. `prepare_sub(rows)` получает список словарей (`user_obj`, `config_link`, `n_address`, `n_title` — URL-кодировано) и возвращает список той же длины и порядка (`None` = ошибка локации). Пакеты из `proto_templates.sub_required_libs` должны быть установлены и разрешены в исполнителе; грузятся после AST-проверки.
 
-`TEMPLATE_RUNNER_SOCKET` задаёт путь к сокету (по умолчанию `/run/reinar-template/runner.sock`).
-`TEMPLATE_RUNNER_DEADLINE_SECONDS` задаёт дедлайн группы (по умолчанию 2 секунды, включая
-ожидание соединения, импорт, инициализацию и вызов). Результаты собираются в исходном порядке
-локаций. Сбой одной группы оставляет результаты остальных доступными.
+`TEMPLATE_RUNNER_SOCKET` (default `/run/reinar-template/runner.sock`), `TEMPLATE_RUNNER_DEADLINE_SECONDS` (default 2 с на группу: соединение, импорт, init, вызов). Результаты собираются в исходном порядке; сбой одной группы не роняет остальные.
 
 ### Порядок обновления на пакетный контракт
 
-Legacy-фолбэк отсутствует: сид админки (`web-db-migrations`) сразу переписывает `sub_prepare_script`
-и `extractor_script` в общей БД на пакетный контракт. Поэтому обновление существующей установки
-выполняется согласованно:
-1. Собрать новые образы админки (`web-db-migrations`, `template-runner`) и `sub` (`sub-service`, `template-runner`).
-2. Остановить старые контейнеры `sub-service` и `template-runner` до запуска сида (и не запускать реинициализацию старых нод).
-3. Запустить обновлённые IPC-исполнители отдельно от потребителей (`up -d --no-deps template-runner` в админке и `sub`).
-4. Проверить пользовательские шаблоны на новых исполнителях: `python -m web.db.verify_batch_contracts --pre-seed --sub-socket <sub.sock> --node-socket <node.sock>` (CLI проверяет готовность каждого сокета через `check_ready()`).
-5. Применить сид и запустить обновлённую админку (`web/scripts/install.sh` также блокирует запуск сида при работающем старом `sub`).
-6. Запустить обновлённый `sub` (healthcheck `template-runner` проверяет пакетный контракт через `template_runner.client --check`) и обновить нод-клиенты.
+Legacy-фолбэка нет: сид (`web-db-migrations`) сразу переводит `sub_prepare_script` и `extractor_script` в БД на пакетный контракт. Обновляй согласованно:
+1. Собрать образы админки (`web-db-migrations`, `template-runner`) и `sub` (`sub-service`, `template-runner`).
+2. Остановить старые `sub-service` и `template-runner` до сида (не запускать reinit старых нод).
+3. Поднять новые IPC-исполнители отдельно (`up -d --no-deps template-runner` в админке и `sub`).
+4. Проверить пользовательские шаблоны: `python -m web.db.verify_batch_contracts --pre-seed --sub-socket <sub.sock> --node-socket <node.sock>` (проверяет сокеты через `check_ready()`).
+5. Накатить сид и запустить новую админку (`web/scripts/install.sh` блокирует сид при работающем старом `sub`).
+6. Запустить новый `sub` (healthcheck проверяет контракт через `template_runner.client --check`) и обновить нод-клиенты.
 
-Запрос подписки читает скрипт и шаблон суперобъекта из текущей строки `proto_templates`,
-а заготовку ссылки из сохранённой `nodes_protocols.config_link`. При сборке суперобъекта
-константы шаблона перекрывают подставленные поля, затем константы ноды перекрывают оба слоя.
-Системные поля `user_uuid` и `user_sub_id` всегда берутся из подписки.
-При изменении шаблона проверяй совместимость скрипта с уже сохранёнными заготовками.
+Подписка берёт скрипт и шаблон суперобъекта из текущей строки `proto_templates`, заготовку — из `nodes_protocols.config_link`. Слои суперобъекта: подставленные поля ← константы шаблона ← константы ноды; системные `user_uuid`, `user_sub_id` всегда из подписки. Меняя шаблон, проверяй совместимость с сохранёнными заготовками.
 
-Возвращай словарь со всеми готовыми вариантами, которые поддерживает шаблон:
+Возвращаемый словарь:
 
 ```python
 return {
@@ -66,22 +44,11 @@ return {
 }
 ```
 
-- `config_link` — словарь URI по именам клиентов. `default` задаёт общую ссылку.
-  Ключ клиента переопределяет её. Явный `None` исключает локацию для этого клиента.
-- `conf` — полный текст одного нативного профиля. Для шаблона, который выдаёт только
-  `.conf`, достаточно `{"conf": profile_text}`. Оба поля опциональны.
-  Отсутствующий вариант — штатный пропуск локации. Результат-строка нарушает контракт.
-- Параметры пира и содержимое конфигурации формируются в скрипте шаблона.
+- `config_link` — словарь URI по клиентам (`default` — общий, ключ клиента перекрывает, явный `None` исключает локацию).
+- `conf` — полный текст нативного профиля (для `.conf`-only шаблона достаточно `{"conf": profile_text}`). Оба поля опциональны; отсутствие варианта = штатный пропуск; возврат строки нарушает контракт.
+- Параметры пира и текст конфига формирует скрипт шаблона.
 
-`GET /api/v1/public/sub/{b64_id}` выбирает вариант по явному `format`, затем по
-`User-Agent`, иначе использует Happ. `SubMetaFormats` получает список готовых
-конфигов. Форматтеры URI нормализуют ссылки и кодируют список в Base64.
-`format=conf` и `format=amneziawg` отдают JSON-массив объектов с полями
-`sub_node_id`, `title` и `config`. Текст `config` используется для копирования,
-QR-кода, скачивания файла или сборки ZIP на фронтенде. Активная подписка без
-совместимых локаций даёт пустой список в выбранном формате.
-Для профилей недоступная подписка даёт `404`. Если возникли ошибки подготовки и
-профилей для ответа нет, сервис возвращает `500`.
+`GET /api/v1/public/sub/{b64_id}`: выбор формата — явный `format` → `User-Agent` → Happ. `SubMetaFormats` берёт готовые конфиги; URI-форматтеры нормализуют и кодируют в Base64. `format=conf` / `format=amneziawg` отдают JSON-массив `{sub_node_id, title, config}` (для копирования, QR, скачивания, ZIP на фронте). Активная подписка без совместимых локаций → пустой список. Для профилей недоступная подписка → `404`; ошибки подготовки без годных профилей → `500`.
 
 ## Зависимости
 
@@ -90,17 +57,15 @@ QR-кода, скачивания файла или сборки ZIP на фро
 | `PgSqlDep` | `web.sub.data.postgres` | фасад `PgSql` сервиса `sub` |
 | `RedisDep` | `web.sub.data.redis_storage` | клиент Redis |
 | `ArqDep` | `web.sub.config_dir.config` | `ArqRedis` — задачи в `arq_worker` |
-| `TemplateClientDep` | `web.sub.config_dir.config` | `TemplateClient` для локального исполнителя скриптов |
-| `RoboAiohttpDep` | `web.sub.config_dir.config` | `aiohttp.ClientSession` для API RoboKassa |
-| `TgRoutingAccessDep` | `web.sub.anything` | доступ только с IP бота (403 иначе) |
+| `TemplateClientDep` | `web.sub.config_dir.config` | `TemplateClient` к исполнителю скриптов |
+| `RoboAiohttpDep` | `web.sub.config_dir.config` | `aiohttp.ClientSession` для RoboKassa |
+| `TgRoutingAccessDep` | `web.sub.anything` | доступ только с IP бота (иначе 403) |
 
 ## Остальное
 
-- `log_event`: `from web.sub.config_dir.logger_config import log_event`. `request.state.admin_id`
-  здесь нет — в логах указывай `user_id`, `tg_id`, `b64_id` и т.п.
+- `log_event`: `from web.sub.config_dir.logger_config import log_event`. `request.state.admin_id` нет — логируй `user_id`, `tg_id`, `b64_id`.
 - Схемы: `web/sub/schemas/`.
-- SQL: `web/sub/data/sql_queries/<сущность>_sql.py`, регистрация в `PgSql` — `web/sub/data/postgres.py`.
-- Время в платёжном API хранится без часового пояса — известная проблема (бэклог D6); новый код
-  не должен её усугублять, но и чинить попутно не надо.
+- SQL: `web/sub/data/sql_queries/<сущность>_sql.py`, регистрация в `web/sub/data/postgres.py`.
+- Время в платёжном API без таймзоны (бэклог D6): не усугубляй, попутно не чини.
 - `RecordDict`: **пока нет** (бэклог J1).
-- Тесты: `web/sub/tests`; запуск `./run.py sub tests/<путь> -q`.
+- Тесты: `web/sub/tests`; `./run.py sub tests/<путь> -q`.

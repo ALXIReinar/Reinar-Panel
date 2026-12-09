@@ -38,6 +38,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
+echo "ВНИМАНИЕ: собирается кастомное ядро sing-box $SING_BOX_VERSION-reinar с патчем wireguard-peer-metrics.patch." >&2
+echo "Кастомная сборка отличается от ванильного sing-box (добавлено поле peers[].name для V2Ray API метрик WireGuard)" >&2
+echo "и может вести себя иначе в нестандартных сценариях; ванильный бинарник несовместим с шаблонами singbox-wg-*." >&2
 echo "Скачиваем исходники sing-box $SING_BOX_VERSION и Go $GO_VERSION ($go_arch)."
 curl -fsSL --retry 3 "https://codeload.github.com/SagerNet/sing-box/tar.gz/refs/tags/v$SING_BOX_VERSION" \
     -o "$work_dir/sing-box.tar.gz"

@@ -85,7 +85,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -153,7 +153,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -221,7 +221,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -287,7 +287,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -353,7 +353,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -421,7 +421,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -489,7 +489,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -557,7 +557,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -625,7 +625,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -691,7 +691,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -757,7 +757,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -823,7 +823,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -889,7 +889,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -955,7 +955,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -1023,7 +1023,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___users",
@@ -1091,7 +1091,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___users",
@@ -1153,7 +1153,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -1221,7 +1221,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -1289,7 +1289,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -1357,7 +1357,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -1425,7 +1425,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "endpoints___0___peers",
@@ -1495,7 +1495,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -1567,7 +1567,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -1629,7 +1629,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -1699,7 +1699,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -1767,7 +1767,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -1837,7 +1837,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -1905,7 +1905,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -1975,7 +1975,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -2046,7 +2046,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "endpoints___0___peers",
@@ -2117,7 +2117,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -2188,7 +2188,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "endpoints___0___peers",
@@ -2259,7 +2259,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "endpoints___0___peers",
@@ -2329,7 +2329,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -2399,7 +2399,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "endpoints___0___peers",
@@ -2469,7 +2469,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -2539,7 +2539,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -2607,7 +2607,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -2675,7 +2675,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -2743,7 +2743,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -2813,7 +2813,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -2883,7 +2883,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -2954,7 +2954,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -3024,7 +3024,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -3094,7 +3094,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -3162,7 +3162,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",
@@ -3230,7 +3230,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -3298,7 +3298,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -3366,7 +3366,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -3434,7 +3434,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "experimental___v2ray_api___stats___users",
@@ -3513,7 +3513,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -3586,7 +3586,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -3659,7 +3659,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -3732,7 +3732,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -3804,7 +3804,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -3876,7 +3876,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -3948,7 +3948,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -4020,7 +4020,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "Peers",
@@ -4078,7 +4078,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "auth___users",
@@ -4136,7 +4136,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "auth___users",
@@ -4194,7 +4194,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "auth___users",
@@ -4252,7 +4252,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "auth___users",
@@ -4314,7 +4314,7 @@
           }
         ]
       },
-      "check_status": "n/a",
+      "check_status": "ipc 1,1.5 - ok",
       "templates_users_extractors": [
         {
           "flatten_array_cursor": "inbounds___0___users",

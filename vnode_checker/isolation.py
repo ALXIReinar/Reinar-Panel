@@ -1,6 +1,6 @@
 import re
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from vnode_checker.config import Config
@@ -10,6 +10,9 @@ from vnode_checker.osutil import OperatingSystem
 from vnode_checker.panel_api import Http, Panel
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+# Запас на откат системных часов (например, синхронизация Hyper-V в WSL2 или NTP):
+# journalctl хранит записи в монотонном порядке, но --since фильтрует по realtime-метке.
+JOURNAL_CLOCK_SKEW_MARGIN = timedelta(seconds=15)
 
 
 class PreconditionFailed(RuntimeError):
@@ -124,6 +127,7 @@ class Stand:
         write = rf"Запись на диск \| {marker}.*\n"
         written = rf"Успешная запись \| {marker}"
         completed_write = re.compile(rf"{write}[\s\S]*?{written}")
+        since = max(0.0, (started - JOURNAL_CLOCK_SKEW_MARGIN).timestamp())
         while True:
             output = self.os.run(
                 "journalctl",
@@ -132,7 +136,7 @@ class Stand:
                 "--no-pager",
                 "--output=cat",
                 "--since",
-                f"@{started.timestamp():.6f}",
+                f"@{since:.6f}",
             )
             journal = ANSI.sub("", output.stdout)
             # Завершение записи вставки может прийти уже после удаления из буфера.

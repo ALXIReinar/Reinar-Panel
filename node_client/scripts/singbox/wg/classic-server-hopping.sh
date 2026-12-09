@@ -26,6 +26,9 @@ fi
 
 # Используем кастомный бинарник!
 SINGBOX_BIN=${SINGBOX_BIN:-/usr/local/bin/sing-box}
+if ! "$SINGBOX_BIN" version 2>/dev/null | grep -q -- "-reinar"; then
+    log "\033[33mВНИМАНИЕ: $SINGBOX_BIN не похож на кастомную сборку Reinar (-reinar с wireguard-peer-metrics.patch). Ванильное ядро может не принять поле peers[].name при добавлении пользователей; пересоберите через node_client/scripts/singbox/install.sh.\033[0m"
+fi
 CONFIG_DIR="/etc/reinar/configs/sing-box/wg"
 PANEL_URL="http://${ADMIN_PANEL_IP:-10.0.0.1}:$ADMIN_PANEL_PORT"
 PANEL_CALLBACK_URL="$PANEL_URL/api/v1/server/nodes/protocols/register"

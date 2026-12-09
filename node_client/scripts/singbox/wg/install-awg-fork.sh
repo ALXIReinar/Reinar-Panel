@@ -38,6 +38,9 @@ cleanup() {
 }
 trap cleanup EXIT
 
+echo "ВНИМАНИЕ: собирается кастомное ядро sing-box-awg ($AWG_VERSION) на базе форка awgm-box с патчем awg-peer-metrics.patch." >&2
+echo "Кастомная сборка отличается от ванильного sing-box (добавлена поддержка AWG и поле peers[].name для V2Ray API метрик)" >&2
+echo "и может вести себя иначе в нестандартных сценариях; ванильный бинарник несовместим с шаблонами singbox-awg-*." >&2
 echo "Скачиваем исходники awgm-box $AWG_COMMIT и Go $GO_VERSION ($go_arch)."
 curl -fsSL --retry 3 "https://codeload.github.com/hoaxisr/awgm-box/tar.gz/$AWG_COMMIT" \
     -o "$work_dir/awgm-box.tar.gz"
