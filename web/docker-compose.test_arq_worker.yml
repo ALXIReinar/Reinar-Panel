@@ -56,8 +56,8 @@ services:
       - PG_HOST=localhost
     network_mode: host
     volumes:
-      - .:/app/web
-      - arq_worker_logs:/app/web/arq_worker/arq_logs
+#      - .:/app/web
+      - arq_logs:/app/web/arq_worker/arq_logs
     secrets:
       - env.arq.test
 
@@ -67,7 +67,8 @@ volumes:
     driver: local
   redis_data:
     driver: local
-  arq_worker_logs:
+  arq_logs:
+    driver: local
 
 secrets:
   env.arq.test:
