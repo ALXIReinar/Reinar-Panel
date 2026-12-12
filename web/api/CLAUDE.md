@@ -30,9 +30,11 @@
 
 ## Остальное
 
+- Для уже зарегистрированной ноды после изменения `url_tmp` повтори запись конфига через `PUT /private/cmd_center/config_file/write`. Админка передаёт текущий шаблон нод-клиенту и сохраняет возвращённую ссылку. Один `reinit` не обновляет `config_link`.
+
 - `log_event`: `from web.utils.logger_config import log_event`.
 - Схемы: `web/schemas/*_schema.py`.
 - Общая логика эндпоинтов модуля — `handlers.py` рядом с роутером (`web/api/users/handlers.py`); `db`, `arq` передавай аргументами.
 - SQL: `web/data/sql_queries/<сущность>_sql.py`, регистрация в `PgSql` — `web/data/postgres.py`.
-- `RecordDict`: **пока нет** (бэклог J1) — отдавай словарь, не вводи схемы ответа с записями БД.
 - Тесты: `web/tests/unit`, `web/tests/integrate`; `./run.py web tests/<путь> -q`.
+- `RecordDict`: `from web.utils.anything import RecordDict` — преобразует `asyncpg.Record` в `dict` для Pydantic v2 схем ответа (см. скилл `fastapi-endpoint`).

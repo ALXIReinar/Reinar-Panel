@@ -8,6 +8,7 @@ from web.config_dir.config import NodeExecAiohttpDep, env
 from web.data.postgres import PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
 from web.schemas.nodes_protocols_schema import (
+    NodeProtocolResponseSchema,
     UpdateNodeProtoSchema,
     VNodeRegisterResultSchema,
     VNodeRegisterSchema,
@@ -164,7 +165,11 @@ async def confirm_vnode(
     return {'success': True, 'message': 'Виртуальная нода сменила статус регистрации'}
 
 
-@router.get('/private/nodes/protocols/{np_id}', summary="Получить виртуальную ноду с данными шаблона")
+@router.get(
+    '/private/nodes/protocols/{np_id}',
+    summary="Получить виртуальную ноду с данными шаблона",
+    response_model=NodeProtocolResponseSchema,
+)
 async def get_node_protocol_api(np_id: int, request: Request, db: PgSqlDep, _: JWTCookieDep):
     """
     Возвращает данные виртуальной ноды включая информацию о привязанном шаблоне протокола.

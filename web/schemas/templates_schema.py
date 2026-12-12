@@ -3,6 +3,8 @@ from typing import Annotated, Literal
 from fastapi.params import Depends
 from pydantic import BaseModel, Field, field_validator
 
+from web.utils.anything import RecordDict
+
 
 class GetTmpSchema(BaseModel):
     last_id: int | None = None
@@ -94,6 +96,16 @@ class UpdateTmpSchema(BaseModel):
         if isinstance(v, list):
             return ','.join(v)
         return v
+
+
+class TemplatesResponseSchema(BaseModel):
+    success: bool
+    templates: list[RecordDict]
+
+
+class TemplateResponseSchema(BaseModel):
+    success: bool
+    template: RecordDict
 
 
 class EditUserInjectorsSchema(BaseModel):

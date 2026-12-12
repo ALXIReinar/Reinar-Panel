@@ -8,11 +8,14 @@ from web.config_dir.config import NodeExecAiohttpDep
 from web.data.postgres import PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
 from web.schemas.node_schema import (
-    NodeCreateSchema,
-    NodeUpdateSchema,
-    NodesGetSchema,
     GetNodeProtoSchema,
+    NodeCreateSchema,
+    NodeProtocolsResponseSchema,
     NodeReinitSchema,
+    NodeResponseSchema,
+    NodesGetSchema,
+    NodesResponseSchema,
+    NodeUpdateSchema,
     StartupRequest,
     StartupResponse,
 )
@@ -86,7 +89,7 @@ async def bind_node_api(
     return {'success': True, 'node_id': node_id, 'node_name': resp['service'], 'message': 'Нода создана'}
 
 
-@router.get('/all', summary="Получить все физические ноды")
+@router.get('/all', summary="Получить все физические ноды", response_model=NodesResponseSchema)
 async def get_all_nodes_api(
     q_params: Annotated[NodesGetSchema, Query()], db: PgSqlDep, request: Request, _: JWTCookieDep
 ):
@@ -98,7 +101,7 @@ async def get_all_nodes_api(
     return {'nodes': nodes}
 
 
-@router.get('/{node_id}', summary="Получить физическую ноду")
+@router.get('/{node_id}', summary="Получить физическую ноду", response_model=NodeResponseSchema)
 async def get_node_api(node_id: int, request: Request, db: PgSqlDep, _: JWTCookieDep):
     node = await db.nodes.get_node(node_id)
     if not node:
@@ -148,7 +151,7 @@ async def delete_node_api(node_id: int, db: PgSqlDep, request: Request, _: JWTCo
     return {'success': True, 'message': 'Нода удалена'}
 
 
-@router.get('/{node_id}/vnodes', summary="Получить все протоколы на ноде")
+@router.get('/{node_id}/vnodes', summary="Получить все протоколы на ноде", response_model=NodeProtocolsResponseSchema)
 async def get_node_protocols_api(
     node_id: int, q_params: Annotated[GetNodeProtoSchema, Query()], request: Request, db: PgSqlDep, _: JWTCookieDep
 ):

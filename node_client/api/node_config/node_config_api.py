@@ -35,18 +35,18 @@ async def _read_current_config(body: ConfigReadSchema, buffer: CoreBuffersDep, r
     meta = buffer.get_metadata(body.node_proto_id)
     file_path = node_config_path(body, meta, request)
     try:
-        if not file_path.exists():
+        if not await asyncio.to_thread(file_path.exists):
             return JSONResponse(
                 status_code=404,
                 content={"success": False, "message": "Файл не найден", "path": body.path},
             )
-        if not file_path.is_file():
+        if not await asyncio.to_thread(file_path.is_file):
             return JSONResponse(
                 status_code=400,
                 content={"success": False, "message": "Указанный путь не является файлом", "path": body.path},
             )
 
-        content = file_path.read_text(encoding='utf-8')
+        content = await asyncio.to_thread(file_path.read_text, encoding='utf-8')
 
         if body.exclude_users:
             json_content = await buffer.read_config_json(body.node_proto_id, content)

@@ -3,8 +3,12 @@
 Тестируют запись конфиг-файлов на удалённые ноды и генерацию подписочных ссылок
 """
 
+import json
+from urllib.parse import parse_qs, urlsplit
+
 import pytest
 
+from node_client.utils.tmp_url_render import generate_link_from_json
 from web.tests.conftest import FakeAiohttpSession
 
 
@@ -38,6 +42,50 @@ async def vnode_with_template(db_pool, virtual_node_seed):
 
 class TestConfigFileWriteSuccess:
     """Тесты успешной записи конфиг-файла"""
+
+    @pytest.mark.asyncio
+    async def test_write_replaces_stale_xhttp_flow(self, client, vnode_with_template, db_pool):
+        """После смены шаблона /write должен заменить старую ссылку с flow."""
+        vnode_id = vnode_with_template
+        async with db_pool.acquire() as conn:
+            updated = await conn.execute(
+                """
+                UPDATE nodes_protocols AS np SET tmp_id = pt.id, config_link = $2
+                FROM proto_templates AS pt
+                WHERE np.id = $1 AND pt.title = 'xray-vless-reality-xhttp'
+                """,
+                vnode_id,
+                "vless://old@host:443?type=xhttp&flow=xtls-rprx-vision",
+            )
+            assert updated == "UPDATE 1"
+
+        class RenderingNode(FakeAiohttpSession):
+            def post(self, url, **kwargs):
+                body = kwargs["json"]
+                _, link = generate_link_from_json(body["tmp_link"], json.loads(body["content"]))
+                self.json_data = {"success": True, "config_link": link}
+                return super().post(url, **kwargs)
+
+        client.app.state.cmd_center_aiohttp = RenderingNode()
+        stream = {
+            "network": "xhttp",
+            "security": "reality",
+            "xhttpSettings": {"path": "/new", "host": "example.org", "mode": "auto"},
+            "realitySettings": {"serverNames": ["example.org"], "shortIds": ["abcd"]},
+        }
+        content = json.dumps({"inbounds": [{"port": 8443, "streamSettings": stream}]})
+        response = await client.put(
+            "/api/v1/private/cmd_center/config_file/write",
+            json={"node_proto_id": vnode_id, "file_content": content, "flatten_json_users_key": None},
+        )
+        assert response.status_code == 200
+        async with db_pool.acquire() as conn:
+            saved = await conn.fetchval("SELECT config_link FROM nodes_protocols WHERE id = $1", vnode_id)
+        assert saved == response.json()["sub_ready_link"]
+        params = parse_qs(urlsplit(saved).query, keep_blank_values=True)
+        assert params["type"] == ["xhttp"]
+        assert params["path"] == ["/new"]
+        assert "flow" not in params
 
     @pytest.mark.asyncio
     async def test_write_config_success(self, client, vnode_with_template, db_pool):

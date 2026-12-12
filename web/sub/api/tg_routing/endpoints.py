@@ -4,10 +4,14 @@ from fastapi import APIRouter, Query, Depends
 from starlette.requests import Request
 from starlette.responses import Response
 
-from web.sub.anything import tg_routing_is_tg_bot_access
+from web.sub.anything import RecordDict, tg_routing_is_tg_bot_access
 from web.sub.config_dir.logger_config import log_event
 from web.sub.data.postgres import PgSqlDep
-from web.sub.schemas.tg_routing_schema import UserAddSchema
+from web.sub.schemas.tg_routing_schema import (
+    ShopSubPlansResponseSchema,
+    TgUserSubsResponseSchema,
+    UserAddSchema,
+)
 
 router = APIRouter(dependencies=[Depends(tg_routing_is_tg_bot_access)])
 
@@ -24,7 +28,7 @@ async def add_tg_user(body: UserAddSchema, request: Request, db: PgSqlDep):
     return Response(status_code=204)
 
 
-@router.get('/users/get')
+@router.get('/users/get', response_model=RecordDict)
 async def get_tg_user(tg_id: Annotated[int, Query()], request: Request, db: PgSqlDep):
     user_info = await db.tg_routing.tg_user_profile(tg_id)
     log_event(
@@ -33,7 +37,7 @@ async def get_tg_user(tg_id: Annotated[int, Query()], request: Request, db: PgSq
     return user_info
 
 
-@router.get('/users/subs/all')
+@router.get('/users/subs/all', response_model=TgUserSubsResponseSchema)
 async def get_tg_user_subs(tg_id: Annotated[int, Query()], request: Request, db: PgSqlDep):
     user_subs = await db.tg_routing.get_tg_user_subs(tg_id)
     log_event(
@@ -43,7 +47,7 @@ async def get_tg_user_subs(tg_id: Annotated[int, Query()], request: Request, db:
     return {'user_subs': user_subs}
 
 
-@router.get('/sub_plans/all')
+@router.get('/sub_plans/all', response_model=ShopSubPlansResponseSchema)
 async def get_shop_sub_plans(request: Request, db: PgSqlDep):
     sub_plans = await db.tg_routing.get_shop_sub_plans()
     log_event(

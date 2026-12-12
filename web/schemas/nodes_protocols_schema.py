@@ -3,6 +3,8 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 from pydantic_core.core_schema import ValidationInfo
 
+from web.utils.anything import RecordDict
+
 
 def validate_node_constants(value: dict) -> dict:
     if {'user_uuid', 'user_sub_id'} & value.keys():
@@ -121,3 +123,7 @@ class VNodeRegisterResultSchema(BaseModel):
             raise ValueError('Статус не может быть вне диапазона 1-3. 1 - "pending", 2 - "success", 3 - "failed"')
 
         return v
+
+
+class NodeProtocolResponseSchema(BaseModel):
+    node_protocol: RecordDict

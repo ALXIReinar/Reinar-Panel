@@ -17,6 +17,8 @@ from web.schemas.templates_schema import (
     AddTmpSchema,
     EditUserInjectorsSchema,
     GetTmpSchema,
+    TemplateResponseSchema,
+    TemplatesResponseSchema,
     UpdateTmpSchema,
     UserInjector,
 )
@@ -547,7 +549,7 @@ async def _validate_sub_prepare_script(
             await sub_runner.aclose()
 
 
-@router.get('/all')
+@router.get('/all', response_model=TemplatesResponseSchema)
 async def get_all_templates(params: GetTmpSchema, request: Request, db: PgSqlDep, _: JWTCookieDep):
     templates = await db.proto_templates.get_all(params.last_id, params.sort_by, params.limit)
     log_event(
@@ -557,7 +559,7 @@ async def get_all_templates(params: GetTmpSchema, request: Request, db: PgSqlDep
     return {'success': True, 'templates': templates}
 
 
-@router.get('/{tmp_id}')
+@router.get('/{tmp_id}', response_model=TemplateResponseSchema)
 async def get_tmp_by_id(tmp_id: int, request: Request, db: PgSqlDep, _: JWTCookieDep):
     """Получить шаблон по ID с привязанными spec параметрами"""
     result = await db.proto_templates.get_by_id(tmp_id)
