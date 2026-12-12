@@ -184,6 +184,8 @@ jobs:
       - name: Run ARQ Worker tests
         run: |
           echo "🧪 Запуск тестов ARQ Worker..."
+          docker compose -f web/docker-compose.test_arq_worker.yml run --rm --no-deps --user root --entrypoint chown \
+            arq-sub-worker -R appuser:appuser /app/web/arq_worker/arq_logs
           docker compose -f web/docker-compose.test_arq_worker.yml up --abort-on-container-exit --exit-code-from arq-sub-worker
 
       - name: Stop ARQ Worker test containers

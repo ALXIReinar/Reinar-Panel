@@ -569,7 +569,15 @@ echo -e "${GREEN}✓${NC} Контейнеры остановлены"
 
 # Сборка и запуск
 echo -e "\n${YELLOW}Сборка и запуск контейнеров...${NC}"
-docker compose -f docker-compose.admin.yml up -d --build
+docker compose -f docker-compose.admin.yml build
+
+# Именованные тома могут принадлежать root после первого монтирования.
+docker compose -f docker-compose.admin.yml run --rm --no-deps --user root --entrypoint chown \
+    web-service -R appuser:appuser /app/web/web_logs
+docker compose -f docker-compose.admin.yml run --rm --no-deps --user root --entrypoint chown \
+    arq-sub-worker -R appuser:appuser /app/web/arq_worker/arq_logs
+
+docker compose -f docker-compose.admin.yml up -d
 
 # Ожидание запуска
 echo -e "\n${YELLOW}Ожидание запуска сервисов...${NC}"
