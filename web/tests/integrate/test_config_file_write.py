@@ -8,7 +8,6 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from node_client.utils.tmp_url_render import generate_link_from_json
 from web.tests.conftest import FakeAiohttpSession
 
 
@@ -59,14 +58,13 @@ class TestConfigFileWriteSuccess:
             )
             assert updated == "UPDATE 1"
 
-        class RenderingNode(FakeAiohttpSession):
-            def post(self, url, **kwargs):
-                body = kwargs["json"]
-                _, link = generate_link_from_json(body["tmp_link"], json.loads(body["content"]))
-                self.json_data = {"success": True, "config_link": link}
-                return super().post(url, **kwargs)
+        rendered_link = (
+            "vless://{user_uuid}@{n_address}:8443?encryption=none&security=reality&type=xhttp"
+            "&path=/new&host=example.org&mode=auto&sni=example.org&fp={fp}&pbk={public_key}&sid=abcd#{n_title}"
+        )
+        fake_session = FakeAiohttpSession(json_data={"success": True, "config_link": rendered_link})
+        client.app.state.cmd_center_aiohttp = fake_session
 
-        client.app.state.cmd_center_aiohttp = RenderingNode()
         stream = {
             "network": "xhttp",
             "security": "reality",
@@ -79,8 +77,18 @@ class TestConfigFileWriteSuccess:
             json={"node_proto_id": vnode_id, "file_content": content, "flatten_json_users_key": None},
         )
         assert response.status_code == 200
+        assert len(fake_session.calls) == 1
+        _, _, sent_body = fake_session.calls[0]
+        assert sent_body is not None
+        assert sent_body["content"] == content
+        tmp_params = parse_qs(urlsplit(sent_body["tmp_link"]).query, keep_blank_values=True)
+        assert tmp_params["type"] == ["{{inbounds___0___streamSettings___network}}"]
+        assert tmp_params["path"] == ["{{inbounds___0___streamSettings___xhttpSettings___path}}"]
+        assert "flow" not in tmp_params
+
         async with db_pool.acquire() as conn:
             saved = await conn.fetchval("SELECT config_link FROM nodes_protocols WHERE id = $1", vnode_id)
+        assert saved == rendered_link
         assert saved == response.json()["sub_ready_link"]
         params = parse_qs(urlsplit(saved).query, keep_blank_values=True)
         assert params["type"] == ["xhttp"]
@@ -103,7 +111,7 @@ class TestConfigFileWriteSuccess:
         # Конфиг-файл для записи (используем реальный JSON из utils)
         import json
 
-        with open("web/tests/utils/vless-tcp-server-metrics-copy.json", "r", encoding="utf-8") as f:
+        with open("web/tests/utils/vless-tcp-server-metrics-copy.json", encoding="utf-8") as f:  # noqa: ASYNC230
             config_content = json.dumps(json.load(f))
 
         response = await client.put(
@@ -142,7 +150,7 @@ class TestConfigFileWriteSuccess:
         # Используем реальный конфиг
         import json
 
-        with open("web/tests/utils/vless-tcp-server-metrics-copy.json", "r", encoding="utf-8") as f:
+        with open("web/tests/utils/vless-tcp-server-metrics-copy.json", encoding="utf-8") as f:  # noqa: ASYNC230
             config_content = json.dumps(json.load(f))
 
         # Проверяем что config_link пустой ДО записи
@@ -182,7 +190,7 @@ class TestConfigFileWriteSuccess:
         # Используем реальный конфиг с clients
         import json
 
-        with open("web/tests/utils/vless-tcp-server-metrics-copy.json", "r", encoding="utf-8") as f:
+        with open("web/tests/utils/vless-tcp-server-metrics-copy.json", encoding="utf-8") as f:  # noqa: ASYNC230
             config_content = json.dumps(json.load(f))
 
         response = await client.put(
@@ -292,7 +300,7 @@ class TestConfigFileWriteErrors:
 
         import json
 
-        with open("web/tests/utils/vless-tcp-server-metrics-copy.json", "r", encoding="utf-8") as f:
+        with open("web/tests/utils/vless-tcp-server-metrics-copy.json", encoding="utf-8") as f:  # noqa: ASYNC230
             config_content = json.dumps(json.load(f))
 
         response = await client.put(
