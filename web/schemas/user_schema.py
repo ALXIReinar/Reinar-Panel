@@ -3,6 +3,8 @@ from datetime import datetime  # noqa: I001
 from pydantic import BaseModel, Field
 from typing import Literal
 
+from web.utils.anything import RecordDict
+
 
 class UserCreateItem(BaseModel):
     """Один пользователь для bulk insert"""
@@ -89,3 +91,20 @@ class UserSubsUpdateSchema(BaseModel):
     user_subs_to_delete: list[int] | None = Field([])
     user_subs_to_add: list[UserSubAddItem] | None = Field([])
     user_subs_to_update: list[UserSubUpdItem] | None = Field([])
+
+
+class UsersResponseSchema(BaseModel):
+    success: bool
+    users: list[RecordDict]
+
+
+class UserResponseSchema(BaseModel):
+    success: bool
+    user: RecordDict
+    subscriptions: list[RecordDict]
+
+
+class CreatedUsersResponseSchema(BaseModel):
+    success: bool
+    message: str
+    users: list[RecordDict]

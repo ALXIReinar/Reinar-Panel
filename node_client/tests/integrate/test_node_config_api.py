@@ -9,11 +9,11 @@ Integration тесты для эндпоинтов управления конф
 - Используем реальные файлы через tmp_path
 - Используем реальный JSON из vless-tcp-server-metrics.json
 - Проверяем файловые операции и HTTP ответы
-- Для тестов с кастомными конвертерами используем данные из БД (protocol_templates_with_extractors):
-  нода регистрируется с конвертерами шаблона, запросы — без служебных полей. Запуск: --protocol '*'
+- Для кастомных конвертеров берём шаблоны из БД независимо от --protocol.
 """
 
 import asyncio  # noqa: I001
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -23,6 +23,7 @@ import pytest_asyncio
 
 from node_client.api.proto_core.write_behind_caching_file import ConfigWriteBuffer, flatten_key2value
 from node_client.api.sandbox.hot_reload_executor import HotReloadExecutor
+from node_client.tests.utils.db_helpers import load_templates_with_extractors
 from template_runner.client import TemplateClient
 from template_runner.server import TemplateServer
 from node_client.tests.utils.test_data_factory import create_vnode_service_data
@@ -160,13 +161,12 @@ def write_native_config(template: dict, config_path, flatten_keys: list[str], us
     config_path.write_bytes(conf_dumper(config_dict))
 
 
-def custom_converter_templates(templates: list[dict]) -> list[dict]:
-    """Шаблоны с кастомными конвертерами и экстракторами; если в выборке их нет — явный skip, а не пустой проход"""
+@pytest_asyncio.fixture
+async def custom_converter_templates(db_pool) -> list[dict]:
+    """Оба семейства конвертеров обязательны и при стандартном фильтре xray."""
+    templates = await load_templates_with_extractors(db_pool, "*")
     selected = [t for t in templates if has_custom_converters(t) and extract_flatten_keys_from_template(t)]
-    if not selected:
-        pytest.skip(
-            "В выборке --protocol нет шаблонов с кастомными конвертерами (amneziawg, hysteria): запусти с --protocol '*'"
-        )
+    assert {"amneziawg", "hysteria"} <= {t["title"].split("-")[0] for t in selected}
     return selected
 
 
@@ -216,9 +216,7 @@ def report(results: list[str], errors: list[str]) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.db
-async def test_read_config_with_custom_converters_from_db(
-    protocol_templates_with_extractors, ipc_config_client, tmp_path
-):
+async def test_read_config_with_custom_converters_from_db(custom_converter_templates, ipc_config_client, tmp_path):
     """
     /read для шаблонов с кастомными конвертерами (conf, yaml): пользователи вырезаются.
 
@@ -231,7 +229,7 @@ async def test_read_config_with_custom_converters_from_db(
     buffer = client.app.state.core_buffer
     results, errors = [], []
 
-    for template in custom_converter_templates(protocol_templates_with_extractors):
+    for template in custom_converter_templates:
         template_title = template['title']
         flatten_keys = extract_flatten_keys_from_template(template)
         try:
@@ -261,9 +259,7 @@ async def test_read_config_with_custom_converters_from_db(
 
 @pytest.mark.asyncio
 @pytest.mark.db
-async def test_write_config_with_custom_converters_from_db(
-    protocol_templates_with_extractors, ipc_config_client, tmp_path
-):
+async def test_write_config_with_custom_converters_from_db(custom_converter_templates, ipc_config_client, tmp_path):
     """
     /write для шаблонов с кастомными конвертерами: пользователи переносятся из старого файла.
 
@@ -276,7 +272,7 @@ async def test_write_config_with_custom_converters_from_db(
     buffer = client.app.state.core_buffer
     results, errors = [], []
 
-    for template in custom_converter_templates(protocol_templates_with_extractors):
+    for template in custom_converter_templates:
         template_title = template['title']
         flatten_keys = extract_flatten_keys_from_template(template)
         try:
@@ -326,6 +322,25 @@ async def test_write_config_with_custom_converters_from_db(
 # ========== Незарегистрированная нода (требования 5.3, 6.5) ==========
 
 NOT_REGISTERED_MESSAGE = "нода не зарегистрирована в нод-клиенте, выполните реинициализацию"
+
+
+@pytest.mark.asyncio
+async def test_read_off_event_loop(client, tmp_path, monkeypatch):
+    from node_client.tests.utils.test_data_factory import create_vnode_item_with_config
+
+    item = create_vnode_item_with_config(tmp_path, 41)
+    await client.app.state.core_buffer.register_node(item)
+    threads = []
+    read = Path.read_text
+
+    def track_read(path, **kwargs):
+        threads.append(threading.get_ident())
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", track_read)
+    response = await client.post(READ_URL, json={"node_proto_id": 41, "path": item["filepath"]})
+    assert response.status_code == 200
+    assert threads and threading.get_ident() not in threads
 
 
 @pytest.mark.asyncio

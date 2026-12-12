@@ -4,7 +4,13 @@ from starlette.requests import Request
 from web.config_dir.config import ArqDep
 from web.data.postgres import PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
-from web.schemas.sub_plan_schema import SubPlanCreateSchema, SubPlanUpdateSchema, SubPlanVnodesSetSchema
+from web.schemas.sub_plan_schema import (
+    SubPlanCreateSchema,
+    SubPlanResponseSchema,
+    SubPlanUpdateSchema,
+    SubPlanVnodesSetSchema,
+    SubPlansResponseSchema,
+)
 from web.utils.anything import CoreProtoActions
 
 from web.utils.logger_config import log_event
@@ -97,7 +103,7 @@ async def delete_sub_plan(plan_id: int, request: Request, db: PgSqlDep, _: JWTCo
     return {'success': True, 'message': 'Группа подписок удалена'}
 
 
-@router.get('/all')
+@router.get('/all', response_model=SubPlansResponseSchema)
 async def get_all_sub_plans(request: Request, db: PgSqlDep, _: JWTCookieDep, limit: int = 20, offset: int = 0):
     """
     Получить список всех групп подписок
@@ -112,7 +118,7 @@ async def get_all_sub_plans(request: Request, db: PgSqlDep, _: JWTCookieDep, lim
     return {'success': True, 'plans': plans}
 
 
-@router.get('/{plan_id}')
+@router.get('/{plan_id}', response_model=SubPlanResponseSchema)
 async def get_sub_plan(plan_id: int, request: Request, db: PgSqlDep, _: JWTCookieDep):
     """Получить одну группу подписок с привязанными виртуальными нодами"""
     plan = await db.sub_plans.get_by_id(plan_id)

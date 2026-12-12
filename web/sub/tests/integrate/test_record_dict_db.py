@@ -6,6 +6,25 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 
 from web.sub.anything import RecordDict
+from web.sub.api.tg_routing import tg_router
+
+
+def test_bot_record_response_shapes():
+    """Профиль остаётся плоским объектом, подписки и тарифы — массивами записей."""
+    app = FastAPI()
+    app.include_router(tg_router)
+    spec = app.openapi()
+    for path, field in [("users/get", None), ("users/subs/all", "user_subs"), ("sub_plans/all", "sub_plans")]:
+        operation = spec["paths"][f"/api/v1/tg-bot/{path}"]["get"]
+        schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
+        if field is None:
+            assert schema.get("type") == "object"
+        else:
+            assert "$ref" in schema
+            model = spec["components"]["schemas"][schema["$ref"].split("/")[-1]]
+            items = model["properties"][field]
+            assert items["type"] == "array"
+            assert items["items"]["type"] == "object"
 
 
 class _SubDbResponse(BaseModel):

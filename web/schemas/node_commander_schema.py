@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, IPvAnyAddress, Field, field_validator
 
-from web.utils.anything import Constants
+from web.utils.anything import Constants, RecordDict
 from web.utils.logger_config import log_event  # noqa: F401
 
 
@@ -82,3 +82,7 @@ class UserCoreProtoActionSchema(BaseModel):
     user_sub_id: int = Field(description='ID подписки')
     action: Literal['add', 'delete']
     node_proto_id: int
+
+
+class CommandHistoryResponseSchema(BaseModel):
+    records: list[RecordDict]

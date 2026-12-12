@@ -3,6 +3,8 @@ import re
 
 from pydantic import BaseModel, Field, field_validator
 
+from web.utils.anything import RecordDict
+
 
 class ValidatePasswSchema(BaseModel):
     passw: str
@@ -96,3 +98,11 @@ class AdminLogInSchema(BaseModel):
 
 class AdminRegSchema(ValidatePasswSchema):
     login: str = Field(max_length=128, min_length=3)
+
+
+class AdminSeancesResponseSchema(BaseModel):
+    seances: list[RecordDict]
+
+
+class AdminProfileResponseSchema(BaseModel):
+    admin_info: RecordDict

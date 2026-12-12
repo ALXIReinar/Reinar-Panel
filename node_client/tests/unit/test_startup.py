@@ -9,6 +9,8 @@ Unit тесты старта нод-клиента: ConfigWriteBuffer.fetch_star
 - проверку элемента /startup схемой: ошибка называет поле
 """
 
+import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import aiohttp
@@ -19,7 +21,7 @@ from fastapi import FastAPI
 from pydantic import ValidationError
 
 from node_client.api.proto_core.write_behind_caching_file import ConfigWriteBuffer
-from node_client.config import env
+from node_client.config import AuditModes, env
 from node_client.exceptions import AdminPanelError, NodeInitError
 from node_client.tests.utils.test_data_factory import create_vnode_item_with_config
 
@@ -160,25 +162,61 @@ async def test_phys_node_sys_init_registers_all_nodes(tmp_path, admin_session):
 
 
 @pytest.mark.asyncio
-async def test_phys_node_sys_init_fails_on_broken_node(tmp_path, admin_session):
-    """Принцип Trust: битый скрипт любой ноды прерывает старт с понятной ошибкой (node_proto_id и поле)"""
+@pytest.mark.parametrize("failure", ["missing", "script", "state"])
+async def test_phys_node_sys_init_skips_broken_node(tmp_path, admin_session, failure):
+    """Сбой первой ноды не мешает запуску второй и не оставляет воркер первой."""
     buffer = ConfigWriteBuffer(max_batch=5, timeout=0.5)
+    broken = create_vnode_item_with_config(tmp_path, 2)
+    if failure == "missing":
+        await asyncio.to_thread(Path(broken["filepath"]).unlink)
+    elif failure == "script":
+        broken["user_injectors"][0]["extractor_script"] = "def transform(u) ошибка"
+    else:
+        await asyncio.to_thread(Path(broken["filepath"] + ".state.json").write_text, "{")
     answer = {
         "nodes": [
+            broken,
             create_vnode_item_with_config(tmp_path, 1),
-            create_vnode_item_with_config(tmp_path, 2, extractor_script="def transform(u) не компилируется"),
         ],
         "missing": [],
     }
     try:
         with (
             patch.object(buffer, "fetch_startup_data", AsyncMock(return_value=answer)),
-            pytest.raises(NodeInitError) as exc_info,
+            patch.object(env, "audit_mode", AuditModes.strict),
+            patch("node_client.api.proto_core.write_behind_caching_file.log_event") as log,
         ):
             await buffer.phys_node_sys_init(admin_session)
 
-        assert exc_info.value.node_proto_id == 2
-        assert exc_info.value.field == "user_injectors[0].extractor_script"
+        assert set(buffer.node_metadata) == set(buffer.worker_tasks) == {1}
+        assert any(c.kwargs.get("level") == "CRITICAL" and "node_proto_id: 2" in c.args[0] for c in log.call_args_list)
+    finally:
+        await buffer.stop()
+
+
+@pytest.mark.asyncio
+async def test_startup_requires_admin(fake_admin, admin_session):
+    fake_admin["status"] = 404
+    with pytest.raises(AdminPanelError):
+        await ConfigWriteBuffer().phys_node_sys_init(admin_session)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("corrupt", [False, True])
+async def test_initial_state_logging(tmp_path, corrupt):
+    """Пустой файл состояния повреждён, отсутствующий при регистрации штатен."""
+    buffer = ConfigWriteBuffer()
+    item = create_vnode_item_with_config(tmp_path, 1)
+    if corrupt:
+        await asyncio.to_thread(Path(item["filepath"] + ".state.json").write_bytes, b"")
+    try:
+        with (
+            patch.object(env, "audit_mode", AuditModes.lite),
+            patch("node_client.api.proto_core.write_behind_caching_file.log_event") as log,
+        ):
+            await buffer.register_node(item)
+        assert any(c.kwargs.get("level") == "ERROR" for c in log.call_args_list) is corrupt
+        assert buffer.buffer_storage[1] == buffer.operation_revisions[1] == {}
     finally:
         await buffer.stop()
 

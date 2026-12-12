@@ -158,7 +158,6 @@ class ConfigWriteBuffer:
 
         Raises:
             AdminPanelError: админка недоступна или не знает ноду
-            NodeInitError: ошибка валидации/компиляции любой ноды (принцип Trust: старт прерывается)
         """
         log_event(
             f"Инициализация физической ноды | node_title: \033[35m{env.node_title}\033[0m; admin_panel: \033[34m{env.admin_panel_private_ip}:{env.admin_panel_port}\033[0m"
@@ -166,11 +165,22 @@ class ConfigWriteBuffer:
         data = await self.fetch_startup_data(admin_aiohttp, node_proto_ids=[])
 
         nodes = data.get('nodes', [])
+        skipped = []
         for item in nodes:
-            await self.register_node(item)
+            node_id = item.get('node_proto_id') if isinstance(item, dict) else None
+            known = isinstance(node_id, int) and node_id in self.node_metadata
+            try:
+                await self.register_node(item)
+            except (NodeInitError, OSError, ValueError, KeyError, TypeError) as exc:
+                # Строгий аудит может упасть уже после запуска воркера.
+                if not known and isinstance(node_id, int) and node_id in self.node_metadata:
+                    await self.remove_node(node_id)
+                skipped.append(node_id)
+                log_event(f"Нода пропущена | node_proto_id: {node_id}; причина: {exc}", level='CRITICAL')
 
         log_event(
-            f"Инициализация завершена | зарегистрировано: \033[32m{len(nodes)}\033[0m; missing: \033[33m{data.get('missing', [])}\033[0m"
+            f"Инициализация завершена | зарегистрировано: {len(nodes) - len(skipped)}; "
+            f"пропущены: {skipped}; missing: {data.get('missing', [])}"
         )
 
     async def reinit_nodes(
@@ -403,6 +413,7 @@ class ConfigWriteBuffer:
             compiled: {node_proto_id: метаданные из compile_node()}
         """
         new_ids = [node_proto_id for node_proto_id in compiled if node_proto_id not in self.node_metadata]
+        without_state = set()
 
         async with AsyncExitStack() as locks:
             for node_proto_id in sorted(compiled):
@@ -420,7 +431,8 @@ class ConfigWriteBuffer:
             for node_proto_id in new_ids:
                 self.node_queues[node_proto_id] = asyncio.Queue()
                 self.pending_writes[node_proto_id] = set()
-                await self._load_users_from_config(node_proto_id)
+                if not await self._load_users_from_config(node_proto_id):
+                    without_state.add(node_proto_id)
                 self.local_state[node_proto_id] = {}
                 self.worker_tasks[node_proto_id] = asyncio.create_task(self._node_worker(node_proto_id))
         # Аудит — после того, как все новые ноды полностью созданы: исключение аудита (AUDIT_MODE=strict)
@@ -428,7 +440,7 @@ class ConfigWriteBuffer:
         for node_proto_id in new_ids:
             # Контрольная точка с pending восстанавливается штатным сбросом.
             if node_proto_id not in self.dirty_versions:
-                await self._audit_state(node_proto_id)
+                await self._audit_state(node_proto_id, initial_state=node_proto_id in without_state)
         log_event(
             f'\033[36m[Metadata reinit]\033[0m Аудит проведён для новых виртуальных нод в нод-клиенте | new_ids: \033[33m{len(new_ids)}\033[0m'
         )
@@ -692,26 +704,24 @@ class ConfigWriteBuffer:
             await action_map[action](node_proto_id=node_proto_id, user_obj=u)
         return True, "Операция выполнена"
 
-    async def _load_users_from_config(self, node_id: int):
+    async def _load_users_from_config(self, node_id: int) -> bool:
         """
         Загружает существующих пользователей из конфиг-файла в память
 
-        Создаёт маппинг {uuid: user_obj} для O(1) операций
+        Возвращает False только при отсутствии файла состояния.
         """
         metadata = self.node_metadata[node_id]
         try:
             "Читаем конфиг. Если его нет, начинаем с чистого листа"
             # Просто список в памяти будет изначально пуст. При сбросах на диск файл появится сам
             ok, state_config = await self._read_config(f"{metadata['filepath']}.state.json", False)
-            state_config = orjson.loads(state_config)
-
-            # Получаем массив clients
             if not ok:
-                log_event(
-                    f'State Конфиг файл не найден! Начинаем с чистого листа! | node_proto_id: \033[33m{node_id}\033[0m',
-                    level='WARNING',
-                )
+                self.buffer_storage[node_id] = {}
+                self.operation_revisions[node_id] = {}
+                log_event(f'Начальное состояние без пользователей | node_proto_id: {node_id}', level='INFO')
+                return False
 
+            state_config = orjson.loads(state_config)
             users_arr = state_config.get('users', [])
             # Создаём маппинг {uuid: user_obj}
             self.buffer_storage[node_id] = {}
@@ -732,6 +742,8 @@ class ConfigWriteBuffer:
             )
             # Продолжаем с пустым буфером
             self.buffer_storage[node_id] = {}
+            self.operation_revisions[node_id] = {}
+        return True
 
     async def _node_worker(self, node_id: int):
         """
@@ -891,7 +903,7 @@ class ConfigWriteBuffer:
             log_event(f"Исключение при перезагрузке ядра | error: \033[34m{e}\033[0m", level='CRITICAL')
         return False
 
-    async def _audit_state(self, node_id: int):
+    async def _audit_state(self, node_id: int, *, initial_state: bool = False):
         """
         Сверяет Shadow State (фарш) с реальным конфигом (котлетами).
         mode: 'len_only', 'log_diff', 'strict'
@@ -901,9 +913,11 @@ class ConfigWriteBuffer:
 
         try:
             # 1. Читаем фарш (state.json) и конфиг
-            _, state_users = await self._read_config(state_filepath, raise_exc=True)
-            # В json
-            state_users = orjson.loads(state_users)
+            if initial_state and not self.buffer_storage[node_id] and not self.operation_revisions[node_id]:
+                state_users = []
+            else:
+                _, raw_state = await self._read_config(state_filepath, raise_exc=True)
+                state_users = orjson.loads(raw_state)['users']
 
             _, config = await self._read_config(metadata['filepath'], raise_exc=True)
             # в Json - используем конвертер или orjson.loads по умолчанию
@@ -911,8 +925,6 @@ class ConfigWriteBuffer:
                 config = orjson.loads(config)
             else:
                 config = await invoke_script(metadata['config2json_script'], config)
-
-            state_users = state_users['users']
 
             # 2. Проверяем каждый инжектор (массив)
             for injector in metadata['injectors']:
@@ -979,10 +991,10 @@ class ConfigWriteBuffer:
                 content = await f.read()
                 return True, content
         except FileNotFoundError:
-            log_event(f'Конфиг-файл не найден: "\033[31m{filepath}\033[0m"', level='ERROR')
             if not raise_exc:
                 return False, ''
 
+            log_event(f'Конфиг-файл не найден: "\033[31m{filepath}\033[0m"', level='ERROR')
             raise
 
         except orjson.JSONDecodeError as e:

@@ -4,7 +4,14 @@ from starlette.responses import JSONResponse
 from web.data.postgres import PgSqlDep
 from web.config_dir.config import encryption
 from web.schemas.cookie_settings_schema import AccToken, RtToken, JWTCookieDep
-from web.schemas.admins_schema import TokenPayloadSchema, AdminRegSchema, AdminLogInSchema, UpdatePasswSchema
+from web.schemas.admins_schema import (
+    AdminLogInSchema,
+    AdminProfileResponseSchema,
+    AdminRegSchema,
+    AdminSeancesResponseSchema,
+    TokenPayloadSchema,
+    UpdatePasswSchema,
+)
 from web.utils.anything import hide_log_param
 from web.utils.jwt_factory import issue_aT_rT
 from web.utils.logger_config import log_event
@@ -65,7 +72,7 @@ async def log_out(request: Request, response: Response, db: PgSqlDep, _: JWTCook
     return {'success': True, 'message': 'Пользователь вне аккаунта'}
 
 
-@router.post('/private/admins/seances', summary='Все Устройства аккаунта')
+@router.post('/private/admins/seances', summary='Все Устройства аккаунта', response_model=AdminSeancesResponseSchema)
 async def show_seances(request: Request, db: PgSqlDep, _: JWTCookieDep):
     log_event(
         "Запрос всех Устройств с акка | admin_id: %s; s_id: %s",
@@ -97,7 +104,15 @@ async def reset_password(update_secrets: UpdatePasswSchema, db: PgSqlDep, reques
     return {'success': True, 'message': 'Пароль обновлён!'}
 
 
-@router.get('/private/admins/profile')
+@router.get('/private/admins/profile', response_model=AdminProfileResponseSchema)
 async def show_admin_profile(request: Request, db: PgSqlDep, _: JWTCookieDep):
-    db_admin = await db.admins.select_admin(request.state.admin_id)
+    db_admin = await db.admins.admin_info(request.state.admin_id)
+    if db_admin is None:
+        log_event(
+            f'Администратор не найден | admin_id: \033[31m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Администратор не найден'})
+    log_event(f'Выдан профиль | admin_id: \033[32m{request.state.admin_id}\033[0m', request=request)
     return {'admin_info': db_admin}

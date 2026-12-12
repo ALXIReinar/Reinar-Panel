@@ -1,3 +1,4 @@
+import asyncio
 import shutil
 import time
 from pathlib import Path
@@ -26,6 +27,13 @@ async def create_backup(filepath: str) -> str:
     Returns:
         Путь к созданному бэкапу (или пустая строка, если файл не существует)
     """
+    backup = await asyncio.to_thread(_copy_backup, filepath)
+    if backup:
+        await cleanup_old_backups_throttled()
+    return backup
+
+
+def _copy_backup(filepath: str) -> str:
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
 
     source_path = Path(filepath)
@@ -39,9 +47,6 @@ async def create_backup(filepath: str) -> str:
 
     # Копируем файл с сохранением метаданных
     shutil.copy2(filepath, backup_path)
-
-    # Очищаем старые бэкапы (throttled - раз в час)
-    await cleanup_old_backups_throttled()
 
     return str(backup_path)
 
@@ -60,6 +65,10 @@ async def cleanup_old_backups_throttled():
 
 async def cleanup_old_backups():
     """Удаляет бэкапы старше BACKUP_RETENTION_DAYS дней."""
+    await asyncio.to_thread(_cleanup_old_backups)
+
+
+def _cleanup_old_backups():
     if not BACKUP_DIR.exists():
         return
 

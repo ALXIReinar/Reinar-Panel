@@ -1,4 +1,4 @@
-from typing import Literal  # noqa: I001
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from starlette.requests import Request
@@ -8,9 +8,12 @@ from web.config_dir.config import ArqDep
 from web.data.postgres import PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
 from web.schemas.user_schema import (
+    CreatedUsersResponseSchema,
     UserBulkCreateSchema,
-    UserBulkUpdateSchema,
     UserBulkDeleteSchema,
+    UserBulkUpdateSchema,
+    UserResponseSchema,
+    UsersResponseSchema,
     UserSubsUpdateSchema,
     UserUpdateSchema,
 )
@@ -20,7 +23,7 @@ from web.utils.logger_config import log_event
 router = APIRouter(prefix='/private/users', tags=['Users Management'])
 
 
-@router.get('/all')
+@router.get('/all', response_model=UsersResponseSchema)
 async def get_users(
     request: Request,
     db: PgSqlDep,
@@ -38,7 +41,7 @@ async def get_users(
     return {'success': True, 'users': users}
 
 
-@router.get('/{user_id}')
+@router.get('/{user_id}', response_model=UserResponseSchema)
 async def get_user(user_id: int, request: Request, db: PgSqlDep, _: JWTCookieDep):
     user, subs = await db.users.get_by_id(user_id)
     if not user:
@@ -56,7 +59,7 @@ async def get_user(user_id: int, request: Request, db: PgSqlDep, _: JWTCookieDep
     return {'success': True, 'user': user, 'subscriptions': subs}
 
 
-@router.post('/bulk/add')
+@router.post('/bulk/add', response_model=CreatedUsersResponseSchema)
 async def bulk_create_users(body: UserBulkCreateSchema, request: Request, db: PgSqlDep, _: JWTCookieDep):
     """Bulk создание пользователей"""
     log_event(

@@ -2,6 +2,8 @@ from datetime import datetime  # noqa: F401, I001
 from typing import Annotated
 from pydantic import Field, BaseModel, IPvAnyAddress, field_validator
 
+from web.utils.anything import RecordDict
+
 # По nodes.title нод-клиент находит себя (/startup, переменная NODE_TITLE): длина и набор символов —
 # такие, чтобы имя без сюрпризов проходило в URL и в install.sh (буквы любых алфавитов, цифры, пробел, _ . -)
 NODE_TITLE_PATTERN = r'^[\w .-]+$'
@@ -87,3 +89,15 @@ class StartupResponse(BaseModel):
     node_title: str
     nodes: list[VnodeServiceData]
     missing: list[int]
+
+
+class NodesResponseSchema(BaseModel):
+    nodes: list[RecordDict]
+
+
+class NodeResponseSchema(BaseModel):
+    node: RecordDict
+
+
+class NodeProtocolsResponseSchema(BaseModel):
+    protocols: list[RecordDict]

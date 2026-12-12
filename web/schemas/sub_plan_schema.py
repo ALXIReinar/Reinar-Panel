@@ -1,5 +1,7 @@
 from pydantic import BaseModel, Field
 
+from web.utils.anything import RecordDict
+
 
 class SubPlanCreateSchema(BaseModel):
     """Схема для создания группы подписок"""
@@ -32,3 +34,13 @@ class SubPlanOfferSchema(BaseModel):
 class SubPlanVnodesSetSchema(BaseModel):
     add_vnodes: list[int] = []
     remove_vnodes: list[int] = []
+
+
+class SubPlansResponseSchema(BaseModel):
+    success: bool
+    plans: list[RecordDict]
+
+
+class SubPlanResponseSchema(BaseModel):
+    success: bool
+    plan: RecordDict
