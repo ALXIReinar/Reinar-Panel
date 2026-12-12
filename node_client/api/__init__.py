@@ -1,16 +1,14 @@
-from fastapi import APIRouter
+from typing import TYPE_CHECKING
 
-from node_client.config import env
-from .node_config_api import router as node_config_router
-from .execute_api import router as execute_router
-from .proto_core.proto_core_users_api import router as proto_core_users_router
+if TYPE_CHECKING:
+    from .router import main_router as main_router
 
-main_router = APIRouter(prefix='/api/v1/server')
+__all__ = ["main_router"]
 
-main_router.include_router(execute_router)
-main_router.include_router(node_config_router)
-main_router.include_router(proto_core_users_router)
 
-@main_router.get('/node/ping')
-async def health_check():
-    return {"success": True, "message": "pong", "service": env.node_name, "version": "0.1"}
+def __getattr__(name: str):  # noqa: V103 — Python вызывает при импорте main_router
+    if name == "main_router":
+        from .router import main_router
+
+        return main_router
+    raise AttributeError(f"{__name__!r} не содержит {name!r}")

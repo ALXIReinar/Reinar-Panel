@@ -1,6 +1,8 @@
 """
 Конфигурация pytest для тестирования нод-клиента
 """
+
+import asyncio  # noqa: I001
 import os
 import shutil
 from dataclasses import dataclass
@@ -9,9 +11,10 @@ from unittest.mock import AsyncMock, patch
 import time
 
 # ВАЖНО: Устанавливаем переменную окружения ДО любых импортов
-os.environ['ENV_LOCAL_TEST_FILE'] = 'node_client/.env.node.test'
+os.environ['ENV_LOCAL_TEST_FILE'] = os.getenv('ENV_LOCAL_TEST_FILE') or 'node_client/.env.node.test'
 
-from asyncpg import create_pool, Pool, Connection
+from asyncpg import create_pool, Connection  # noqa: I001
+import aiohttp
 import httpx
 import orjson
 import pytest
@@ -23,34 +26,196 @@ from node_client.api import main_router
 from node_client.api.proto_core.write_behind_caching_file import ConfigWriteBuffer
 
 # Импорты утилит
-from node_client.tests.utils.db_helpers import load_template_by_protocol, get_all_active_templates
-from node_client.tests.utils.fake_core import create_mock_subprocess
+from node_client.tests.utils.db_helpers import (
+    load_templates_by_protocol,
+    get_all_active_templates,
+    load_templates_with_extractors,
+)
+
+
+# ========== Helper Functions for Core Management ==========
+
+
+def parse_template_name(template_title: str) -> tuple[str, str]:
+    """
+    Извлекает ядро и протокол из названия шаблона.
+
+    Examples:
+        'xray-vless-reality-tcp' -> ('xray', 'vless')
+        'singbox-trojan-tls-ws' -> ('singbox', 'trojan')
+        'hysteria-hy2-tls' -> ('hysteria', 'hy2')
+        'amneziawg-awg-ipv4' -> ('amneziawg', 'awg')
+
+    Args:
+        template_title: Полное название шаблона из БД
+
+    Returns:
+        tuple[str, str]: (core_type, protocol_type)
+
+    Raises:
+        ValueError: Если формат названия некорректный
+    """
+    parts = template_title.split('-')
+    if len(parts) < 2:
+        raise ValueError(f"Invalid template name format: {template_title}")
+    return parts[0].lower(), parts[1].lower()
+
+
+# Реестр конфигураций: (ядро, протокол) -> конфиг-файл
+CORE_PROTOCOL_CONFIGS = {
+    ('xray', 'vless'): 'xray-vless.json',
+    ('xray', 'vmess'): 'xray-vmess.json',
+    ('xray', 'trojan'): 'xray-trojan.json',
+    ('xray', 'shadowsocks'): 'xray-ss.json',
+    # ('xray', 'hy2'): 'xray-hy2.json',
+    ('singbox', 'vless'): 'singbox-vless.json',
+    ('singbox', 'vmess'): 'singbox-vmess.json',
+    ('singbox', 'trojan'): 'singbox-trojan.json',
+    ('singbox', 'shadowsocks'): 'singbox-ss.json',
+    ('singbox', 'hy2'): 'singbox-hy2.json',
+    ('singbox', 'wg'): 'singbox-wg.json',
+    ('singbox', 'awg'): 'singbox-awg.json',
+    ('singbox', 'tuicv5'): 'singbox-tuicv5.json',
+    ('hysteria', 'hy2'): 'hysteria-hy2.yml',
+}
+
+# Настройки Docker образов для каждого ядра
+CORE_IMAGES = {
+    'xray': {
+        'image': 'teddysun/xray:latest',
+        'mount_path': '/etc/xray/config.json',
+        'start_command': 'xray run -c /etc/xray/config.json',
+        'log_ready_marker': 'started',
+        'api_port': 10085,
+    },
+    'singbox': {
+        'image': 'ghcr.io/sagernet/sing-box:latest',
+        'mount_path': '/etc/sing-box/config.json',
+        'start_command': 'sing-box run -c /etc/sing-box/config.json',
+        'log_ready_marker': 'started',
+        'api_port': 10085,
+    },
+    'hysteria': {
+        'image': 'tobyxdd/hysteria:latest',
+        'mount_path': '/etc/hysteria/config.yaml',
+        'start_command': 'hysteria server -c /etc/hysteria/config.yaml',
+        'log_ready_marker': 'server up',
+        'api_port': 10085,  # trafficStats endpoint
+    },
+}
+
+
+def get_core_container(template_title: str, is_real_mode: bool, request: pytest.FixtureRequest) -> tuple[str, int]:
+    """
+    Возвращает (core_ip, api_port) для указанного шаблона.
+
+    Mock режим: возвращает ('127.0.0.1', 10085)
+    Real режим: поднимает Docker контейнер с соответствующим ядром
+
+    Args:
+        template_title: Полное название шаблона (например, 'xray-vless-reality-tcp')
+        is_real_mode: Флаг реального режима (--mode=real)
+        request: Контекст теста для гарантированной остановки контейнера
+
+    Returns:
+        tuple[str, int]: (host_ip, api_port)
+
+    Raises:
+        pytest.skip: Если:
+            - Запущен в mock режиме (is_real_mode=False)
+            - Ядро не поддерживается (amneziawg)
+            - Конфиг для протокола не найден
+            - Docker контейнер не удалось запустить
+
+    Example:
+        >>> core_ip, api_port = get_core_container('xray-vless-reality-tcp', True, request)
+        >>> print(f"Xray API доступен на {core_ip}:{api_port}")
+    """
+    if not is_real_mode:
+        # Mock режим - возвращаем фиктивные значения
+        return ('127.0.0.1', 10085)
+    # Парсим название шаблона
+    try:
+        core_type, protocol_type = parse_template_name(template_title)
+    except ValueError as e:
+        pytest.skip(f"Cannot parse template name: {e}")
+    # Проверяем поддержку ядра
+    if core_type == 'amneziawg':
+        # pytest.skip("AmneziaWG not supported in real mode (L3 networking issues with Docker)")
+        return False, False
+
+    if core_type not in CORE_IMAGES:
+        return False, False
+
+    # Проверяем наличие конфига для протокола
+    config_key = (core_type, protocol_type)
+    if config_key not in CORE_PROTOCOL_CONFIGS:
+        # pytest.skip(f"No config for {core_type}-{protocol_type} combination")
+        return False, False
+
+    # Получаем конфигурации
+    config_filename = CORE_PROTOCOL_CONFIGS[config_key]
+    core_config = CORE_IMAGES[core_type]
+    # Путь к конфиг-файлу
+    config_path = Path(__file__).parent / "utils" / "base_configs" / config_filename
+    if not config_path.exists():
+        pytest.skip(f"Config file not found: {config_path}")
+    # Создаём контейнер
+    container = DockerContainer(core_config['image'])
+    # Docker SDK принимает пару (IP, порт). None назначает свободный порт на loopback.
+    container.with_bind_ports(core_config['api_port'], ("127.0.0.1", None))  # type: ignore[arg-type]
+    container.with_volume_mapping(str(config_path), core_config['mount_path'], mode="ro")
+    container.with_command(core_config['start_command'])
+    # Запускаем контейнер
+    try:
+        container.start()
+        # Ждём когда ядро запустится
+        wait_for_logs(container, core_config['log_ready_marker'], timeout=15)
+        time.sleep(2)  # Дополнительная пауза для инициализации API
+        # Получаем проброшенный порт API
+        api_port = container.get_exposed_port(core_config['api_port'])
+        host_ip = container.get_container_host_ip()
+        request.addfinalizer(container.stop)
+        return (host_ip, int(api_port))
+    except Exception as e:
+        container.stop()
+        pytest.skip(f"Failed to start {core_type} container: {e}")
+
+
+# ========== End of Helper Functions ==========
+
+
+from node_client.tests.utils.db_helpers import (  # noqa: E402, I001
+    load_templates_by_protocol,  # Новая функция  # noqa: F811
+    load_templates_with_extractors,  # Для тестов шаблонов  # noqa: F811
+    get_all_active_templates,  # noqa: F811
+)
+from node_client.tests.utils.fake_core import create_mock_subprocess  # noqa: E402
 
 
 # ========== Dataclasses ==========
+
 
 @dataclass
 class TemplateScriptFields:
     """
     Поля скриптов из proto_templates
-    
+
     Используется для унифицированного доступа к полям шаблона в тестах.
     Аналогично ExecHistoryStatuses в web модуле.
     """
-    add_user: str = 'api_add_user_script'
-    delete_user: str = 'api_delete_user_script'
+
     bulk_add_users: str = 'api_bulk_add_user_script'
     bulk_delete_users: str = 'api_bulk_delete_user_script'
     get_metrics: str = 'api_metrics_script'
     metrics_parser: str = 'metrics_parser_code'
     lib_names: str = 'proto_python_lib'
-    custom_params_add: str = 'add_script_custom_params'
-    custom_params_delete: str = 'delete_script_custom_params'
     custom_params_bulk_add: str = 'bulk_add_script_custom_params'
     custom_params_bulk_delete: str = 'bulk_delete_script_custom_params'
 
 
 # ========== Pytest Configuration ==========
+
 
 def pytest_addoption(parser):
     """Кастомные аргументы для pytest"""
@@ -58,100 +223,49 @@ def pytest_addoption(parser):
         "--protocol",
         action="store",
         default="xray",
-        help="Протокол для тестирования: xray, hysteria2, shadowsocks (deprecated, используйте --vpn-core)"
-    )
-    parser.addoption(
-        "--vpn-core",
-        action="store",
-        default=None,
-        help="VPN ядра для тестирования (через запятую): xray,hysteria2,shadowsocks. Пример: --vpn-core=xray,hysteria2"
+        help=(
+            "Фильтр для загрузки шаблонов протоколов из БД. "
+            "Поддерживает: "
+            "1) Все шаблоны: --protocol=* (загрузит ВСЕ 24 шаблона) "
+            "2) Фильтр по ядру: --protocol=xray (20 шаблонов с 'xray') "
+            "3) Фильтр по протоколу: --protocol=vless (5 шаблонов с 'vless') "
+            "4) Точное имя: --protocol=xray-vless-reality-tcp (1 шаблон) "
+            "5) Множественные фильтры: --protocol=xray,shadowsocks (OR условие)"
+        ),
     )
     parser.addoption(
         "--mode",
         action="store",
         default="mock",
-        help="Режим тестирования: mock (моки библиотек) или real (реальные Docker контейнеры с ядрами)"
+        help="Режим тестирования: mock (моки библиотек) или real (реальные Docker контейнеры с ядрами)",
     )
 
 
 def pytest_configure(config):
     """Регистрация кастомных маркеров"""
-    config.addinivalue_line(
-        "markers", "real_core: тесты требующие реального VPN ядра (пропускаются в mock режиме)"
-    )
-    config.addinivalue_line(
-        "markers", "slow: медленные тесты (батчинг, таймауты, асинхронность)"
-    )
-    config.addinivalue_line(
-        "markers", "db: тесты требующие доступа к БД"
-    )
-    config.addinivalue_line(
-        "markers", "vpn_core: параметризованные тесты для конкретных VPN ядер"
-    )
-    config.addinivalue_line(
-        "markers", "security: тесты проверяющие sandbox безопасности"
-    )
-    config.addinivalue_line(
-        "markers", "error_handling: тесты проверяющие обработку ошибок"
-    )
+    config.addinivalue_line("markers", "real_core: тесты требующие реального VPN ядра (пропускаются в mock режиме)")
+    config.addinivalue_line("markers", "slow: медленные тесты (батчинг, таймауты, асинхронность)")
+    config.addinivalue_line("markers", "db: тесты требующие доступа к БД")
+    config.addinivalue_line("markers", "vpn_core: параметризованные тесты для конкретных VPN ядер")
+    config.addinivalue_line("markers", "security: тесты проверяющие sandbox безопасности")
+    config.addinivalue_line("markers", "error_handling: тесты проверяющие обработку ошибок")
 
 
 def pytest_collection_modifyitems(config, items):
     """
     Фильтрация тестов на основе CLI аргументов
-    
+
     Логика:
     1. --mode=mock → пропускаем тесты с маркером real_core
-    2. --vpn-core=xray,hysteria2 → запускаем тесты только для указанных ядер
+    2. --protocol используется для фильтрации шаблонов при загрузке (в фикстурах)
     """
     test_mode = config.getoption("--mode")
-    vpn_cores_arg = config.getoption("--vpn-core")
-    
-    # Парсим список ядер
-    if vpn_cores_arg:
-        enabled_cores = [core.strip().lower() for core in vpn_cores_arg.split(',')]
-    else:
-        # Если --vpn-core не указан, используем --protocol (обратная совместимость)
-        protocol = config.getoption("--protocol")
-        enabled_cores = [protocol.lower()] if protocol else []
-    
     # 1. Пропускаем real_core тесты в mock режиме
     if test_mode == "mock":
         skip_real = pytest.mark.skip(reason="Пропускаем real_core тесты в mock режиме (используйте --mode=real)")
         for item in items:
             if "real_core" in item.keywords:
                 item.add_marker(skip_real)
-    
-    # 2. Фильтруем тесты по VPN ядрам
-    if enabled_cores:
-        for item in items:
-            # Проверяем есть ли у теста маркер vpn_core с параметром
-            vpn_core_markers = [m for m in item.iter_markers(name="vpn_core")]
-            
-            if vpn_core_markers:
-                # Извлекаем имя ядра из параметризации теста
-                test_core = None
-                
-                # Проверяем callspec (для параметризованных тестов)
-                if hasattr(item, 'callspec'):
-                    # Ищем параметр который содержит имя протокола
-                    for param_name, param_value in item.callspec.params.items():
-                        if param_name in ['template', 'protocol_name', 'core_name']:
-                            # Извлекаем имя протокола из template dict или напрямую
-                            if isinstance(param_value, dict):
-                                test_core = param_value.get('title', '').lower()
-                            else:
-                                test_core = str(param_value).lower()
-                            break
-                
-                # Если нашли ядро и оно не в enabled_cores → пропускаем
-                if test_core:
-                    # Проверяем частичное совпадение (xray в vless_tcp_sni_based)
-                    core_matches = any(enabled_core in test_core for enabled_core in enabled_cores)
-                    
-                    if not core_matches:
-                        skip_msg = f"Пропускаем тест для '{test_core}' (запрошены: {', '.join(enabled_cores)})"
-                        item.add_marker(pytest.mark.skip(reason=skip_msg))
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -163,6 +277,7 @@ def ensure_test_database():
 
 
 # ========== Database Fixtures ==========
+
 
 @pytest.fixture(scope="session")
 async def db_pool():
@@ -195,7 +310,17 @@ async def db_pool():
 
 @pytest.fixture(scope="session")
 def protocol_name(request):
-    """Получаем имя протокола из CLI аргумента --protocol"""
+    """
+    Получаем фильтр протокола/ядра из CLI аргумента --protocol
+
+    Поддерживает:
+    - Одиночный фильтр: --protocol=xray
+    - Множественные фильтры: --protocol=xray,shadowsocks
+    - Точное совпадение: --protocol=xray-vless-reality-tcp
+
+    Returns:
+        str: Строка с фильтром(ами), разделёнными запятой
+    """
     return request.config.getoption("--protocol")
 
 
@@ -205,28 +330,17 @@ def test_mode(request):
     return request.config.getoption("--mode")
 
 
-@pytest.fixture(scope="session")
-def enabled_vpn_cores(request):
-    """
-    Список VPN ядер для тестирования
-    
-    Returns:
-        list[str]: Список имён ядер ['xray', 'hysteria2']
-    """
-    vpn_cores_arg = request.config.getoption("--vpn-core")
-    
-    if vpn_cores_arg:
-        return [core.strip().lower() for core in vpn_cores_arg.split(',')]
-    
-    # Fallback на --protocol для обратной совместимости
-    protocol = request.config.getoption("--protocol")
-    return [protocol.lower()] if protocol else []
-
-
 @pytest.fixture
 def is_real_mode(test_mode):
     """Проверка что запущен real режим (с реальными ядрами)"""
     return test_mode == "real"
+
+
+@pytest.fixture
+def uses_real_core(request):
+    """Текущий параметризованный вариант использует настоящее ядро."""
+    callspec = getattr(request.node, "callspec", None)
+    return callspec is not None and callspec.params.get("use_real_core", False)
 
 
 @pytest.fixture
@@ -237,125 +351,109 @@ def is_mock_mode(test_mode):
 
 # ========== Real Core Fixtures (Docker testcontainers) ==========
 
+
 @pytest.fixture(scope="function")
-def xray_core_container(is_real_mode):
+def xray_core_container(is_real_mode, request):
     """
-    Поднимает реальный Xray контейнер для E2E тестов
-    
+    Поднимает реальный Xray контейнер для E2E тестов.
+
+    DEPRECATED: Используйте get_core_container(template_title, is_real_mode) вместо этой фикстуры.
+
+    Оставлена для обратной совместимости со старыми тестами.
+
     Используется только при --mode=real
-    
+
     Returns:
         tuple[str, int]: (host_ip, api_port) для подключения к Xray API
-        
+
     Raises:
         pytest.skip: Если запущен в mock режиме
     """
-    if not is_real_mode:
-        pytest.skip("Real core tests require --mode=real")
-    
-    # Путь к тестовому конфигу Xray
-    config_path = Path(__file__).parent / "utils" / "vless-tcp-server-metrics.json"
-    
-    if not config_path.exists():
-        pytest.skip(f"Xray config not found: {config_path}")
-    
-    # Создаём контейнер с Xray
-    container = DockerContainer("teddysun/xray:latest")
-    container.with_exposed_ports(10085, 443)  # API port, VLESS port
-    container.with_volume_mapping(str(config_path), "/etc/xray/config.json", mode="ro")
-    container.with_command("xray run -c /etc/xray/config.json")
-    
-    # Запускаем контейнер
-    container.start()
-    
-    try:
-        # Ждём когда Xray запустится (ищем логи о старте)
-        wait_for_logs(container, "started", timeout=10)
-        time.sleep(1)  # Дополнительная пауза для инициализации API
-        
-        # Получаем проброшенный порт API
-        api_port = container.get_exposed_port(10085)
-        host_ip = container.get_container_host_ip()
-        
-        yield (host_ip, int(api_port))
-        
-    finally:
-        # Останавливаем контейнер
-        container.stop()
+    # Используем новую универсальную функцию
+    return get_core_container('xray-vless-tcp', is_real_mode, request)
 
 
 @pytest.fixture(scope="session")
-async def cached_protocol_template(db_pool, enabled_vpn_cores):
+async def protocol_templates(db_pool, protocol_name):
     """
-    Загружается один раз из БД, затем переиспользуется во всех тестах.
-    Pytest автоматически кэширует результат благодаря scope="session".
-    
-    Returns:
-        dict: Полный шаблон со всеми скриптами и метаданными
-        
-    Raises:
-        pytest.skip: Если шаблон не найден в БД
-    """
-    protocol_name = enabled_vpn_cores[0] if enabled_vpn_cores else "xray"
-    template = await load_template_by_protocol(db_pool, protocol_name)
+    Загружает ВСЕ шаблоны по фильтру --protocol.
 
-    if not template:
+    Примеры использования в тестах:
+
+    # Тест для всех шаблонов
+    async def test_all_templates_have_scripts(protocol_templates):
+        for template in protocol_templates:
+            assert template['api_bulk_add_user_script'], f"{template['title']} missing bulk_add script"
+            assert template['api_bulk_delete_user_script'], f"{template['title']} missing bulk_delete script"
+
+    # Тест с одним шаблоном (первым)
+    async def test_something(protocol_template):  # единственное число!
+        assert protocol_template['title']
+
+    Примеры запуска:
+    - pytest --protocol=xray → загрузит все шаблоны xray
+    - pytest --protocol=vless → загрузит все vless шаблоны на любом ядре
+    - pytest --protocol=xray-vless → загрузит все xray-vless шаблоны
+
+    Returns:
+        list[dict]: Список шаблонов со всеми скриптами и метаданными
+
+    Raises:
+        pytest.skip: Если шаблоны не найдены в БД
+    """
+    templates = await load_templates_by_protocol(db_pool, protocol_name)
+
+    if not templates:
         # Пробуем показать доступные шаблоны для помощи пользователю
         available = await get_all_active_templates(db_pool)
         available_names = [t['title'] for t in available]
         pytest.skip(
-            f"Шаблон для протокола '{protocol_name}' не найден в БД. "
+            f"Шаблоны по фильтру '{protocol_name}' не найдены в БД. "
             f"Доступные шаблоны: {available_names}. "
-            f"Используйте --vpn-core={available_names[0].split()[0].lower() if available_names else 'hysteria2'}"
+            f"Попробуйте: --protocol={available_names[0] if available_names else 'xray'}"
         )
-    
-    return template
+    return templates
 
 
-@pytest.fixture
-async def protocol_template(cached_protocol_template):
+@pytest.fixture(scope="session")
+async def protocol_templates_with_extractors(db_pool, protocol_name):
     """
-    Возвращает кэшированный шаблон протокола
-    
-    Обёртка для обратной совместимости с существующими тестами.
-    Все тесты используют один кэшированный шаблон.
-    
+    Загружает ВСЕ шаблоны по фильтру --protocol вместе с их extractors.
+
+    Расширенная версия protocol_templates, которая также загружает
+    связанные extractors из таблицы templates_users_extractors.
+
+    Используется в integration тестах для проверки:
+    - Наличия и валидности extractors
+    - Структуры constant_user_data_obj
+    - Выполнения скриптов с реальными данными
+
+    Примеры запуска:
+    - pytest tests/integration/test_protocol_templates.py --protocol=xray
+    - pytest tests/integration/test_protocol_templates.py --protocol=*
+
     Returns:
-        dict: Полный шаблон со всеми скриптами и метаданными
-    """
-    return cached_protocol_template
+        list[dict]: Список шаблонов с полем 'extractors' (список extractors)
 
-
-
-@pytest.fixture
-def get_script_from_template(cached_protocol_template):
-    """
-    Возвращает функцию для получения скрипта/поля из шаблона по имени
-    
-    Использует TemplateScriptFields для унифицированного доступа к полям.
-    
-    Returns:
-        callable: Функция _get(field_name: str) -> str
-        
-    Example:
-        script = get_script_from_template(TemplateScriptFields.add_user)
-        lib_names = get_script_from_template(TemplateScriptFields.lib_names)
-        
     Raises:
-        pytest.skip: Если поле не найдено в шаблоне
+        pytest.skip: Если шаблоны не найдены в БД
     """
-    def _get(field_name: str):
-        value = cached_protocol_template.get(field_name)
-        if value is None:
-            pytest.skip(
-                f"Поле '{field_name}' не найдено в шаблоне '{cached_protocol_template.get('title', 'unknown')}'"
-            )
-        return value
-    
-    return _get
+    templates = await load_templates_with_extractors(db_pool, protocol_name)
+
+    if not templates:
+        # Пробуем показать доступные шаблоны для помощи пользователю
+        available = await get_all_active_templates(db_pool)
+        available_names = [t['title'] for t in available]
+        pytest.skip(
+            f"Шаблоны по фильтру '{protocol_name}' не найдены в БД. "
+            f"Доступные шаблоны: {available_names}. "
+            f"Попробуйте: --protocol={available_names[0] if available_names else '*'}"
+        )
+    return templates
 
 
 # ========== File System Fixtures ==========
+
 
 @pytest.fixture(scope="session")
 def base_config_path():
@@ -367,7 +465,7 @@ def base_config_path():
 def test_configs_dir(tmp_path_factory):
     """
     Временная директория для конфиг-файлов на весь session
-    
+
     Создаётся один раз, удаляется после всех тестов
     """
     temp_dir = tmp_path_factory.mktemp("test_configs")
@@ -379,7 +477,7 @@ def test_configs_dir(tmp_path_factory):
 def working_config_path(test_configs_dir, base_config_path):
     """
     Рабочая копия конфиг-файла для тестов (создаётся один раз на session)
-    
+
     Копируем базовый конфиг в временную директорию.
     Все тесты работают с этой копией.
     """
@@ -392,7 +490,7 @@ def working_config_path(test_configs_dir, base_config_path):
 def temp_config_path(tmp_path):
     """
     Временный конфиг для одного теста (function scope)
-    
+
     Используется когда тесту нужен изолированный конфиг
     """
     config_path = tmp_path / "test_config.json"
@@ -401,11 +499,12 @@ def temp_config_path(tmp_path):
 
 # ========== ConfigWriteBuffer Fixtures ==========
 
+
 @pytest.fixture
 async def fast_buffer(tmp_path):
     """
     ConfigWriteBuffer с быстрым timeout для тестов
-    
+
     timeout=1 сек вместо дефолтных 10 для ускорения тестов
     max_batch=5 для проверки батчинга
     """
@@ -418,7 +517,7 @@ async def fast_buffer(tmp_path):
 async def mock_core_buffer(tmp_path):
     """
     ConfigWriteBuffer с очень быстрым timeout для unit тестов
-    
+
     timeout=0.5 сек для быстрых тестов
     """
     buffer = ConfigWriteBuffer(max_batch=5, timeout=0.5)
@@ -426,23 +525,31 @@ async def mock_core_buffer(tmp_path):
     await buffer.stop()
 
 
+@pytest.fixture
+async def mock_buffer(mock_core_buffer):
+    """
+    Алиас для mock_core_buffer для совместимости с integrate тестами
+    """
+    return mock_core_buffer
+
+
 # ========== Mock Fixtures ==========
+
 
 @pytest.fixture
 def mock_subprocess():
     """
     Мок subprocess.run для execute_api
-    
+
     По умолчанию возвращает успешный результат.
     Можно переопределить в конкретном тесте.
-    
+
     Example:
         def test_execute(mock_subprocess):
             mock_subprocess.return_value.stdout = "custom output"
             # ...
     """
     mock = create_mock_subprocess(returncode=0, stdout="Success", stderr="")
-    
     with patch('subprocess.run', mock):
         yield mock
 
@@ -451,11 +558,10 @@ def mock_subprocess():
 def mock_subprocess_timeout():
     """
     Мок subprocess.run который выбрасывает TimeoutExpired
-    
+
     Используется для тестирования таймаутов команд
     """
     mock = create_mock_subprocess(raise_timeout=True)
-    
     with patch('subprocess.run', mock):
         yield mock
 
@@ -464,12 +570,11 @@ def mock_subprocess_timeout():
 def mock_hot_reload_success():
     """
     Мок HotReloadExecutor с успешным выполнением скрипта
-    
+
     Возвращает (True, "success message")
     """
     mock = AsyncMock(return_value=(True, "Hot-reload успешно выполнен"))
-    
-    with patch('node_client.api.proto_core.hot_reload_executor.HotReloadExecutor.execute_action_script', mock):
+    with patch('node_client.api.sandbox.hot_reload_executor.HotReloadExecutor.execute_action_script', mock):
         yield mock
 
 
@@ -477,39 +582,45 @@ def mock_hot_reload_success():
 def mock_hot_reload_failure():
     """
     Мок HotReloadExecutor с провалом скрипта
-    
+
     Возвращает (False, "error message")
     """
     mock = AsyncMock(return_value=(False, "Hot-reload провалился"))
-    
-    with patch('node_client.api.proto_core.hot_reload_executor.HotReloadExecutor.execute_action_script', mock):
+    with patch('node_client.api.sandbox.hot_reload_executor.HotReloadExecutor.execute_action_script', mock):
         yield mock
 
 
 # ========== FastAPI Client Fixtures ==========
 
+
 @pytest.fixture
 async def client(mock_core_buffer):
     """
     FastAPI TestClient без middleware для тестирования API
-    
+
     Middleware (OnlyAdminAccessMiddleware) отключен для тестов,
     чтобы не проверять IP на каждый запрос.
-    
+
     Returns:
         httpx.AsyncClient: Клиент для отправки запросов к API
     """
     app = FastAPI()
     app.include_router(main_router)
-    
+    from node_client.exceptions import NodeNotRegisteredError
+    from node_client.main import node_not_registered_handler
+
+    app.add_exception_handler(NodeNotRegisteredError, node_not_registered_handler)
     # Добавляем core_buffer в state приложения
     app.state.core_buffer = mock_core_buffer
-    
     # Middleware НЕ добавляем для тестов (OnlyAdminAccessMiddleware)
     # Это позволяет тестировать API без проверки IP
-    
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+    # ASGITransport не запускает lifespan: сессию к админке создаём, как это делает lifespan
+    async with (
+        aiohttp.ClientSession() as admin_aiohttp,
+        httpx.AsyncClient(transport=transport, base_url="http://test") as ac,
+    ):
+        app.state.admin_aiohttp = admin_aiohttp
         ac.app = app  # Сохраняем ссылку для доступа к app.state
         yield ac
 
@@ -518,46 +629,55 @@ async def client(mock_core_buffer):
 async def client_with_real_buffer(fast_buffer):
     """
     FastAPI TestClient с реальным ConfigWriteBuffer
-    
+
     Используется для интеграционных тестов где нужна
     реальная логика батчинга и таймаутов.
     """
     app = FastAPI()
     app.include_router(main_router)
+    from node_client.exceptions import NodeNotRegisteredError
+    from node_client.main import node_not_registered_handler
+
+    app.add_exception_handler(NodeNotRegisteredError, node_not_registered_handler)
     app.state.core_buffer = fast_buffer
-    
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+    async with (
+        aiohttp.ClientSession() as admin_aiohttp,
+        httpx.AsyncClient(transport=transport, base_url="http://test") as ac,
+    ):
+        app.state.admin_aiohttp = admin_aiohttp
         ac.app = app
         yield ac
 
 
 # ========== E2E Test Fixtures ==========
 
+
 @pytest.fixture
 async def e2e_buffer(tmp_path):
     """
     ConfigWriteBuffer для E2E тестов с очень быстрым timeout
-    
+
     timeout=0.3 сек для быстрого срабатывания воркера в тестах
     """
     buffer = ConfigWriteBuffer(max_batch=5, timeout=0.3)
     yield buffer
     await buffer.stop()
+    # Небольшая задержка для гарантии завершения всех I/O операций
+    await asyncio.sleep(0.1)
 
 
 @pytest.fixture
 async def e2e_client(e2e_buffer):
     """
     FastAPI TestClient для E2E тестов с реальным буфером
-    
+
     Используется для полномасштабных E2E тестов пайплайна:
     HTTP → Hot-reload → WBC → Disk → Reload
     """
     app = FastAPI()
     app.include_router(main_router)
     app.state.core_buffer = e2e_buffer
-    
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
         ac.app = app
@@ -568,10 +688,11 @@ async def e2e_client(e2e_buffer):
 def e2e_config_path(tmp_path, base_config_path):
     """
     Временный конфиг для E2E теста (изолированный для каждого теста)
-    
+
     Копирует базовый конфиг в уникальную временную директорию
     """
     import shutil
+
     e2e_config = tmp_path / "e2e_config.json"
     shutil.copy(base_config_path, e2e_config)
     return e2e_config
@@ -579,11 +700,12 @@ def e2e_config_path(tmp_path, base_config_path):
 
 # ========== Utility Fixtures ==========
 
+
 @pytest.fixture(autouse=True)
 def reset_env_vars():
     """
     Автоматическая фикстура для сброса переменных окружения между тестами
-    
+
     Гарантирует что изменения env не влияют на другие тесты
     """
     original_env = os.environ.copy()

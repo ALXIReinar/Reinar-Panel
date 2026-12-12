@@ -1,41 +1,37 @@
-"""
-Схемы для управления пользователями в ядре протокола
-"""
-from pydantic import BaseModel, Field, field_validator
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class CoreUserSchema(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    user_uuid: str = Field(min_length=1, pattern=r"\S")
+    user_sub_id: Annotated[int, Field(strict=True, gt=0)] | Annotated[str, Field(min_length=1, pattern=r"\S")]
 
 
 class BaseUserCoreSchema(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     node_proto_id: int = Field(..., gt=0, description='ID инстанса ядра (виртуальной ноды)')
-    core_lib: str | None = Field(None, max_length=100, description='Библиотека для hot-reload (grpcio, requests)')
-    reload_core_command: str = Field(None, max_length=255, description='Команда перезагрузки ядра')
-    core_port: int | None = Field(gt=0, le=65535, description='Порт к апи ядра для взаимодействия через скрипты')
-    config_file_path: str = Field(..., min_length=1, description='Путь к конфиг-файлу')
-    flatten_json_users_key: str = Field(..., min_length=1, description='Flatten-json путь до массива clients')
-    flatten_user_identifier_key: str = Field(..., min_length=1, description='Flatten-json путь до идентификатора пользователя'
-                                                                            ' относительно массива clients')
-    custom_params: dict | None = Field(description='Зависимости для скрипта, которые идут отдельно от объекта пользователя')
+    core_port: int | None = Field(None, gt=0, le=65535, description='Порт к апи ядра для взаимодействия через скрипты')
+    custom_params: dict | None = Field(
+        None, description='Зависимости для скрипта, которые идут отдельно от объекта пользователя'
+    )
+    users: list[CoreUserSchema] = Field(..., description='Список объектов пользователей')
+    action: Literal["add", "delete"] = Field(description="Операция: 1/'add' - добавление, 2/'delete' - удаление")
+    revisions: dict[str, Annotated[int, Field(strict=True, gt=0)]] | None = None
 
-class UserCoreDeleteSchema(BaseModel):
-    uuid: str = Field(max_length=36)
+    @model_validator(mode="after")
+    def validate_revisions(self):
+        if self.revisions is not None:
+            sub_ids = {str(user.user_sub_id) for user in self.users}
+            if len(sub_ids) != len(self.users) or self.revisions.keys() != sub_ids:
+                raise ValueError("На каждую подписку в пачке требуется ровно одна ревизия")
+        return self
 
-    node_proto_id: int = Field(description='ID ноды в группе подписок. Служебное, не для нод-кдиента')
-    user_sub_id: int = Field(description='ID купленной пользователем подписки. Служебное, не для нод-кдиента')
-
-
-class AddUserCoreSchema(BaseUserCoreSchema):
-    """Схема для добавления пользователя в ядро протокола"""
-    user_obj: dict = Field(..., description='Готовый объект пользователя для конфига')
-    add_script: str | None = Field(None, description='Python скрипт для добавления через API')
-
-class DeleteUserCoreSchema(BaseUserCoreSchema):
-    """Схема для удаления пользователя из ядра протокола"""
-    user_obj: dict = Field(..., description='Готовый объект пользователя для конфига')
-    delete_script: str | None = Field(None, description='Python скрипт для удаления через API')
-
-class BulkDeleteUserCoreSchema(BaseUserCoreSchema):
-    bulk_delete_script: str | None
-    users: list[UserCoreDeleteSchema]
-
-class BulkAddUserCoreSchema(BaseUserCoreSchema):
-    bulk_add_script: str | None
-    users: list[dict]
+    @field_validator("action", mode="before")
+    @classmethod
+    def convert_int_to_str(cls, value):
+        mapping = {1: "add", 2: "delete"}
+        return mapping.get(value, value)

@@ -1,6 +1,6 @@
 from asyncpg import Connection
 
-from web.arq_worker.utils.anything import CoreProtoActions
+from web.arq_worker.utils.anything import CoreProtoActions, UserStatuses, VnodeRegStatuses
 
 
 class MetricsQueries:
@@ -9,51 +9,12 @@ class MetricsQueries:
 
     async def get_all_nodes_for_metrics_cron(self):
         query = '''
-        SELECT np.id, n.ip, n.private_ip, n.api_port, np.metrics_port, pt.metrics_command, pt.api_metrics_script, pt.proto_python_lib,
-               pt.metrics_parser_code, pt.sub_required_libs
+        SELECT np.id, n.ip, n.private_ip, n.api_port, np.metrics_port
         FROM nodes n
-        JOIN nodes_protocols np ON np.node_id = n.id AND np.user_visible = true
-        JOIN protocols p ON np.proto_id = p.id
-        JOIN proto_templates pt ON p.tmp_id = pt.id
+        JOIN nodes_protocols np ON np.node_id = n.id AND np.reg_status = $1
         WHERE n.is_active = true AND np.metrics_port IS NOT NULL
         '''
-        return await self.conn.fetch(query)
-
-
-
-    async def get_vnodes_by_outbox_events(self, outbox_ids: list[int]):
-        query = '''
-        -- 1. Собираем информацию о нодах по событиям
-        WITH limited_nodes_info AS (
-            SELECT us.uuid, us.id AS user_sub_id, sno.node_proto_id, n.private_ip, n.api_port, np.metrics_port,
-                   pt.proto_python_lib, pt.api_bulk_delete_user_script, pt.flatten_json_users_key, pt.flatten_user_identifier_key,
-                   pt.reload_core_command, np.config_path, pt.bulk_delete_script_custom_params
-            FROM (SELECT UNNEST($1::bigint[]) AS outbox_id) AS limited_outbox_events
-            JOIN sub_nodes_outbox sno ON sno.id = limited_outbox_events.outbox_id
-            JOIN user_subs us ON us.id = sno.user_sub_id
-            JOIN nodes_protocols np ON np.id = sno.node_proto_id AND np.user_visible = true 
-            JOIN nodes n ON np.node_id = n.id AND n.is_active = true 
-            JOIN protocols p ON np.proto_id = p.id 
-            JOIN proto_templates pt ON p.tmp_id = pt.id 
-        )
-        -- 2. Группируем пользователей по нодам для пакетной отправки
-        SELECT node_proto_id, private_ip, api_port, metrics_port, proto_python_lib, api_bulk_delete_user_script, 
-               flatten_json_users_key, flatten_user_identifier_key, reload_core_command, config_path, bulk_delete_script_custom_params,
-               COALESCE(
-                   json_agg(
-                       json_build_object( 
-                           'uuid', uuid, 
-                           'user_sub_id', user_sub_id,
-                           'node_proto_id', node_proto_id
-                       )
-                   ),
-                   '[]'::json
-               ) AS users
-        FROM limited_nodes_info
-        GROUP BY node_proto_id, private_ip, api_port, metrics_port, proto_python_lib, api_bulk_delete_user_script, 
-                 flatten_json_users_key, flatten_user_identifier_key, reload_core_command, config_path, bulk_delete_script_custom_params
-        '''
-        return await self.conn.fetch(query, outbox_ids)
+        return await self.conn.fetch(query, VnodeRegStatuses.success)
 
     async def update_traffic(self, user_sub_ids: list[str], traffic_add_mbs: list[int]):
         """
@@ -62,6 +23,11 @@ class MetricsQueries:
         """
         # Запрос 1: Обновляем трафик
         query_update_traffic = """
+        WITH upd_users_activity  AS (
+            UPDATE users SET online_status = $3, updated_at = NOW()
+            FROM user_subs
+            WHERE users.id = user_subs.user_id AND user_subs.is_active = true
+        )
         UPDATE user_subs us
         SET used_mb = us.used_mb + t.traffic_add,
             traffic_used_day_mb = us.traffic_used_day_mb + t.traffic_add
@@ -95,8 +61,10 @@ class MetricsQueries:
         SELECT std.uuid, std.user_sub_id, $2, vsp.node_proto_id
         FROM subs_to_disable std
         JOIN vnodes_sub_plans vsp ON std.sub_plan_id = vsp.sub_plan_id
-        JOIN nodes_protocols np ON vsp.node_proto_id = np.id AND np.user_visible = true
+        JOIN nodes_protocols np ON vsp.node_proto_id = np.id AND np.reg_status = $3
         RETURNING sub_nodes_outbox.id
         """
-        await self.conn.execute(query_update_traffic, user_sub_ids, traffic_add_mbs)
-        return await self.conn.fetch(query_block_and_outbox, user_sub_ids, CoreProtoActions.delete)
+        await self.conn.execute(query_update_traffic, user_sub_ids, traffic_add_mbs, UserStatuses.online)
+        return await self.conn.fetch(
+            query_block_and_outbox, user_sub_ids, CoreProtoActions.delete, VnodeRegStatuses.success
+        )

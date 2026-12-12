@@ -5,7 +5,6 @@ name: test_reinar_panel_arq_worker
 services:
   pg_db:
     image: postgres:16
-    container_name: pg_db
     environment:
       - POSTGRES_USER=${PG_ADMIN}
       - POSTGRES_PASSWORD=${PG_ADMIN_PASSWORD}
@@ -19,13 +18,11 @@ services:
     restart: on-failure
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./secrets/test_dumps:/docker-entrypoint-initdb.d:z
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${PG_PORT}:5432"
 
   redis:
     image: redis:7.2-alpine
-    container_name: redis
     command:
       - redis-server
       - --requirepass
@@ -37,19 +34,30 @@ services:
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD}
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT}:6379"
 
   arq-sub-worker:
-    container_name: test_arq-sub-worker
     build: .
     image: reinar_panel/web_service:${IMAGE_TAG:-latest}
-    command: python -m pytest web/arq_worker/tests -v
+    command: >
+      sh -c "alembic -c web/alembic.ini upgrade head &&
+             python web/db/seed_data.py &&
+             python -m pytest web/arq_worker/tests -v"
     depends_on:
       pg_db:
         condition: service_healthy
     environment:
       - ENV_FILE=/run/secrets/env.arq.test
+
+      - PG_DB=test_${PG_DB}
+      - PG_ADMIN=${PG_ADMIN}
+      - PG_ADMIN_PASSWORD=${PG_ADMIN_PASSWORD}
+      - PG_PORT=${PG_PORT}
+      - PG_HOST=localhost
     network_mode: host
+    volumes:
+#      - .:/app/web
+      - arq_logs:/app/web/arq_worker/arq_logs
     secrets:
       - env.arq.test
 
@@ -59,12 +67,10 @@ volumes:
     driver: local
   redis_data:
     driver: local
+  arq_logs:
+    driver: local
 
 secrets:
   env.arq.test:
     file: arq_worker/.env.arq.test
-  private_key.pem:
-    file: secrets/test_keys/private_key.pem
-  public_key.pem:
-    file: secrets/test_keys/public_key.pem
 

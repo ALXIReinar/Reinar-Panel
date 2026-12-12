@@ -1,0 +1,8 @@
+- template: hysteria-hy2-tls
+  install_script: hysteria/hy2/tls.sh
+- template: hysteria-hy2-tls-hopping
+  install_script: hysteria/hy2/tls-hopping.sh
+- template: hysteria-hy2-tls-salamander
+  install_script: hysteria/hy2/tls-salamander.sh
+- template: hysteria-hy2-tls-salamander-hopping
+  install_script: hysteria/hy2/tls-salamander-hopping.sh

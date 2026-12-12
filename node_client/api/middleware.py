@@ -1,4 +1,4 @@
-import secrets
+import secrets  # noqa: F401, I001
 
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Send, Receive, Scope
@@ -11,7 +11,9 @@ class OnlyAdminAccessMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
-        if scope["type"] not in {"http",}:
+        if scope["type"] not in {
+            "http",
+        }:
             await self.app(scope, receive, send)
             return
 
@@ -22,6 +24,5 @@ class OnlyAdminAccessMiddleware:
             response = JSONResponse(status_code=403, content='Forbidden')
             await response(scope, receive, send)
             return
-
 
         await self.app(scope, receive, send)

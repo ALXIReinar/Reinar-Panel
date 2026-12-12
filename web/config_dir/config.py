@@ -1,7 +1,8 @@
-import logging
+import logging  # noqa: I001
 import os
 from datetime import timedelta
 from functools import lru_cache
+from ipaddress import IPv4Network, IPv6Network, ip_network
 from pathlib import Path
 from typing import Annotated
 
@@ -18,13 +19,9 @@ from starlette.requests import Request
 
 from web.config_dir.env_modes import AppMode, APP_MODE_CONFIG
 
-env_files = (
-    os.getenv('ENV_FILE') or
-    os.getenv('ENV_LOCAL_TEST_FILE') or
-    'web/.env.api.prod'
-)
+env_files = os.getenv('ENV_FILE') or 'web/.env.api.prod'
 load_dotenv(env_files, override=True)
-logging.critical(f'\033[35m{env_files}\033[0m | app_mode: \033[32m{os.getenv('APP_MODE')}\033[0m')
+logging.critical(f'\033[35m{env_files}\033[0m | app_mode: \033[32m{os.getenv("APP_MODE")}\033[0m')
 
 "Создаём директории"
 WORKDIR = Path(__file__).resolve().parent.parent
@@ -68,6 +65,7 @@ def get_pubkey():
 
     raise FileNotFoundError("Public key not found in Docker secrets or local paths")
 
+
 class AuthConfig(BaseModel):
     private_key: str = get_pkey()
     public_key: str = get_pubkey()
@@ -78,8 +76,12 @@ class AuthConfig(BaseModel):
 
 class Settings(BaseSettings):
     JWTs: AuthConfig = AuthConfig()
+
     pg_user: str
     pg_password: str
+    pg_admin: str
+    pg_admin_password: str
+
     pg_max_connections: int
     pg_db: str
     pg_port: int
@@ -93,15 +95,27 @@ class Settings(BaseSettings):
     uvicorn_port: int
     post_processing_responses: bool
     app_mode: AppMode
-    trusted_proxies:  set[str] | list[str] | str
+    trusted_proxies: set[str] | list[str] | str
     allowed_ips: set[str] | list[str] | str
+    # Приватная сеть нод (WireGuard), CIDR через запятую: с этих адресов без JWT доступны только служебные
+    # маршруты /api/v1/server/* (/startup, register/confirm), остальная админка — по JWT. Без значения по умолчанию
+    nodes_private_network: list[IPv4Network | IPv6Network] | str
     domain: str
-    
+
     # ARQ Settings
     arq_queue_name: str
     arq_max_jobs: int
     arq_job_timeout: int
     node_metrics_queue_limit: int = 10
+
+    # Sandbox settings
+    lru_cache_max_size: int = os.getenv("LRU_CACHE_MAX_SIZE", 1000)
+    template_runner_socket: str = "/run/reinar-template/runner.sock"
+    template_runner_deadline_seconds: float = Field(default=3, gt=0)
+    # Необязательные настройки политики библиотек сервиса подписок:
+    # путь к Unix-сокету исполнителя sub или явный список разрешённых пакетов через запятую.
+    sub_template_runner_socket: str | None = None
+    sub_template_allowed_libs: str | None = None
 
     @field_validator('allowed_ips', 'trusted_proxies', mode='before')
     @classmethod
@@ -109,18 +123,27 @@ class Settings(BaseSettings):
         raw_items = v.split(',') if isinstance(v, str) else v
         return set(str(IPvAnyAddress(ip.strip())) for ip in raw_items)
 
-    model_config = SettingsConfigDict(extra='allow', env_file_encoding='utf-8')
+    @field_validator('nodes_private_network', mode='before')
+    @classmethod
+    def nodes_private_network_validator(cls, v):
+        raw_items = v.split(',') if isinstance(v, str) else v
+        # strict: '10.0.0.1/24' вместо '10.0.0.0/24' — ошибка настройки, а не молча расширенная сеть
+        return [ip_network(item.strip()) for item in raw_items if str(item).strip()]
 
+    model_config = SettingsConfigDict(extra='allow', env_file_encoding='utf-8')
 
 
 @lru_cache
 def get_env_vars():
     return Settings()
 
+
 env = get_env_vars()
 
 
 "PostgreSQL"
+
+
 async def init(conn: Connection):
     await conn.set_type_codec(
         'jsonb',
@@ -135,12 +158,14 @@ async def init(conn: Connection):
         schema='pg_catalog',
     )
 
+
 def get_pg_settings(envs: Settings):
     cfg = APP_MODE_CONFIG[envs.app_mode]
     host = getattr(envs, cfg["pg_host"])
     port = getattr(envs, cfg["pg_port"])
 
     return {"host": host, "port": port}
+
 
 pool_settings = dict(
     user=env.pg_user,
@@ -149,11 +174,13 @@ pool_settings = dict(
     **get_pg_settings(env),
     command_timeout=60,
     init=init,
-    max_size=env.pg_max_connections # connections on pool
+    max_size=env.pg_max_connections,  # connections on pool
 )
 
 
 "Redis"
+
+
 def get_redis_settings(envs: Settings):
     cfg = APP_MODE_CONFIG[envs.app_mode]
 
@@ -166,10 +193,13 @@ def get_redis_settings(envs: Settings):
         redis_conf['password'] = envs.redis_password
     return redis_conf
 
+
 redis_settings = get_redis_settings(env)
 
 
 "ARQ для фоновых задач"
+
+
 def get_arq_redis_settings():
     return RedisSettings(
         host=redis_settings['host'],
@@ -178,19 +208,25 @@ def get_arq_redis_settings():
         database=0,
     )
 
+
 def get_arq_worker_settings():
     return {
         'default_queue_name': env.arq_queue_name,
     }
 
+
 async def get_arq_pool(request: Request) -> ArqRedis:
     return request.app.state.arq_pool
+
 
 ArqDep = Annotated[ArqRedis, Depends(get_arq_pool)]
 
 
 "AioHttp для Исполнения команд на Нодах"
+
+
 async def get_cmd_exec_aiohttp(request: Request) -> ClientSession:
     return request.app.state.cmd_center_aiohttp
+
 
 NodeExecAiohttpDep = Annotated[ClientSession, Depends(get_cmd_exec_aiohttp)]

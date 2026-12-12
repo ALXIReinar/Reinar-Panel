@@ -1,7 +1,6 @@
-import asyncio
+import asyncio  # noqa: I001
 
 from arq import ArqRedis
-from asyncpg import Pool
 
 from web.arq_worker.config import env
 from web.arq_worker.data.postgres import PgSql
@@ -13,32 +12,62 @@ from web.arq_worker.utils.arq_logger_config import log_event
 @pg_sql_dep
 @arq_dep
 async def retry_stuck_core_proto_actions(ctx: dict, db: PgSql = None, arq: ArqRedis = None):
-    """Прокидываем Индивидуальное соединение каждому воркеру"""
+    """Выполняем один SQL-запрос. БД берет на себя N+1 и группировку."""
     log_event('\033[35m[ARQ Cron]\033[0m Крона залипших операций', level='WARNING')
 
-    stuck_actions = await db.outbox.get_stuck_actions()
+    # За один round-trip обновляем записи и получаем структуру вместе с нодами
+    stuck_actions = await db.outbox.get_stuck_actions_by_chronology()
+
+    "Выход, если нечего ретраить"
+    if not stuck_actions:
+        return {'success': True, 'message': 'Нет залипших операций', 'stuck_len': 0}
+
     sem = asyncio.Semaphore(env.action_on_core_proto_limit)
 
-    async def worker(action_info, db_pool: Pool):
-        """Каждый воркер открывает своё соединение, чтобы не инициировать Race Condition"""
-        async with (sem):
-            "Находим ноды по подписке, ретраим"
-            async with db_pool.acquire() as conn:
-                sub_nodes = await PgSql(conn).outbox.get_nodes_to_core_proto_action(action_info['user_sub_id'])
-            if len(sub_nodes) > 0:
-                # Преобразуем asyncpg.Record в dict для сериализации
-                sub_nodes_serializable = [dict(node) for node in sub_nodes]
-                
-                job = await arq.enqueue_job(
-                    'action_on_core_proto_by_sub_plan',
-                    action_info['user_uuid'],
-                    action_info['user_sub_id'],
-                    sub_nodes_serializable,
-                    CoreProtoActions.id2name[action_info['operation']],
+    async def enqueue_worker(vnode):
+        events = vnode['events_timeline']
+        add_batch = [event for event in events if event['operation'] == CoreProtoActions.add]
+        delete_batch = [event for event in events if event['operation'] == CoreProtoActions.delete]
+
+        async with sem:
+            "4. Вспомогательная функция для постановки задачи в ARQ"
+
+            async def dispatch_job(batch, operation):
+                if not batch:
+                    return  # Если пачка пустая, ничего не делаем
+
+                custom_params = CoreProtoActions.custom_params(vnode, operation)
+
+                "Отправляем chain task на каждую ноду для бульк удаления"
+                log_event(
+                    f'\033[31m[ARQ Cron]\033[0m Отправляем Бульк запрос на \033[33m{CoreProtoActions.id2name[operation]}\033[0m | node_proto_id: \033[33m{vnode["node_proto_id"]}\033[0m'
                 )
-                log_event(f'\033[35m[ARQ Cron]\033[0m Ретрай операции в ядро протокола | user_sub_id: \033[31m{action_info['user_sub_id']}\033[0m; operation: \033[36m{action_info['operation']}\033[0m', job_id=job.job_id)
+                job = await arq.enqueue_job(
+                    'bulk_action_users_by_node',
+                    vnode['node_proto_id'],
+                    vnode['private_ip'],
+                    vnode['api_port'],
+                    vnode['metrics_port'],
+                    operation,
+                    batch,
+                    custom_params,
+                    vnode['required_user_data_obj'],
+                    vnode['constant_user_data_obj'],
+                    vnode['constant_node_data_obj'],
+                )
+                log_event(
+                    f'\033[35m[ARQ Cron]\033[0m Ретрай операции в vpn-ядро протокола | node_proto_id: \033[32m{vnode["node_proto_id"]}\033[0m; operation: \033[36m{operation}\033[0m',
+                    job_id=job.job_id,
+                )
+
+            "3. Кидаем на одну ноду 2 пачки"
+            await dispatch_job(add_batch, CoreProtoActions.add)
+            await dispatch_job(delete_batch, CoreProtoActions.delete)
 
     "Параллельный запуск"
-    await asyncio.gather(*(worker(node, ctx['pg_pool']) for node in stuck_actions))
-    log_event(f'\033[32m[ARQ Cron]\033[0m Перезапуск залипших операций прошёл успешно | stuck_len: \033[33m{len(stuck_actions)}\033[0m ')
+    await asyncio.gather(*(enqueue_worker(action) for action in stuck_actions))
+
+    log_event(
+        f'\033[32m[ARQ Cron]\033[0m Перезапуск залипших операций прошёл успешно | stuck_len: \033[33m{len(stuck_actions)}\033[0m'
+    )
     return {'success': True, 'message': 'Чистка зависших операций', 'stuck_len': len(stuck_actions)}

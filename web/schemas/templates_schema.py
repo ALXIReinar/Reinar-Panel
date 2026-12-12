@@ -1,48 +1,73 @@
-from typing import Literal, Annotated
+from typing import Annotated, Literal
 
 from fastapi.params import Depends
 from pydantic import BaseModel, Field, field_validator
+
+from web.utils.anything import RecordDict
 
 
 class GetTmpSchema(BaseModel):
     last_id: int | None = None
     sort_by: Literal['asc', 'desc'] = 'desc'
     limit: int = Field(default=20, gt=0, le=100)
+
+
 GetTmpSchema = Annotated[GetTmpSchema, Depends()]
+
 
 class AddTmpSchema(BaseModel):
     title: str = Field(..., min_length=1, max_length=32, description='Имя шаблона')
 
 
+class CommandUpdateItemSchema(BaseModel):
+    title: str = Field(..., min_length=1, max_length=256, description="Название команды")
+    command: str = Field(..., min_length=1, description="CLI команда для выполнения")
+
+
 class UpdateTmpSchema(BaseModel):
     title: str | None = Field(None, min_length=1, max_length=32, description='Имя шаблона')
     url_tmp: str | None = Field(None, min_length=1, description='Шаблон URL конфиг-ссылки')
-    reload_core_command: str | None = Field(None, min_length=2, max_length=256, description='Команда перезагрузки ядра')
     required_user_data_obj: dict | None = Field(None, description='Обязательные данные пользователя с маркерами')
     constant_user_data_obj: dict | None = Field(None, description='Константные данные пользователя')
-    api_add_user_script: str | None = Field(None, description='Python скрипт для добавления пользователя через API')
-    api_delete_user_script: str | None = Field(None, description='Python скрипт для удаления пользователя через API')
-    proto_python_lib: str | None = Field(None, max_length=32, description='Библиотека для hot-reload (grpcio, requests)')
-    flatten_json_users_key: str | None = Field(None, max_length=1024, description='Путь до массива clients (flatten-json)')
-    flatten_user_identifier_key: str | None = Field(None, max_length=128, description='Путь до параметра-идентификатора пользователя в clients (flatten-json)')
-    sub_prepare_script: str | None = Field(None, description='Скрипт подготовки подписки')
-    sub_required_libs: list[str] | str | None = Field(None, description='Требуемые библиотеки для подписки')
-    api_bulk_delete_user_script: str | None = Field(None, description='Python скрипт для bulk удаления пользователей')
-    api_bulk_add_user_script: str | None = Field(None, description='Python скрипт для bulk добавления пользователей')
+    proto_python_lib: str | None | int = Field(
+        0, max_length=512, description='Библиотека для hot-reload (grpcio, requests)'
+    )
+    sub_prepare_script: str | None | int = Field(0, description='Скрипт подготовки подписки')
+    sub_required_libs: list[str] | str | None | int = Field(
+        0, max_length=512, description='Требуемые библиотеки для подписки'
+    )
+    api_bulk_delete_user_script: str | None | int = Field(
+        0, description='Python скрипт для bulk удаления пользователей'
+    )
+    api_bulk_add_user_script: str | None | int = Field(0, description='Python скрипт для bulk добавления пользователей')
     metrics_parser_code: str | None = Field(None, description='Код парсера метрик')
     metrics_command: str | None = Field(None, description='Команда получения метрик')
-    add_script_custom_params: dict | None = Field(None, description='Кастомные параметры для add скрипта')
-    delete_script_custom_params: dict | None = Field(None, description='Кастомные параметры для delete скрипта')
-    bulk_delete_script_custom_params: dict | None = Field(None, description='Кастомные параметры для bulk delete скрипта')
+    bulk_delete_script_custom_params: dict | None = Field(
+        None, description='Кастомные параметры для bulk delete скрипта'
+    )
     bulk_add_script_custom_params: dict | None = Field(None, description='Кастомные параметры для bulk add скрипта')
-    api_metrics_script: str | None = Field(None, description='Python скрипт для получения метрик через API')
+    api_metrics_script: str | None | int = Field(0, description='Python скрипт для получения метрик через API')
     is_accepted: bool | None = Field(None, description='Принят ли шаблон администратором')
+    config2json_script: str | None | int = Field(
+        0, description='Конвертер-скрпт конфига из его формата в json-структуру(python dict)'
+    )
+    json2config_script: str | None | int = Field(0, description='Конвертер-скрпт из json-структуры в dict')
+    conf_converter_libs: str | None | int = Field(0)
+    cli_cmds: list[CommandUpdateItemSchema] | None = Field(None)
+    test_config_link: str | None = Field(
+        None,
+        description='Тестовая заготовка config_link для динамической проверки prepare_sub до регистрации локаций',
+    )
+    test_constant_node_data_obj: dict | None = Field(
+        None,
+        description='Тестовые константы виртуальной ноды (constant_node_data_obj) для проверки prepare_sub до регистрации локаций',
+    )
 
     @field_validator('url_tmp')
     @classmethod
     def tmp_url_validator(cls, v):
-        if v is not None and '{user_uuid}' not in v:
-            raise ValueError('Необходимо обязательно указать плейсхолдер {user_uuid}')
+        if v is not None and not all(item in v for item in ['{{node___title}}', '{{node___address}}']):
+            raise ValueError('Обязательные плейсхолдеры не добавлены! ({{node___title}}, {{node___address}})')
         return v
 
     @field_validator('required_user_data_obj')
@@ -53,6 +78,16 @@ class UpdateTmpSchema(BaseModel):
             for key, value in v.items():
                 if not isinstance(value, str):
                     raise ValueError(f'Значение поля "{key}" должно быть строкой с маркером или обычным значением')
+            for key, marker in (('user_uuid', '{USER_UUID}'), ('user_sub_id', '{USER_SUB_ID}')):
+                if v.get(key) != marker:
+                    raise ValueError(f'Поле "{key}" должно содержать маркер {marker}')
+        return v
+
+    @field_validator('constant_user_data_obj')
+    @classmethod
+    def constant_user_data_validator(cls, v):
+        if v is not None and {'user_uuid', 'user_sub_id'} & v.keys():
+            raise ValueError('Константы шаблона не могут переопределять user_uuid или user_sub_id')
         return v
 
     @field_validator('sub_required_libs', mode='after')
@@ -63,5 +98,34 @@ class UpdateTmpSchema(BaseModel):
         return v
 
 
-class DeleteTmpSchema(BaseModel):
-    tmp_id: int = Field(..., gt=0, description='ID шаблона')
+class TemplatesResponseSchema(BaseModel):
+    success: bool
+    templates: list[RecordDict]
+
+
+class TemplateResponseSchema(BaseModel):
+    success: bool
+    template: RecordDict
+
+
+class EditUserInjectorsSchema(BaseModel):
+    user_injectors: list["UserInjector"] = Field(
+        description='State инжекторов шаблона. Передавать Итоговое состояние ВСЕХ инжекторов, если произошло хотя бы одно изменение'
+    )
+    test_constant_node_data_obj: dict | None = Field(
+        None,
+        description='Тестовые параметры виртуальной ноды (constant_node_data_obj) для проверки пакетного контракта экстракторов',
+    )
+
+
+class UserInjector(BaseModel):
+    flatten_array_cursor: str = Field(max_length=1024)
+    extractor_script: str = Field(min_length=1, max_length=256 * 1024)
+    libs: list[str] | str | None = Field(None, description='Требуемые библиотеки для подписки')
+
+    @field_validator('libs', mode='after')
+    @classmethod
+    def libs_validator(cls, v):
+        if isinstance(v, list):
+            return ','.join(v)
+        return v

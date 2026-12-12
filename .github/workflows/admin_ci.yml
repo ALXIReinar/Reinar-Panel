@@ -33,18 +33,9 @@ jobs:
         run: |
           echo "📦 Распаковка артефактов..."
           echo "$ARTIFACTS_B64" | base64 -d > artifacts.tar.gz
-          tar -xzf artifacts.tar.gz
+          tar -xzf artifacts.tar.gz --exclude='web/tests/utils/vless-tcp-server-metrics-copy.json'
         env:
           ARTIFACTS_B64: ${{ vars.ARTIFACTS_B64 }}
-
-      - name: Generate RSA keys for tests
-        run: |
-          echo "🔐 Генерация RSA ключей..."
-          mkdir -p web/secrets/test_keys
-          openssl genrsa -out web/secrets/test_keys/private_key.pem 2048
-          openssl rsa -in web/secrets/test_keys/private_key.pem -outform PEM -pubout -out web/secrets/test_keys/public_key.pem
-          chmod 644 web/secrets/test_keys/private_key.pem
-          chmod 644 web/secrets/test_keys/public_key.pem
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -65,6 +56,8 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: ./web
+          target: with-template-runner
+          build-contexts: template_code=./template_runner
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -92,7 +85,7 @@ jobs:
         run: |
           echo "📦 Распаковка артефактов..."
           echo "$ARTIFACTS_B64" | base64 -d > artifacts.tar.gz
-          tar -xzf artifacts.tar.gz
+          tar -xzf artifacts.tar.gz --exclude='web/tests/utils/vless-tcp-server-metrics-copy.json'
         env:
           ARTIFACTS_B64: ${{ vars.ARTIFACTS_B64 }}
 
@@ -105,14 +98,57 @@ jobs:
           chmod 644 web/secrets/test_keys/private_key.pem
           chmod 644 web/secrets/test_keys/public_key.pem
 
-      - name: Setup test environment files
+      - name: Generate passwords and setup environment files
         run: |
+          echo "🔐 Генерация паролей..."
+          PG_PASSWORD=$(openssl rand -base64 32 | tr -d "=+/" | cut -c1-25)
+          REDIS_PASSWORD=$(openssl rand -base64 32 | tr -d "=+/" | cut -c1-25)
+          
+          echo "📝 Создание web/.env для docker-compose..."
+          cat > web/.env << EOF
+          PG_DB=reinar_db
+          PG_ADMIN=postgres
+          PG_ADMIN_PASSWORD=${PG_PASSWORD}
+          PG_PORT=5432
+          REDIS_PORT=6379
+          ADMIN_PORT=$ADMIN_PORT
+          SUB_PORT=8080
+          SUB_DOMAIN=test.example.com
+          REDIS_PASSWORD=${REDIS_PASSWORD}
+          ADMIN_DOMAIN=test.example.com
+          EOF
+          
           echo "📝 Создание .env.api.test..."
           echo "$ENV_API_TEST_FILE" > web/.env.api.test
-          echo "UVICORN_PORT=$ADMIN_PORT" >> web/.env.api.test
+          cat >> web/.env.api.test << EOF
+          PG_ADMIN=postgres
+          PG_DB=test_reinar_db
+          PG_ADMIN_PASSWORD=${PG_PASSWORD}
+          PG_USER=postgres
+          PG_PASSWORD=${PG_PASSWORD}
+          PG_PORT=5432
+          PG_HOST=localhost
+          REDIS_HOST=localhost
+          REDIS_PORT=6379
+          REDIS_PASSWORD=${REDIS_PASSWORD}
+          APP_MODE=docker
+          UVICORN_PORT=$ADMIN_PORT
+          NODES_PRIVATE_NETWORK=10.0.0.0/24
+          EOF
           
           echo "📝 Создание .env.arq.test..."
           echo "$ENV_ARQ_TEST_FILE" > web/arq_worker/.env.arq.test
+          cat >> web/arq_worker/.env.arq.test << EOF
+          PG_USER=postgres
+          PG_PASSWORD=${PG_PASSWORD}
+          PG_PORT=5432
+          PG_HOST=localhost
+          PG_DB=test_reinar_db
+          REDIS_HOST=localhost
+          REDIS_PORT=6379
+          REDIS_PASSWORD=${REDIS_PASSWORD}
+          APP_MODE=docker
+          EOF
         env:
           ENV_API_TEST_FILE: ${{ vars.ENV_API_TEST_FILE }}
           ENV_ARQ_TEST_FILE: ${{ vars.ENV_ARQ_TEST_FILE }}
@@ -148,6 +184,8 @@ jobs:
       - name: Run ARQ Worker tests
         run: |
           echo "🧪 Запуск тестов ARQ Worker..."
+          docker compose -f web/docker-compose.test_arq_worker.yml run --rm --no-deps --user root --entrypoint chown \
+            arq-sub-worker -R appuser:appuser /app/web/arq_worker/arq_logs
           docker compose -f web/docker-compose.test_arq_worker.yml up --abort-on-container-exit --exit-code-from arq-sub-worker
 
       - name: Stop ARQ Worker test containers
@@ -160,8 +198,13 @@ jobs:
   # Использует локальную сборку через install.sh (production сценарий)
   install-test:
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     environment: test_admin
+    env:
+      ADMIN_PORT: ${{ vars.ADMIN_PORT || '8000' }}
+      ADMIN_DOMAIN: localhost
+      CADDY_HTTP_PORT: "80"
+      CADDY_HTTPS_PORT: "443"
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -170,7 +213,7 @@ jobs:
         run: |
           echo "📦 Распаковка артефактов..."
           echo "$ARTIFACTS_B64" | base64 -d > artifacts.tar.gz
-          tar -xzf artifacts.tar.gz
+          tar -xzf artifacts.tar.gz --exclude='web/tests/utils/vless-tcp-server-metrics-copy.json'
         env:
           ARTIFACTS_B64: ${{ vars.ARTIFACTS_B64 }}
 
@@ -181,31 +224,38 @@ jobs:
           sudo lsof -i :6379 || echo "Порт 6379 свободен"
 
       - name: Run Installation Script
-        env:
-          ADMIN_PORT: ${{ vars.ADMIN_PORT }}
-          SUB_SERVICE_DOMAIN: ${{ vars.SUB_SERVICE_DOMAIN }}
         run: |
           echo "🚀 Запуск скрипта установки..."
           chmod +x ./web/scripts/install.sh
-          sudo -E ./web/scripts/install.sh || {
+          sudo ADMIN_DOMAIN="$ADMIN_DOMAIN" ADMIN_PORT="$ADMIN_PORT" \
+            CADDY_HTTP_PORT="$CADDY_HTTP_PORT" CADDY_HTTPS_PORT="$CADDY_HTTPS_PORT" \
+            ./web/scripts/install.sh </dev/null || {
             echo "❌ Ошибка установки, логи контейнеров:"
             sudo docker logs pg_db 2>&1 || echo "Контейнер pg_db не найден"
-            sudo docker logs redis 2>&1 || echo "Контейнер redis не найден"
+            sudo docker logs redis-main 2>&1 || echo "Контейнер redis-main не найден"
             sudo docker logs web-service 2>&1 || echo "Контейнер web-service не найден"
             sudo docker logs arq-sub-worker 2>&1 || echo "Контейнер arq-sub-worker не найден"
+            sudo docker logs caddy-admin 2>&1 || echo "Контейнер caddy-admin не найден"
             exit 1
           }
 
       - name: Verify Service Health
-        env:
-          ADMIN_PORT: ${{ vars.ADMIN_PORT }}
         run: |
           echo "⏳ Проверка healthcheck..."
+          
+          # В CI используем HTTP для проверки (Caddy может не успеть получить сертификат)
+          HEALTH_URL="http://localhost:${ADMIN_PORT}/api/v1/healthcheck"
+          
           for i in {1..12}; do
-            if curl -s -o /dev/null -w "%{http_code}" http://localhost:${ADMIN_PORT}/api/v1/healthcheck | grep -q "200"; then
+            if curl -s -o /dev/null -w "%{http_code}" ${HEALTH_URL} | grep -q "200"; then
+              echo "✅ Healthcheck успешен"
               exit 0
             fi
+            echo "Попытка $i/12..."
             sleep 5
           done
+          
+          echo "❌ Healthcheck не прошёл"
           docker logs web-service || true
+          docker logs caddy-admin || true
           exit 1

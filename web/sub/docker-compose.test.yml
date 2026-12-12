@@ -5,7 +5,6 @@ name: test_reinar_panel_sub
 services:
   pg_db:
     image: postgres:16
-    container_name: pg_db
     environment:
       - POSTGRES_USER=${PG_ADMIN}
       - POSTGRES_PASSWORD=${PG_ADMIN_PASSWORD}
@@ -19,13 +18,12 @@ services:
     restart: on-failure
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ../secrets/test_dumps:/docker-entrypoint-initdb.d:z
+      #- ../secrets/test_dumps:/docker-entrypoint-initdb.d:z
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${PG_PORT}:5432"
 
   redis:
     image: redis:7.2-alpine
-    container_name: redis
     command:
       - redis-server
       - --requirepass
@@ -37,18 +35,30 @@ services:
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD}
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT}:6379"
 
   sub-service:
     image: reinar_panel/web_service:${IMAGE_TAG:-latest}
-    command: python -m pytest web/sub/tests -v
-    container_name: test_sub-service
+    command: >
+      sh -c "alembic -c web/alembic.ini upgrade head &&
+             python web/db/seed_data.py &&
+             python -m pytest web/sub/tests -v"
     network_mode: host
     depends_on:
       pg_db:
         condition: service_healthy
     environment:
       - ENV_FILE=/run/secrets/env.sub.test
+
+      - PG_DB=test_${PG_DB}
+      - PG_ADMIN=${PG_ADMIN}
+      - PG_ADMIN_PASSWORD=${PG_ADMIN_PASSWORD}
+      - PG_PORT=${PG_PORT}
+      - PG_HOST=localhost
+    volumes:
+      #- ./secrets/keys:/app/web/secrets/keys:ro
+      #      - ../:/app/web
+      - ../db:/app/web/db:ro
     secrets:
       - env.sub.test
 

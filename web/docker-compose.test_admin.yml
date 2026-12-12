@@ -5,7 +5,6 @@ name: test_reinar_panel_admin
 services:
   pg_db:
     image: postgres:16
-    container_name: pg_db
     environment:
       - POSTGRES_USER=${PG_ADMIN}
       - POSTGRES_PASSWORD=${PG_ADMIN_PASSWORD}
@@ -19,13 +18,11 @@ services:
     restart: on-failure
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./secrets/test_dumps:/docker-entrypoint-initdb.d:z
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${PG_PORT}:5432"
 
   redis:
     image: redis:7.2-alpine
-    container_name: redis
     command:
       - redis-server
       - --requirepass
@@ -37,20 +34,29 @@ services:
     environment:
       - REDIS_PASSWORD=${REDIS_PASSWORD}
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT}:6379"
 
   web-service:
-    build: .
+    build:
+      context: .
+      target: with-template-runner
+      additional_contexts:
+        template_code: ../template_runner
     image: reinar_panel/web_service:${IMAGE_TAG:-latest}
-#    command: python -m pytest web/tests -v
-    command: python -m pytest web/tests -v
-    container_name: test_web-service
+    command: >
+      sh -c "alembic -c web/alembic.ini upgrade head &&
+             python web/db/seed_data.py &&
+             python -m pytest web/tests -v"
+#    command: sh -c "sleep 300 && alembic -c web/alembic.ini upgrade head && python web/db/seed_data.py" # ДЛЯ ДЕБАГА. Позволяет рассмотреть ФС контейнера
     depends_on:
       pg_db:
         condition: service_healthy
     environment:
       - ENV_FILE=/run/secrets/env.api.test
     network_mode: host
+    volumes:
+#      - ./:/app/web
+      - ./db:/app/web/db:ro
     secrets:
       - env.api.test
       - private_key.pem

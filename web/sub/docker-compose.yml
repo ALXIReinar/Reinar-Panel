@@ -1,12 +1,23 @@
+# Обновление sub и IPC-исполнителя с пересборкой обоих образов:
+#   docker compose -f docker-compose.yml build sub-service template-runner && docker compose -f docker-compose.yml up -d
+# При переходе на пакетный формат шаблонов (без legacy-фолбэка) сначала соберите образы,
+# остановите старые sub-service и template-runner ДО запуска сида админки (web-db-migrations),
+# и запустите обновлённый sub уже после завершения сида (см. web/docker-compose.admin.yml).
 name: reinar_panel_sub
 
 services:
   sub-service:
     build:
       context: ..
+      target: with-template-client
+      additional_contexts:
+        template_code: ../../template_runner
     container_name: sub-service
     image: reinar_panel/web_service
     command: python -m web.sub.main
+    depends_on:
+      template-runner:
+        condition: service_healthy
     healthcheck:
       test: [ "CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:${SUB_PORT}/api/v1/healthcheck')\"" ]
       interval: 30s
@@ -18,10 +29,37 @@ services:
       - ENV_FILE=/run/secrets/env.sub.prod
     network_mode: host
     volumes:
-      - ./sub_logs:/app/sub/sub_logs
+      - sub_logs:/app/web/sub/sub_logs
+      - template_socket:/run/reinar-template:ro
     secrets:
       - env.sub.prod
+
+  template-runner:
+    build:
+      context: ../../template_runner
+      dockerfile: Dockerfile
+    command: ["--allow", "base64", "--allow", "urllib", "--allow", "cryptography", "--allow", "hashlib", "--allow", "uuid", "--allow", "ipaddress", "--allow", "ast", "--allow", "random"]
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 64
+    restart: unless-stopped
+    volumes:
+      - template_socket:/run/reinar-template
+    healthcheck:
+      test: ["CMD", "python", "-B", "-m", "template_runner.client", "--check", "/run/reinar-template/runner.sock"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
 
 secrets:
   env.sub.prod:
     file: .env.sub.prod
+
+volumes:
+  template_socket:
+  sub_logs:
+    driver: local

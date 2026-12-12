@@ -1,0 +1,190 @@
+#!/bin/bash
+set -e
+
+
+log() { echo -e "$1" >&2; }
+
+if [ -z "$NODE_ID" ] || [ -z "$PROTO_ID" ]; then
+    log "\033[31mОшибка: Укажите NODE_ID и PROTO_ID!\033[0m"
+    exit 1
+fi
+
+if [ -z "$CERT_PATH" ] || [ -z "$KEY_PATH" ] || [ -z "$DOMAIN" ] || [ -z "$SERVICES_LIST" ]; then
+    log "Ошибка: Необходимо предварительно выпустить сертификат (bash issue_cert_acme.sh)!"
+    exit 1
+fi
+
+if [ -z "$TITLE" ]; then
+    log "Название для виртуальной ноды не указано. Будет использовано составное"
+    TITLE="Vnode_PrId-'$PROTO_ID'_NId-'$NODE_ID'"
+fi
+
+HYSTERIA_BIN="/usr/local/bin/hysteria"
+CONFIG_DIR="/etc/reinar/configs/hysteria/hy2"
+PANEL_URL="http://${ADMIN_PANEL_IP:-10.0.0.1}:$ADMIN_PANEL_PORT"
+PANEL_CALLBACK_URL="$PANEL_URL/api/v1/server/nodes/protocols/register"
+PANEL_CONFIRM_URL="$PANEL_URL/api/v1/server/nodes/protocols/confirm"
+
+find_free_port() {
+    local port=$1
+    while ss -lntu | awk '{print $4}' | grep -q ":$port$"; do
+        port=$((port + 1))
+    done
+    echo $port
+}
+
+INTERNAL_PORT=$(find_free_port 8443)
+METRICS_PORT=$(find_free_port 10085)
+METRICS_TOKEN=$(openssl rand -hex 8)
+EMPTY_AUTH_PASSWORD=$(openssl rand -hex 32)
+
+log "1. Регистрация ноды в панели и получение node_proto_id..."
+
+REG_RESPONSE=$(mktemp)
+HTTP_CODE=$(curl -s -w "%{http_code}" -o "$REG_RESPONSE" -X POST "$PANEL_CALLBACK_URL" \
+     -H "Content-Type: application/json" \
+     -d '{
+           "proto_id": "'"$PROTO_ID"'",
+           "node_id": "'"$NODE_ID"'",
+           "proto_port": '"$INTERNAL_PORT"',
+           "metrics_port": '"$METRICS_PORT"',
+           "title": "'"$TITLE"'",
+           "metrics_command": "curl -fsS -H \"Authorization: '"$METRICS_TOKEN"'\" \"http://127.0.0.1:'"$METRICS_PORT"'/traffic\"",
+           "constant_node_data_obj": {
+               "node_sni": "'"$DOMAIN"'",
+               "node_proto_port": '"$INTERNAL_PORT"'
+           }
+         }')
+
+if [ "$HTTP_CODE" -ne 200 ]; then
+    log "\033[31mОшибка регистрации (HTTP $HTTP_CODE): $(cat "$REG_RESPONSE")\033[0m"
+    rm -f "$REG_RESPONSE"
+    exit 1
+fi
+
+NODE_PROTO_ID=$(jq -r '.node_proto_id' "$REG_RESPONSE")
+TITLE=$(jq -r '.title' "$REG_RESPONSE")
+rm -f "$REG_RESPONSE"
+
+log "Назначен NODE_PROTO_ID: $NODE_PROTO_ID"
+
+# 2. Формирование путей с новым ID
+SERVICE_NAME="reinar-hy2-${NODE_PROTO_ID}"
+SERVICE_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
+CONFIG_PATH="$CONFIG_DIR/hy2-tls-${NODE_PROTO_ID}.yaml" # конфиги не должны совпасть
+
+
+mkdir -p "$CONFIG_DIR"
+
+# 3. Генерация конфига
+cat <<EOF > "$CONFIG_PATH"
+trafficStats:
+  listen: 127.0.0.1:$METRICS_PORT
+  secret: "$METRICS_TOKEN"
+
+listen: :$INTERNAL_PORT
+
+auth:
+  type: userpass
+  userpass:
+    _reinar_unassigned: "$EMPTY_AUTH_PASSWORD"
+
+tls:
+  cert: $CERT_PATH
+  key: $KEY_PATH
+
+bandwidth:
+  up: 100 mbps
+  down: 100 mbps
+
+masquerade:
+  type: proxy
+  proxy:
+    url: https://microsoft.com
+    rewriteHost: true
+EOF
+
+# Читаем содержимое конфиг-файла для первого рендеринга config_link
+PROTOCOL_CONFIG_CONTENT=$(cat "$CONFIG_PATH" | jq -Rs .)
+
+
+# 4. Создание systemd сервиса
+cat <<EOF > "$SERVICE_PATH"
+[Unit]
+Description=Hysteria 2 TLS Node (NodeProtoID: ${NODE_PROTO_ID})
+After=network.target
+
+[Service]
+User=root
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ExecStart=$HYSTERIA_BIN server -c $CONFIG_PATH
+Restart=on-failure
+RestartPreventExitStatus=23
+LimitNPROC=10000
+LimitNOFILE=1000000
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# 5. Запуск и локальная проверка
+log "2. Запуск юнита $SERVICE_NAME..."
+systemctl daemon-reload
+systemctl enable "$SERVICE_NAME" >&2
+systemctl restart "$SERVICE_NAME" >&2
+
+sleep 1
+
+if ! systemctl is-active --quiet "$SERVICE_NAME"; then
+    log "\033[31mСервис $SERVICE_NAME не смог запуститься! Откат...\033[0m"
+    systemctl stop "$SERVICE_NAME" || true
+    systemctl disable "$SERVICE_NAME" 2>/dev/null || true
+    rm -f "$CONFIG_PATH" "$SERVICE_PATH"
+    systemctl daemon-reload
+
+    # Оповещаем панель о фейле
+    curl -s -X POST "$PANEL_CONFIRM_URL" -H "Content-Type: application/json" \
+         -d '{"node_proto_id": "'"$NODE_PROTO_ID"'", "status": 3}' >/dev/null || true
+    exit 1
+fi
+
+# Хук на авто-рестарт виртуальной ноды при обновлении сертификата acme
+if ! grep -Fxq "$SERVICE_NAME" "$SERVICES_LIST" 2>/dev/null; then
+        echo "$SERVICE_NAME" >> "$SERVICES_LIST"
+    fi
+
+# 6. Финализация статуса в панели
+CONFIRM_BODY=$(jq -n \
+  --argjson node_proto_id "$NODE_PROTO_ID" \
+  --arg service_name "$SERVICE_NAME" \
+  --arg reload_cmd "systemctl restart $SERVICE_NAME" \
+  --arg config_path "$CONFIG_PATH" \
+  --argjson config_content "$PROTOCOL_CONFIG_CONTENT" \
+  '{
+    node_proto_id: $node_proto_id,
+    status: 2,
+    service_name: $service_name,
+    reload_core_command: $reload_cmd,
+    config_path: $config_path,
+    config_content: $config_content
+  }')
+
+curl -s -X POST "$PANEL_CONFIRM_URL" \
+     -H "Content-Type: application/json" \
+     -d "$CONFIRM_BODY" >/dev/null
+
+log "=================================================="
+log "✓ Виртуальная нода успешно создана!"
+log "Node Proto ID: $NODE_PROTO_ID"
+log "Config Path: $CONFIG_PATH"
+log "Title: $TITLE"
+log "Основной Порт: $INTERNAL_PORT | SNI Domain: $DOMAIN"
+log "=================================================="
+
+# 7. Возврат результата в stdout (JSON) для вызывающего скрипта
+jq -n \
+  --arg node_proto_id "$NODE_PROTO_ID" \
+  --arg service_name "$SERVICE_NAME" \
+  '{node_proto_id: $node_proto_id, service_name: $service_name}'

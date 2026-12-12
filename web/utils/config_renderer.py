@@ -1,0 +1,42 @@
+import orjson
+from flatten_json import flatten
+from jinja2 import Template
+
+from template_runner.client import TemplateClient
+
+
+async def generate_config_link_from_raw_content(
+    raw_config_content: str,
+    url_template: str,
+    config2json_script: str | None = None,
+    conf_converter_libs: str | None = None,
+    *,
+    runner: TemplateClient | None = None,
+    script_deadline: float = 3.0,
+) -> str:
+    """Генерирует config_link из сырого содержимого конфиг-файла"""
+
+    # 1. Конвертируем raw content в JSON dict
+    if config2json_script is None:
+        # Если скрипт не указан - это уже JSON
+        config_dict = orjson.loads(raw_config_content)
+    else:
+        # Используем кастомный конвертер из шаблона
+        if runner is None:
+            raise RuntimeError("Исполнитель шаблонов не подключён")
+        config_dict = await runner.run(
+            config2json_script,
+            'config2json',
+            [raw_config_content],
+            libraries=conf_converter_libs,
+            deadline_seconds=script_deadline,
+        )
+        if not isinstance(config_dict, dict):
+            raise ValueError("Конвертер должен вернуть объект JSON")
+
+    # 2. Делаем все ключи плоскими (nested.key.path -> nested___key___path)
+    flat_config = flatten(config_dict, separator='___')
+
+    template = Template(url_template)
+    config_link = template.render(flat_config)
+    return config_link

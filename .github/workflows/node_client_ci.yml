@@ -23,34 +23,63 @@ jobs:
         run: |
           echo "📦 Распаковка артефактов..."
           echo "$ARTIFACTS_B64" | base64 -d > artifacts.tar.gz
-          tar -xzf artifacts.tar.gz
+          tar -xzf artifacts.tar.gz --exclude='web/tests/utils/vless-tcp-server-metrics-copy.json'
         env:
           ARTIFACTS_B64: ${{ vars.ARTIFACTS_B64 }}
 
       - name: Setup test environment file
         run: |
           echo "📝 Создание .env.node.test..."
-          cat > node_client/.env.node.test <<EOF
-          ${{ vars.ENV_NODE_TEST_FILE }}
 
+          PG_PASSWORD=$(openssl rand -base64 32 | tr -d "=+/" | cut -c1-25)
+          cat > node_client/.env.node.test <<EOF
+          PYTHONUNBUFFERED=1
+
+          COMMAND_TIMEOUT=30
+          WRITE_BUFFER_INTERVAL=10
+          WRITE_BUFFER_SIZE=5
+          
+          PG_DB=test_reinar_db
+          PG_PASSWORD=${PG_PASSWORD}
+          PG_USER=postgres
+          PG_PORT=5432
+          PG_HOST=127.0.0.1
+  
           NODE_PORT=${{ vars.NODE_PORT }}
-          NODE_NAME=${{ vars.NODE_NAME }}
+          NODE_TITLE=${{ vars.NODE_TITLE }}
           ADMIN_PANEL_PRIVATE_IP=${{ vars.ADMIN_PANEL_PRIVATE_IP }}
+          ADMIN_PANEL_PORT=${{ vars.ADMIN_PANEL_PORT }}
+          EOF
+          
+          cat > node_client/.env <<EOF
+          PG_DB=reinar_db
+          PG_ADMIN=postgres
+          PG_ADMIN_PASSWORD=${PG_PASSWORD}
+          PG_PORT=5432
           EOF
 
-      - name: Docker Up DB
-        run: docker compose -f node_client/docker-compose.test.yml up --build -d
+      - name: Docker Up DB and Run Migrations
+        run: |
+          echo "🚀 Запуск PostgreSQL и накатывание миграций..."
+          docker compose -f node_client/docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from web-db-migrations
+          
+          echo "✅ Миграции успешно накачены"
+          
+          # Перезапуск pg_db чтобы он продолжил работать после завершения миграций
+          docker compose -f node_client/docker-compose.test.yml up -d pg_db
 
       - name: Check DB
         run: |
-          echo "⏳ Проверка healthcheck PostgreSQL..."
-          for i in {1..12}; do
-            if docker exec pg_db pg_isready -U postgres; then
+          echo "⏳ Проверка доступности PostgreSQL..."
+          for i in {1..6}; do
+            if docker compose -f node_client/docker-compose.test.yml exec -T pg_db pg_isready -U postgres; then
+              echo "✅ PostgreSQL готов"
               exit 0
             fi
-            sleep 5
+            sleep 3
           done
-          docker logs pg_db || true
+          echo "❌ PostgreSQL недоступен"
+          docker compose -f node_client/docker-compose.test.yml logs pg_db || true
           exit 1
 
       - name: Set up Python
@@ -59,10 +88,10 @@ jobs:
           python-version: '3.12'
 
       - name: Install Requirements
-        run: pip install -r node_client/requirements.txt
+        run: pip install -r node_client/requirements-test.txt
 
-      - name: Run Tests
-        run: python -m pytest node_client/tests -v --vpn-core vless --mode real
+      - name: Run Node Client Tests
+        run: python -m pytest node_client/tests -v --protocol "*" --mode real
 
       - name: Stop test containers
         if: always()
@@ -71,7 +100,8 @@ jobs:
   # 2. Установка и Healthcheck
   install-test:
     needs: build-test
-    runs-on: ubuntu-latest
+    # Ubuntu 22.04 — поддерживаемая ОС нод: системный python3 там 3.10, install.sh обязан поставить 3.12 сам
+    runs-on: ubuntu-22.04
     environment: node_client
     steps:
       - name: Checkout code
@@ -81,7 +111,7 @@ jobs:
         run: |
           echo "📦 Распаковка артефактов..."
           echo "$ARTIFACTS_B64" | base64 -d > artifacts.tar.gz
-          tar -xzf artifacts.tar.gz
+          tar -xzf artifacts.tar.gz --exclude='web/tests/utils/vless-tcp-server-metrics-copy.json'
         env:
           ARTIFACTS_B64: ${{ vars.ARTIFACTS_B64 }}
 
@@ -90,11 +120,23 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Start fake admin panel
+        # Нод-клиент при старте запрашивает /startup у админки и до ответа не поднимает HTTP (/ping).
+        # Настоящей админки в CI нет — отвечает фейковая: «виртуальных нод нет»
+        run: |
+          nohup python3 .github/scripts/fake_admin.py 8000 > fake_admin.log 2>&1 &
+          for i in {1..10}; do
+            curl -s -o /dev/null -X POST http://127.0.0.1:8000/api/v1/server/nodes/ci/startup && exit 0
+            sleep 1
+          done
+          echo "❌ Фейковая админка не поднялась"; cat fake_admin.log; exit 1
+
       - name: Install Node Client
         env:
           NODE_PORT: ${{ vars.NODE_PORT }}
-          NODE_NAME: ${{ vars.NODE_NAME }}
-          ADMIN_PANEL_PRIVATE_IP: ${{ vars.ADMIN_PANEL_PRIVATE_IP }}
+          NODE_TITLE: ${{ vars.NODE_TITLE }}
+          ADMIN_PANEL_PRIVATE_IP: 127.0.0.1  # фейковая админка из шага выше
+          ADMIN_PANEL_PORT: 8000  # порт фейковой админки
           CI: 1
         run: |
           echo "🚀 Установка Node Client..."
@@ -103,6 +145,12 @@ jobs:
             echo "❌ Ошибка установки Node Client"
             exit 1
           }
+
+      - name: Verify Node Client Python version
+        run: |
+          VERSION=$(sudo /opt/reinar_panel/node/venv/bin/python --version)
+          echo "Python нод-клиента: $VERSION"
+          [[ "$VERSION" == "Python 3.12."* ]] || { echo "❌ Ожидался Python 3.12"; exit 1; }
 
       - name: Verify Node Client Health
         env:
@@ -117,5 +165,5 @@ jobs:
             sleep 5
           done
           echo "❌ Превышено время ожидания. Логи сервиса:"
-          sudo journalctl -u vpn-node-client.service -n 100 --no-pager || true
+          sudo journalctl -u reinar-node -n 100 --no-pager || true
           exit 1

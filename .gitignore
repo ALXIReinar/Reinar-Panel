@@ -3,7 +3,6 @@
 __pycache__/
 *.py[cod]
 *$py.class
-
 # C extensions
 *.so
 
@@ -174,3 +173,28 @@ vendor/
 node_modules/
 *.generated.py
 graphify-out/
+!/web/db/seed_data.json
+!/web/tests/utils/vless-tcp-server-metrics-copy.json
+!/node_client/tests/utils/base_configs
+*.sql
+check_env_imports.py
+.vscode/
+.zed/
+.ruff_cache/
+run.py
+windows_vpn_tester/
+.claude/settings.local.json
+.claude/hooks/.state/
+mutants/
+CLAUDE.local.md
+.venv-linux/
+
+# Личный харнесс Claude Code — у каждого свой, в репозиторий не идёт.
+# CLAUDE.md (корневой и вложенные api/CLAUDE.md) версионируются: это описание проекта.
+.claude/
+.mcp.json
+devharness/
+.pre-commit-config.yaml
+requirements-dev.txt
+scripts/setup_wsl.sh
+pyproject.harness.toml

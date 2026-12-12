@@ -1,0 +1,96 @@
+--- a/option/wireguard.go
++++ b/option/wireguard.go
+@@ -23,6 +23,7 @@
+ }
+ 
+ type WireGuardPeer struct {
++	Name                        string                           `json:"name,omitempty"`
+ 	Address                     string                           `json:"address,omitempty"`
+ 	Port                        uint16                           `json:"port,omitempty"`
+ 	PublicKey                   string                           `json:"public_key,omitempty"`
+--- a/adapter/router.go
++++ b/adapter/router.go
+@@ -50,6 +50,10 @@
+ }
+ 
+ func JudgeFlow(router Router, inbound string, inboundType string, network uint8, source netip.AddrPort, destination netip.AddrPort, firstPacket []byte) tun.FlowVerdict {
++	return JudgeFlowWithUser(router, inbound, inboundType, "", network, source, destination, firstPacket)
++}
++
++func JudgeFlowWithUser(router Router, inbound string, inboundType string, user string, network uint8, source netip.AddrPort, destination netip.AddrPort, firstPacket []byte) tun.FlowVerdict {
+ 	var networkName string
+ 	switch network {
+ 	case uint8(header.TCPProtocolNumber):
+@@ -64,6 +68,7 @@
+ 	metadata := InboundContext{
+ 		Inbound:     inbound,
+ 		InboundType: inboundType,
++		User:        user,
+ 		Network:     networkName,
+ 		Source:      M.SocksaddrFromNetIP(source),
+ 		Destination: M.SocksaddrFromNetIP(destination),
+--- a/protocol/wireguard/endpoint.go
++++ b/protocol/wireguard/endpoint.go
+@@ -44,12 +44,29 @@
+ 	dnsRouter      adapter.DNSRouter
+ 	logger         logger.ContextLogger
+ 	localAddresses []netip.Prefix
++	peerUsers      map[netip.Addr]string
+ 	endpoint       *wireguard.Endpoint
+ 	bindAccess     sync.Mutex
+ 	started        atomic.Bool
+ }
+ 
+ func NewEndpoint(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.WireGuardEndpointOptions) (adapter.Endpoint, error) {
++	peerUsers := make(map[netip.Addr]string)
++	for _, peer := range options.Peers {
++		for _, prefix := range peer.AllowedIPs {
++			addr := prefix.Addr()
++			if prefix.Bits() != addr.BitLen() {
++				if peer.Name != "" {
++					return nil, E.New("named WireGuard peer requires a host prefix: ", prefix)
++				}
++				continue
++			}
++			if previous, exists := peerUsers[addr]; exists && (previous != "" || peer.Name != "") {
++				return nil, E.New("duplicate WireGuard peer address used for traffic accounting: ", addr)
++			}
++			peerUsers[addr] = peer.Name
++		}
++	}
+ 	ep := &Endpoint{
+ 		Adapter:        endpoint.NewAdapterWithDialerOptions(C.TypeWireGuard, tag, []string{N.NetworkTCP, N.NetworkUDP, N.NetworkICMP}, options.DialerOptions),
+ 		ctx:            ctx,
+@@ -57,6 +74,7 @@
+ 		dnsRouter:      service.FromContext[adapter.DNSRouter](ctx),
+ 		logger:         logger,
+ 		localAddresses: options.Address,
++		peerUsers:      peerUsers,
+ 	}
+ 	if options.Detour != "" && options.ListenPort != 0 {
+ 		return nil, E.New("`listen_port` is conflict with `detour`")
+@@ -206,7 +224,7 @@
+ 			return tun.FlowVerdict{Action: tun.ActionAccept}
+ 		}
+ 	}
+-	return adapter.JudgeFlow(w.router, w.Tag(), w.Type(), network, source, destination, firstPacket)
++	return adapter.JudgeFlowWithUser(w.router, w.Tag(), w.Type(), w.peerUsers[source.Addr()], network, source, destination, firstPacket)
+ }
+ 
+ func (w *Endpoint) NewDNSPacket(payload []byte, source M.Socksaddr, destination M.Socksaddr, writer N.PacketWriter) {
+@@ -234,6 +252,7 @@
+ 	metadata.Inbound = w.Tag()
+ 	metadata.InboundType = w.Type()
+ 	metadata.Source = source
++	metadata.User = w.peerUsers[source.Addr]
+ 	for _, localPrefix := range w.localAddresses {
+ 		if localPrefix.Contains(destination.Addr) {
+ 			metadata.OriginDestination = destination
+@@ -256,6 +275,7 @@
+ 	metadata.Inbound = w.Tag()
+ 	metadata.InboundType = w.Type()
+ 	metadata.Source = source
++	metadata.User = w.peerUsers[source.Addr]
+ 	metadata.Destination = destination
+ 	for _, localPrefix := range w.localAddresses {
+ 		if localPrefix.Contains(destination.Addr) {

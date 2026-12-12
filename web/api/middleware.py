@@ -1,4 +1,4 @@
-from datetime import datetime, UTC
+from datetime import datetime, UTC  # noqa: I001
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -7,7 +7,7 @@ from starlette.types import Scope, Receive, Send, ASGIApp
 from web.config_dir.config import env
 from web.config_dir.env_modes import AppMode
 from web.data.postgres import PgSql
-from web.utils.anything import get_client_ip_by_scope
+from web.utils.anything import get_client_ip_by_scope, ip_in_networks
 from web.utils.jwt_factory import get_jwt_decode_payload, reissue_aT
 from web.utils.logger_config import log_event
 
@@ -22,7 +22,6 @@ class ASGILoggingMiddleware:
         if scope['type'] not in {'http', 'websocket'}:
             await self.app(scope, receive, send)
             return
-
 
         scope.setdefault('state', {})
 
@@ -83,8 +82,11 @@ class AuthUXASGIMiddleware:
             await self.app(scope, receive, send)
             return
 
-        "Служебный доступ(Например для скрипта создания админа)"
-        if client_ip == '127.0.0.1' and url.startswith('/api/v1/server/'):
+        "Служебные маршруты: локальные скрипты админки (например, создание админа) и нод-клиенты из приватной сети"
+        # Только /api/v1/server/*: нод-клиенту из NODES_PRIVATE_NETWORK остальная админка без JWT недоступна
+        if url.startswith('/api/v1/server/') and (
+            client_ip == '127.0.0.1' or ip_in_networks(client_ip, env.nodes_private_network)
+        ):
             await self.app(scope, receive, send)
             return
 
@@ -97,10 +99,12 @@ class AuthUXASGIMiddleware:
         encoded_access_token = request.cookies.get('access_token')
 
         "Проверка Access Token"
-        if (access_token:= get_jwt_decode_payload(encoded_access_token)) == 401:
+        if (access_token := get_jwt_decode_payload(encoded_access_token)) == 401:
             # невалидный аксес_токен
             log_event("Попытка подмены access_token", request=request, level='CRITICAL')
-            response =  JSONResponse(status_code=401, content={'success': False, 'message': 'Нужна повторная аутентификация'})
+            response = JSONResponse(
+                status_code=401, content={'success': False, 'message': 'Нужна повторная аутентификация'}
+            )
             await response(scope, receive, send)
             return
 
@@ -117,9 +121,14 @@ class AuthUXASGIMiddleware:
 
             if new_token == 401:
                 # рефреш_токен НЕ ВАЛИДЕН
-                log_event(f"Попытка подмены refresh_token | s_id: {access_token.get('s_id', '')}; admin_id: {access_token.get('sub', '')}",
-                          request=request, level='CRITICAL')
-                response = JSONResponse(status_code=401, content={'success': False, 'message': 'Нужна повторная аутентификация'})
+                log_event(
+                    f"Попытка подмены refresh_token | s_id: {access_token.get('s_id', '')}; admin_id: {access_token.get('sub', '')}",
+                    request=request,
+                    level='CRITICAL',
+                )
+                response = JSONResponse(
+                    status_code=401, content={'success': False, 'message': 'Нужна повторная аутентификация'}
+                )
                 await response(scope, receive, send)
                 return
 

@@ -1,22 +1,37 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ConfigReadSchema(BaseModel):
     """Схема для чтения конфига"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    node_proto_id: int = Field(description="ID виртуальной ноды")
     path: str = Field(..., min_length=1, description="Путь к конфигурационному файлу")
-    flatten_json_users_key: str | None = Field(default=None, description="Ключ к списку пользователей в конфиге. При чтении с админки этот объект вырезается во избежание лишних сетевых расходов")
+    exclude_users: bool = Field(
+        default=True,
+        description="Вырезать ли список пользователей из конфига для экономии трафика",
+    )
 
 
 class ConfigWriteSchema(BaseModel):
     """Схема для записи конфига"""
-    path: str = Field(..., min_length=1, description="Путь к конфигурационному файлу")
-    content: str = Field(..., description="Содержимое файла")
-    flatten_json_users_key: str | None = Field(description='Ключ к списку пользователей в конфиге. При записи этот объект переносится из старого файла')
 
+    model_config = ConfigDict(extra="ignore")
+
+    node_proto_id: int = Field(description="ID виртуальной ноды")
+    path: str = Field(..., min_length=1, description="Путь к конфигурационному файлу")
+    content: str = Field(..., description="Новое содержимое файла")
+    tmp_link: str = Field(..., description="Шаблон ссылки (proto_templates.url_tmp)")
+    transfer_users: bool = Field(
+        default=False,
+        description="Перенести списки пользователей из старого файла в новый (админка: передан flatten_json_users_key)",
+    )
 
 
 class ConfigReadResponseSchema(BaseModel):
     """Схема ответа при чтении конфига"""
+
     success: bool
     content: str
     path: str
@@ -24,6 +39,8 @@ class ConfigReadResponseSchema(BaseModel):
 
 class ConfigWriteResponseSchema(BaseModel):
     """Схема ответа при записи конфига"""
+
     success: bool
     message: str
     path: str
+    config_link: str

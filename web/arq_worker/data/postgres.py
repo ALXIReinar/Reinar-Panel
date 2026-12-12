@@ -1,6 +1,6 @@
 from asyncpg import Connection
 
-from web.arq_worker.data.sql_queries.action_core_proto_sql import BulkActionsQueries, SingleActionsQueries
+from web.arq_worker.data.sql_queries.action_core_proto_sql import BulkActionsQueries
 from web.arq_worker.data.sql_queries.metrics_collect_sql import MetricsQueries
 from web.arq_worker.data.sql_queries.outbox_sql import OutboxQueries
 from web.arq_worker.data.sql_queries.traffic_reset_sql import TrafficResetQueries
@@ -11,17 +11,14 @@ class PgSql:
         self.conn = conn
 
         self.core_proto_bulk = BulkActionsQueries(conn)
-        self.core_proto_single = SingleActionsQueries(conn)
 
         self.metrics = MetricsQueries(conn)
         self.outbox = OutboxQueries(conn)
         self.traffic_reset = TrafficResetQueries(conn)
 
-
     async def slam_refresh_tokens(self):
         query = 'DELETE FROM sessions_admins WHERE exp < now()'
         await self.conn.execute(query)
-
 
     async def get_user_tg_notify(self, user_id: int, user_sub_id: int):
         query = '''

@@ -1,0 +1,214 @@
+#!/bin/bash
+
+CERT_PATH=${1:-$CERT_PATH}
+KEY_PATH=${2:-$KEY_PATH}
+DOMAIN=${3:-$DOMAIN}
+
+log() { echo -e "$1" >&2; }
+
+
+if [ -z "$NODE_ID" ] || [ -z "$PROTO_ID" ]; then
+    log "Необходимо указать переменные окружения NODE_ID, PROTO_ID !"
+    exit 1
+fi
+
+if [ -z "$CERT_PATH" ] || [ -z "$KEY_PATH" ] || [ -z "$DOMAIN" ] || [ -z "$SERVICES_LIST" ]; then
+    log "Ошибка: Необходимо предварительно выпустить сертификат (bash issue_cert_acme.sh)!"
+    exit 1
+fi
+
+if [ -z "$TITLE" ]; then
+    log "Название для виртуальной ноды не указано. Будет использовано составное"
+    TITLE="Vnode_PrId-'$PROTO_ID'_NId-'$NODE_ID'"
+fi
+
+OBFS_PASS=$(openssl rand -hex 8)
+SINGBOX_BIN="/usr/local/bin/sing-box"
+CONFIG_DIR="/etc/reinar/configs/sing-box/hy2"
+PANEL_URL="http://${ADMIN_PANEL_IP:-10.0.0.1}:$ADMIN_PANEL_PORT"
+PANEL_CALLBACK_URL="$PANEL_URL/api/v1/server/nodes/protocols/register"
+PANEL_CONFIRM_URL="$PANEL_URL/api/v1/server/nodes/protocols/confirm"
+
+mkdir -p "$CONFIG_DIR"
+
+# Функция поиска свободного одиночного порта
+find_free_port() {
+    local port=$1
+    while ss -lntu | awk '{print $4}' | grep -q ":$port$"; do
+        port=$((port + 1))
+    done
+    echo $port
+}
+
+
+# Ищем свободный внутренний порт для сингбокса
+INTERNAL_PORT=$(find_free_port 8443)
+METRICS_PORT=$(find_free_port 10085)
+
+log "Выделен внутренний порт для Sing-box: $INTERNAL_PORT"
+
+log "1. Регистрация ноды в панели и получение node_proto_id..."
+
+REG_RESPONSE=$(mktemp)
+HTTP_CODE=$(curl -s -w "%{http_code}" -o "$REG_RESPONSE" -X POST "$PANEL_CALLBACK_URL" \
+     -H "Content-Type: application/json" \
+     -d '{
+           "proto_id": "'"$PROTO_ID"'",
+           "node_id": "'"$NODE_ID"'",
+           "proto_port": '"$INTERNAL_PORT"',
+           "metrics_port": '"$METRICS_PORT"',
+           "title": "'"$TITLE"'"
+         }')
+
+if [ "$HTTP_CODE" -ne 200 ]; then
+    log "\033[31mОшибка регистрации (HTTP $HTTP_CODE): $(cat "$REG_RESPONSE")\033[0m"
+    rm -f "$REG_RESPONSE"
+    exit 1
+fi
+
+NODE_PROTO_ID=$(jq -r '.node_proto_id' "$REG_RESPONSE")
+TITLE=$(jq -r '.title' "$REG_RESPONSE")
+rm -f "$REG_RESPONSE"
+
+log "Назначен NODE_PROTO_ID: $NODE_PROTO_ID"
+CONFIG_PATH="$CONFIG_DIR/hy2-tls-salamander-${NODE_PROTO_ID}.json" # конфиги не должны совпасть
+
+# Генерация конфига Sing-box
+cat <<EOF > "$CONFIG_PATH"
+{
+  "log": {
+    "level": "warn"
+  },
+  "experimental": {
+    "v2ray_api": {
+      "listen": "127.0.0.1:$METRICS_PORT",
+      "stats": {
+        "enabled": true,
+        "inbounds": [
+          "hysteria-in"
+        ],
+        "users": []
+      }
+    }
+  },
+  "inbounds": [
+    {
+      "type": "hysteria2",
+      "tag": "hysteria-in",
+      "listen": "::",
+      "listen_port": $INTERNAL_PORT,
+      "users": [],
+      "tls": {
+        "enabled": true,
+        "server_name": "$DOMAIN",
+        "certificate_path": "$CERT_PATH",
+        "key_path": "$KEY_PATH",
+        "alpn": ["h3"]
+      },
+      "obfs": {
+        "type": "salamander",
+        "password": "$OBFS_PASS"
+      },
+      "up_mbps": 100,
+      "down_mbps": 100
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ]
+}
+EOF
+
+# Читаем содержимое конфиг-файла для первого рендеринга config_link
+PROTOCOL_CONFIG_CONTENT=$(cat "$CONFIG_PATH" | jq -Rs .)
+
+
+# Создание systemd сервиса
+SERVICE_NAME="reinar-hy2-${NODE_PROTO_ID}"
+SERVICE_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
+cat <<EOF > "$SERVICE_PATH"
+[Unit]
+Description=Sing-box Hysteria2 Salamander Node (PROTO_ID: ${PROTO_ID})
+After=network.target nss-lookup.target
+
+[Service]
+User=root
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ExecStart=$SINGBOX_BIN run -c $CONFIG_PATH
+Restart=on-failure
+RestartPreventExitStatus=23
+LimitNPROC=10000
+LimitNOFILE=1000000
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+log "2. Запуск юнита $SERVICE_NAME..."
+systemctl daemon-reload
+systemctl enable "$SERVICE_NAME" >&2
+systemctl restart "$SERVICE_NAME" >&2
+
+sleep 1
+
+if ! systemctl is-active --quiet "$SERVICE_NAME"; then
+    log "\033[31mСервис $SERVICE_NAME не смог запуститься! Откат...\033[0m"
+    systemctl stop "$SERVICE_NAME" || true
+    systemctl disable "$SERVICE_NAME" 2>/dev/null || true
+    rm -f "$CONFIG_PATH" "$SERVICE_PATH"
+    systemctl daemon-reload
+
+    # Оповещаем панель о фейле
+    ROLLBACK_BODY=$(jq -n \
+      --argjson node_proto_id "$NODE_PROTO_ID" \
+      '{node_proto_id: $node_proto_id, status: 3}')
+    
+    curl -s -X POST "$PANEL_CONFIRM_URL" \
+         -H "Content-Type: application/json" \
+         -d "$ROLLBACK_BODY" >/dev/null || true
+    exit 1
+fi
+
+# Хук на авто-рестарт виртуальной ноды при обновлении сертификата acme
+if ! grep -Fxq "$SERVICE_NAME" "$SERVICES_LIST" 2>/dev/null; then
+        echo "$SERVICE_NAME" >> "$SERVICES_LIST"
+    fi
+
+# 6. Финализация статуса в панели
+CONFIRM_BODY=$(jq -n \
+  --argjson node_proto_id "$NODE_PROTO_ID" \
+  --arg service_name "$SERVICE_NAME" \
+  --arg reload_cmd "systemctl restart $SERVICE_NAME" \
+  --arg config_path "$CONFIG_PATH" \
+  --argjson config_content "$PROTOCOL_CONFIG_CONTENT" \
+  '{
+    node_proto_id: $node_proto_id,
+    status: 2,
+    service_name: $service_name,
+    reload_core_command: $reload_cmd,
+    config_path: $config_path,
+    config_content: $config_content
+  }')
+
+curl -s -X POST "$PANEL_CONFIRM_URL" \
+     -H "Content-Type: application/json" \
+     -d "$CONFIRM_BODY" >/dev/null
+
+log "=================================================="
+log "✓ Виртуальная нода успешно создана!"
+log "Node Proto ID: $NODE_PROTO_ID"
+log "Config Path: $CONFIG_PATH"
+log "Title: $TITLE"
+log "Основной Порт: $INTERNAL_PORT | SNI Domain: $DOMAIN"
+log "=================================================="
+
+# 7. Возврат результата в stdout (JSON) для вызывающего скрипта
+jq -n \
+  --arg node_proto_id "$NODE_PROTO_ID" \
+  --arg service_name "$SERVICE_NAME" \
+  '{node_proto_id: $node_proto_id, service_name: $service_name}'

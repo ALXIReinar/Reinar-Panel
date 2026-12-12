@@ -4,160 +4,160 @@ Integration-тесты для action_on_core_proto_by_sub_plan
 Проверяет добавление/удаление пользователей в ядра протоколов на нодах.
 Основная функция для Task Chaining в ARQ.
 """
+
 import pytest
 
 from web.arq_worker.funcs.action_on_user_core_proto import action_on_core_proto_by_sub_plan
-from web.arq_worker.utils.anything import NodeUris
+from web.arq_worker.utils.anything import NodeUris, VnodeRegStatuses
 
 
 class TestActionOnCoreProtoBySubPlan:
     """Тесты для action_on_core_proto_by_sub_plan"""
 
     @pytest.fixture
-    def build_sub_nodes(self, arq_test_seed):
-        """Строит sample_sub_nodes с реальными ID из БД"""
-        def _build(node_proto_ids=[1, 2]):
-            nodes = []
-            vnode_ids = [arq_test_seed['vnode_id_10'], arq_test_seed['vnode_id_11']]
-            ips = ['10.0.0.100', '10.0.0.101']
-            ports = [8100, 8101]
-            
-            for i, node_proto_id in enumerate(node_proto_ids):
-                nodes.append({
-                    'node_proto_id': vnode_ids[i] if i < len(vnode_ids) else vnode_ids[0],
-                    'private_ip': ips[i] if i < len(ips) else ips[0],
-                    'api_port': ports[i] if i < len(ports) else ports[0],
-                    'metrics_port': 9090 + i,
-                    'proto_python_lib': 'vless',
-                    'api_add_user_script': 'python /opt/add_user.py',
-                    'api_delete_user_script': 'python /opt/delete_user.py',
-                    'reload_core_command': 'systemctl reload xray',
-                    'config_path': '/etc/xray/config.json',
-                    'flatten_json_users_key': 'inbounds.0.settings.clients',
-                    'flatten_user_identifier_key': 'email',
-                    'required_user_data_obj': {
-                        'id': '{USER_UUID}',  # id = subscription UUID
-                        'email': '{USER_SUB_ID}'  # email = user_sub_id (используется в xray)
-                    },
-                    'constant_user_data_obj': {
-                        'level': 0,
-                        'alterId': 0
-                    },
-                    'add_script_custom_params': {},
-                    'delete_script_custom_params': {},
-                })
-            return nodes
+    def build_sub_nodes(self, arq_test_seed, db_pool):
+        """
+        Загружает реальные данные нод из БД через SQL запрос get_core_proto_deps_by_user_id.
+
+        Это гарантирует что тесты всегда используют актуальную структуру данных из БД.
+        """
+
+        async def _build(user_sub_id=None, operation=1, filter_node_ids=None):
+            """
+            Args:
+                user_sub_id: ID подписки для запроса (по умолчанию из arq_test_seed)
+                operation: 1=add, 2=delete
+                filter_node_ids: Список node_proto_id для фильтрации результата (опционально)
+
+            Returns:
+                list[dict]: Список нод с полной структурой данных из БД
+            """
+            if user_sub_id is None:
+                user_sub_id = arq_test_seed['order_id']
+            async with db_pool.acquire() as conn:
+                # Используем тот же SQL что и в реальной системе
+                query = '''
+                WITH insert_outbox AS (
+                    INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, operation, node_proto_id)
+                    SELECT us.uuid, us.id, $2, vsp.node_proto_id
+                    FROM user_subs us
+                    JOIN vnodes_sub_plans vsp ON vsp.sub_plan_id = us.sub_plan_id
+                    JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.user_visible = true AND np.reg_status = $3
+                    JOIN nodes n ON n.id = np.node_id AND n.is_active = true
+                    WHERE us.is_active = true AND us.id = $1
+                    RETURNING id AS event_id, user_sub_id, user_uuid, node_proto_id
+                )
+                SELECT np.id AS node_proto_id, n.private_ip, n.api_port, np.metrics_port, 
+                       pt.bulk_add_script_custom_params, pt.bulk_delete_script_custom_params, 
+                       pt.constant_user_data_obj, pt.required_user_data_obj, np.constant_node_data_obj,
+                       io.event_id
+                FROM nodes_protocols np
+                JOIN nodes n ON n.id = np.node_id AND n.is_active = true
+                JOIN proto_templates pt ON np.tmp_id = pt.id 
+                JOIN insert_outbox io ON io.node_proto_id = np.id
+                WHERE np.user_visible = true AND np.reg_status = $4
+                '''  # noqa: W291
+                rows = await conn.fetch(
+                    query, user_sub_id, operation, VnodeRegStatuses.success, VnodeRegStatuses.success
+                )
+                # Преобразуем asyncpg.Record в dict
+                nodes = [dict(row) for row in rows]
+                # Фильтруем по node_proto_id если указано
+                if filter_node_ids is not None:
+                    nodes = [n for n in nodes if n['node_proto_id'] in filter_node_ids]
+                return nodes
+
         return _build
 
     async def test_action_add_single_user_success(self, mock_arq_ctx, build_sub_nodes, arq_test_seed, db_pool):
         """
         Успешное добавление пользователя на все ноды.
-        
+
         Проверяем:
-        - HTTP POST вызван для каждой ноды
+        - HTTP PUT вызван для каждой ноды
         - Outbox очищен для успешных нод
         - Результат содержит success_count
         """
         # Arrange
-        user_uuid = "uuid-test-123"
+        user_uuid = arq_test_seed['user3_active_for_add']['uuid']
         user_sub_id = arq_test_seed['order_id']  # Это ID активной подписки User 3
         mock_arq_ctx['aio_http'].status = 200
         mock_arq_ctx['aio_http'].json_data = {'success': True}
-        
-        sample_sub_nodes = build_sub_nodes()
-        
-        # Вставляем записи в outbox
-        async with db_pool.acquire() as conn:
-            await conn.execute("""
-                INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, operation, node_proto_id)
-                VALUES ($1, $2, $3, $4), ($1, $2, $3, $5)
-            """, user_uuid, user_sub_id, 1, 
-                arq_test_seed['vnode_id_10'], arq_test_seed['vnode_id_11'])
-        
+        # Загружаем реальные данные нод из БД
+        sample_sub_nodes = await build_sub_nodes(user_sub_id=user_sub_id, operation=1)
         # Act
         result = await action_on_core_proto_by_sub_plan(
-            mock_arq_ctx,
-            user_uuid,
-            user_sub_id,
-            sample_sub_nodes,
-            operation='add'
+            mock_arq_ctx, user_uuid, user_sub_id, sample_sub_nodes, operation='add'
         )
-        
         # Assert
         assert result['success'] is True
         assert result['success_count'] == 2
         assert len(result['trouble_nodes']) == 0
         assert len(result['retry_nodes']) == 0
-        
-        # Проверяем HTTP вызовы
-        assert len(mock_arq_ctx['aio_http'].post_calls) == 2
-        
-        # Проверяем что HTTP POST был вызван с правильным endpoint
-        first_call = mock_arq_ctx['aio_http'].post_calls[0]
-        assert NodeUris.proto_core_add_user in first_call['url']
-        
-        # Проверяем body
+        # Проверяем HTTP PUT вызовы
+        assert len(mock_arq_ctx['aio_http'].put_calls) == 2
+        # Проверяем что HTTP PUT был вызван с правильным endpoint
+        first_call = mock_arq_ctx['aio_http'].put_calls[0]
+        assert NodeUris.proto_core_bulk_action in first_call['url']
+        # Проверяем body (новая структура с action, users, user_injectors)
         first_body = first_call['kwargs']['json']
-        assert first_body['node_proto_id'] == 1
-        assert first_body['user_obj']['id'] == user_uuid  # id = subscription UUID
-        assert first_body['user_obj']['email'] == str(user_sub_id)  # email = user_sub_id (в виде строки)
-        assert first_body['user_obj']['level'] == 0  # Из constant_user_data_obj
-        
-        # Проверяем что outbox очищен
+        assert first_body['node_proto_id'] == sample_sub_nodes[0]['node_proto_id']
+        assert first_body['action'] == 'add'
+        assert isinstance(first_body['users'], list)
+        assert len(first_body['users']) == 1
+        # Проверяем структуру пользователя в списке
+        user_obj = first_body['users'][0]
+        assert user_obj['user_uuid'] == user_uuid
+        assert user_obj['user_sub_id'] == str(user_sub_id)
+        assert user_obj['flow'] == 'xtls-rprx-vision'
+        assert user_obj['level'] == 0
+        # Проверяем отсутствие user_injectors и наличие core_port
+        assert 'user_injectors' not in first_body
+        assert first_body['node_proto_id'] == sample_sub_nodes[0]['node_proto_id']
+        assert first_body['core_port'] == sample_sub_nodes[0]['metrics_port']
+        # ACK закрывает именно отправленные события, актуальные ревизии остаются.
         async with db_pool.acquire() as conn:
-            outbox_count = await conn.fetchval(
-                "SELECT COUNT(*) FROM sub_nodes_outbox WHERE user_uuid = $1",
-                user_uuid
+            event_ids = [node['event_id'] for node in sample_sub_nodes]
+            outbox_count = await conn.fetchval("SELECT COUNT(*) FROM sub_nodes_outbox WHERE id = ANY($1)", event_ids)
+            latest = await conn.fetch(
+                "SELECT node_proto_id, revision FROM sub_node_operation_revisions WHERE event_id = ANY($1)", event_ids
             )
         assert outbox_count == 0
+        assert {row['node_proto_id'] for row in latest} == {node['node_proto_id'] for node in sample_sub_nodes}
+        node_revision = next(row['revision'] for row in latest if row['node_proto_id'] == first_body['node_proto_id'])
+        assert first_body['revisions'] == {str(user_sub_id): node_revision}
 
     async def test_action_delete_single_user_success(self, mock_arq_ctx, build_sub_nodes, arq_test_seed, db_pool):
         """
         Успешное удаление пользователя с всех нод.
-        
+
         Проверяем endpoint и operation='delete'
         """
         # Arrange
         user_uuid = "uuid-delete-456"
         user_sub_id = arq_test_seed['order_id']
         mock_arq_ctx['aio_http'].status = 200
-        
-        sample_sub_nodes = build_sub_nodes()
-        
-        # Вставляем записи в outbox
-        async with db_pool.acquire() as conn:
-            await conn.execute("""
-                INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, operation, node_proto_id)
-                VALUES ($1, $2, $3, $4), ($1, $2, $3, $5)
-            """, user_uuid, user_sub_id, 2,
-                arq_test_seed['vnode_id_10'], arq_test_seed['vnode_id_11'])
-        
+        # Загружаем реальные данные нод из БД (operation=2 для delete)
+        sample_sub_nodes = await build_sub_nodes(user_sub_id=user_sub_id, operation=2)
         # Act
         result = await action_on_core_proto_by_sub_plan(
-            mock_arq_ctx,
-            user_uuid,
-            user_sub_id,
-            sample_sub_nodes,
-            operation='delete'
+            mock_arq_ctx, user_uuid, user_sub_id, sample_sub_nodes, operation='delete'
         )
-        
         # Assert
         assert result['success'] is True
         assert result['success_count'] == 2
-        
-        # Проверяем что используется DELETE endpoint
-        first_call = mock_arq_ctx['aio_http'].post_calls[0]
-        assert NodeUris.proto_core_delete_user in first_call['url']
-        
-        # Проверяем body содержит delete_script
+        # Проверяем что используется единый эндпоинт с action='delete'
+        first_call = mock_arq_ctx['aio_http'].put_calls[0]
+        assert NodeUris.proto_core_bulk_action in first_call['url']
+        # Проверяем body содержит action='delete'
         first_body = first_call['kwargs']['json']
-        assert 'delete_script' in first_body
-        assert first_body['delete_script'] == 'python /opt/delete_user.py'
+        assert first_body['action'] == 'delete'
+        assert 'action_script' not in first_body
 
     async def test_action_partial_success_one_node_fails(self, mock_arq_ctx, build_sub_nodes, arq_test_seed, db_pool):
         """
         Частичный успех: одна нода упала с HTTP 500.
-        
+
         Проверяем:
         - Успешная нода: outbox очищен
         - Упавшая нода: в retry_nodes
@@ -166,50 +166,34 @@ class TestActionOnCoreProtoBySubPlan:
         # Arrange
         user_uuid = "uuid-partial-789"
         user_sub_id = arq_test_seed['order_id']
-        
-        sample_sub_nodes = build_sub_nodes()
-        
+        # Загружаем реальные данные нод из БД
+        sample_sub_nodes = await build_sub_nodes(user_sub_id=user_sub_id, operation=1)
         # Создаём mock с разными ответами для каждой ноды
         call_count = 0
-        
-        def mock_post_with_different_responses(url, *args, **kwargs):
+
+        def mock_put_with_different_responses(url, *args, **kwargs):
             nonlocal call_count
             call_count += 1
-            
             # Первый вызов - успех, второй - ошибка
             if call_count == 1:
                 from web.arq_worker.tests.conftest import FakeAiohttpContext
+
                 return FakeAiohttpContext({'success': True}, 200)
             else:
                 from web.arq_worker.tests.conftest import FakeAiohttpContext
+
                 return FakeAiohttpContext({'error': 'Internal error'}, 500)
-        
-        mock_arq_ctx['aio_http'].post = mock_post_with_different_responses
-        
-        # Вставляем записи в outbox
-        async with db_pool.acquire() as conn:
-            await conn.execute("""
-                INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, operation, node_proto_id)
-                VALUES ($1, $2, $3, $4), ($1, $2, $3, $5)
-            """, user_uuid, user_sub_id, 1,
-                arq_test_seed['vnode_id_10'], arq_test_seed['vnode_id_11'])
-        
+
+        mock_arq_ctx['aio_http'].put = mock_put_with_different_responses
         # Act
         result = await action_on_core_proto_by_sub_plan(
-            mock_arq_ctx,
-            user_uuid,
-            user_sub_id,
-            sample_sub_nodes,
-            operation='add'
+            mock_arq_ctx, user_uuid, user_sub_id, sample_sub_nodes, operation='add'
         )
-        
         # Assert
         assert result['success'] is True
         assert result['success_count'] == 1
         assert len(result['retry_nodes']) == 1
-        assert result['retry_nodes'][0]['node_proto_id'] == 2
         assert result['retry_nodes'][0]['status_code'] == 500
-        
         # Проверяем retry enqueue
         mock_arq_ctx['arq_redis'].enqueue_job.assert_called_once()
         call_args = mock_arq_ctx['arq_redis'].enqueue_job.call_args
@@ -222,161 +206,137 @@ class TestActionOnCoreProtoBySubPlan:
 
     async def test_action_template_validation_error(self, mock_arq_ctx, build_sub_nodes, arq_test_seed, db_pool):
         """
-        Ошибка валидации шаблона: требуется user_sub_id, но он None.
-        
+        Ошибка валидации шаблона при наличии актуального события.
+
         Проверяем:
         - HTTP запрос НЕ выполнен
         - trouble_nodes содержит ошибку
-        - Outbox НЕ очищен
+        - Outbox НЕ очищен (для данного теста)
         """
-        # Arrange
-        user_uuid = "uuid-validation-error"
-        user_sub_id = None  # Отсутствует, но требуется в шаблоне
-        
-        sample_sub_nodes = build_sub_nodes([1])  # Только одна нода
-        
-        # Вставляем записи в outbox (используем реальный user_sub_id для FK constraint)
+        # Arrange: Используем user 4 с простой структурой
+        user_data = arq_test_seed['user4_active_for_delete']
+        # Загружаем реальные данные нод из БД (это создаст outbox с реальным UUID)
+        sample_sub_nodes = await build_sub_nodes(
+            user_sub_id=user_data['user_sub_id'],
+            operation=1,
+            filter_node_ids=[arq_test_seed['vnode_id_10']],  # Только одна нода
+        )
+        # Получаем event_id который был создан в outbox
         async with db_pool.acquire() as conn:
-            await conn.execute("""
-                INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, operation, node_proto_id)
-                VALUES ($1, $2, $3, $4)
-            """, user_uuid, arq_test_seed['order_id'], 1, arq_test_seed['vnode_id_10'])
-        
-        # Act
+            event_id_before = await conn.fetchval(
+                "SELECT id FROM sub_nodes_outbox WHERE user_sub_id = $1 AND node_proto_id = $2 ORDER BY id DESC LIMIT 1",
+                user_data['user_sub_id'],
+                arq_test_seed['vnode_id_10'],
+            )
+        sample_sub_nodes[0]['required_user_data_obj'] = None
         result = await action_on_core_proto_by_sub_plan(
             mock_arq_ctx,
-            user_uuid,
-            user_sub_id,
+            user_data['uuid'],
+            user_data['user_sub_id'],
             sample_sub_nodes,
-            operation='add'
+            operation='add',
         )
-        
         # Assert
         assert result['success'] is True
         assert result['success_count'] == 0
         assert len(result['trouble_nodes']) == 1
         assert result['trouble_nodes'][0]['status_code'] == 400
-        
         # Проверяем что HTTP запрос НЕ выполнен
-        assert len(mock_arq_ctx['aio_http'].post_calls) == 0
-        
-        # Outbox НЕ очищен (ошибка шаблона)
+        assert len(mock_arq_ctx['aio_http'].put_calls) == 0
+        # Outbox НЕ очищен - запись всё ещё существует
         async with db_pool.acquire() as conn:
-            outbox_count = await conn.fetchval(
-                "SELECT COUNT(*) FROM sub_nodes_outbox WHERE user_uuid = $1",
-                user_uuid
+            event_exists = await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM sub_nodes_outbox WHERE id = $1)", event_id_before
             )
-        assert outbox_count == 1
+        assert event_exists is True
 
-    async def test_action_http_422_from_node(self, mock_arq_ctx, build_sub_nodes):
+    async def test_action_http_422_from_node(self, mock_arq_ctx, build_sub_nodes, arq_test_seed):
         """
         HTTP 422 от ноды (ошибка валидации конфига на ноде).
-        
+
         Проверяем:
         - trouble_nodes содержит ошибку
         - НЕ ретраится (422 - это ошибка конфигурации)
         """
         # Arrange
         user_uuid = "uuid-422-error"
-        user_sub_id = 100
+        user_sub_id = arq_test_seed['order_id']
         mock_arq_ctx['aio_http'].status = 422
         mock_arq_ctx['aio_http'].json_data = {'detail': 'Validation failed'}
-        
-        sample_sub_nodes = build_sub_nodes([1])
-        
+        # Загружаем реальные данные нод из БД (только одна нода)
+        sample_sub_nodes = await build_sub_nodes(
+            user_sub_id=user_sub_id, operation=1, filter_node_ids=[arq_test_seed['vnode_id_10']]
+        )
         # Act
         result = await action_on_core_proto_by_sub_plan(
-            mock_arq_ctx,
-            user_uuid,
-            user_sub_id,
-            sample_sub_nodes,
-            operation='add'
+            mock_arq_ctx, user_uuid, user_sub_id, sample_sub_nodes, operation='add'
         )
-        
         # Assert
         assert result['success'] is True
         assert result['success_count'] == 0
         assert len(result['trouble_nodes']) == 1
         assert result['trouble_nodes'][0]['status_code'] == 422
-        
         # НЕ ретраится (нет вызова enqueue_job)
         mock_arq_ctx['arq_redis'].enqueue_job.assert_not_called()
 
-    async def test_action_retry_mechanism_exponential_backoff(self, mock_arq_ctx, build_sub_nodes):
+    async def test_action_retry_mechanism_exponential_backoff(self, mock_arq_ctx, build_sub_nodes, arq_test_seed):
         """
         Проверка экспоненциальной задержки retry: 60s, 120s, 240s
         """
         # Arrange
         mock_arq_ctx['aio_http'].status = 500  # Ошибка
-        
-        sample_sub_nodes = build_sub_nodes([1])
-        
+        user_sub_id = arq_test_seed['order_id']
+        # Загружаем реальные данные нод из БД (только одна нода)
+        sample_sub_nodes = await build_sub_nodes(
+            user_sub_id=user_sub_id, operation=1, filter_node_ids=[arq_test_seed['vnode_id_10']]
+        )
         # Act: Первая попытка (current_attempt=1)
         await action_on_core_proto_by_sub_plan(
-            mock_arq_ctx,
-            "uuid-retry",
-            200,
-            sample_sub_nodes,
-            operation='add',
-            current_attempt=1
+            mock_arq_ctx, "uuid-retry", user_sub_id, sample_sub_nodes, operation='add', current_attempt=1
         )
-        
         # Assert: defer_by = 60 * (2 ** 1) = 120 секунд
         call_kwargs = mock_arq_ctx['arq_redis'].enqueue_job.call_args[1]
         assert call_kwargs['_defer_by'] == 120
-        
         # Reset mock
         mock_arq_ctx['arq_redis'].enqueue_job.reset_mock()
-        
         # Act: Вторая попытка (current_attempt=2)
         await action_on_core_proto_by_sub_plan(
-            mock_arq_ctx,
-            "uuid-retry",
-            200,
-            sample_sub_nodes,
-            operation='add',
-            current_attempt=2
+            mock_arq_ctx, "uuid-retry", user_sub_id, sample_sub_nodes, operation='add', current_attempt=2
         )
-        
         # Assert: defer_by = 60 * (2 ** 2) = 240 секунд
         call_kwargs = mock_arq_ctx['arq_redis'].enqueue_job.call_args[1]
         assert call_kwargs['_defer_by'] == 240
 
-    async def test_action_max_retries_exceeded(self, mock_arq_ctx, build_sub_nodes):
+    async def test_action_max_retries_exceeded(self, mock_arq_ctx, build_sub_nodes, arq_test_seed):
         """
         Превышение лимита попыток (max_tries=3).
-        
+
         Проверяем:
         - enqueue_job НЕ вызван
         - Логируется ERROR (крона попробует снова)
         """
         # Arrange
         mock_arq_ctx['aio_http'].status = 500
-        
-        sample_sub_nodes = build_sub_nodes([1])
-        
+        user_sub_id = arq_test_seed['order_id']
+        # Загружаем реальные данные нод из БД (только одна нода)
+        sample_sub_nodes = await build_sub_nodes(
+            user_sub_id=user_sub_id, operation=1, filter_node_ids=[arq_test_seed['vnode_id_10']]
+        )
         # Act: Третья попытка (максимум)
         result = await action_on_core_proto_by_sub_plan(
-            mock_arq_ctx,
-            "uuid-max-retry",
-            300,
-            sample_sub_nodes,
-            operation='add',
-            current_attempt=3
+            mock_arq_ctx, "uuid-max-retry", user_sub_id, sample_sub_nodes, operation='add', current_attempt=3
         )
-        
         # Assert
         assert result['success'] is True
         assert result['success_count'] == 0
         assert len(result['retry_nodes']) == 1
-        
         # enqueue_job НЕ вызван (лимит попыток)
         mock_arq_ctx['arq_redis'].enqueue_job.assert_not_called()
 
     async def test_action_empty_sub_nodes(self, mock_arq_ctx):
         """
         Пустой список нод (edge case).
-        
+
         Должен отработать без ошибок.
         """
         # Act
@@ -385,9 +345,8 @@ class TestActionOnCoreProtoBySubPlan:
             "uuid-empty",
             400,
             [],  # Пустой список
-            operation='add'
+            operation='add',
         )
-        
         # Assert
         assert result['success'] is True
         assert result['success_count'] == 0
