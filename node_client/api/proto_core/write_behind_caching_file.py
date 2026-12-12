@@ -25,6 +25,7 @@ from node_client.exceptions import AdminPanelError, NodeInitError, NodeNotRegist
 from node_client.schemas.node_startup_schema import VnodeServiceDataSchema
 from node_client.utils.logger_config import log_event
 from template_runner.client import TemplateClient
+from template_runner.protocol import TemplateError
 
 
 async def _transform_users(script, users: list[dict]) -> list:
@@ -171,7 +172,7 @@ class ConfigWriteBuffer:
             known = isinstance(node_id, int) and node_id in self.node_metadata
             try:
                 await self.register_node(item)
-            except (NodeInitError, OSError, ValueError, KeyError, TypeError) as exc:
+            except (NodeInitError, TemplateError, OSError, ValueError, KeyError, TypeError) as exc:
                 # Строгий аудит может упасть уже после запуска воркера.
                 if not known and isinstance(node_id, int) and node_id in self.node_metadata:
                     await self.remove_node(node_id)

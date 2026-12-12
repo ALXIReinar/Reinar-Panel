@@ -18,7 +18,7 @@ def test_bot_record_response_shapes():
         operation = spec["paths"][f"/api/v1/tg-bot/{path}"]["get"]
         schema = operation["responses"]["200"]["content"]["application/json"]["schema"]
         if field is None:
-            assert schema.get("type") == "object"
+            assert {item.get("type") for item in schema.get("anyOf", [])} == {"object", "null"}
         else:
             assert "$ref" in schema
             model = spec["components"]["schemas"][schema["$ref"].split("/")[-1]]

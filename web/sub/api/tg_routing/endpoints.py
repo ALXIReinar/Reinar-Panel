@@ -28,7 +28,7 @@ async def add_tg_user(body: UserAddSchema, request: Request, db: PgSqlDep):
     return Response(status_code=204)
 
 
-@router.get('/users/get', response_model=RecordDict)
+@router.get('/users/get', response_model=RecordDict | None)
 async def get_tg_user(tg_id: Annotated[int, Query()], request: Request, db: PgSqlDep):
     user_info = await db.tg_routing.tg_user_profile(tg_id)
     log_event(
