@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Response, Request, HTTPException  # noqa: I001
 from starlette.responses import JSONResponse
 
+from web.schemas.response_schema import MessageResponse
 from web.data.postgres import PgSqlDep
 from web.config_dir.config import encryption
 from web.schemas.cookie_settings_schema import AccToken, RtToken, JWTCookieDep
@@ -34,7 +35,7 @@ async def registration_user(creds: AdminRegSchema, db: PgSqlDep, request: Reques
     return {'success': True, 'message': 'Пользователь создан'}
 
 
-@router.post('/public/admins/login', summary="Вход в аккаунт")
+@router.post('/public/admins/login', summary="Вход в аккаунт", response_model=MessageResponse)
 async def log_in(creds: AdminLogInSchema, db: PgSqlDep, request: Request):
     db_user = await db.admins.select_admin(creds.login)
 
@@ -58,7 +59,7 @@ async def log_in(creds: AdminLogInSchema, db: PgSqlDep, request: Request):
     return JSONResponse(status_code=401, content='Требуется повторная аутентификация')
 
 
-@router.put('/private/admins/logout')
+@router.put('/private/admins/logout', response_model=MessageResponse)
 async def log_out(request: Request, response: Response, db: PgSqlDep, _: JWTCookieDep):
     await db.auth.session_termination(request.state.admin_id, request.state.session_id)
     response.delete_cookie('access_token')
@@ -85,7 +86,7 @@ async def show_seances(request: Request, db: PgSqlDep, _: JWTCookieDep):
     return {'seances': seances}
 
 
-@router.delete('/private/admins/seances/{session_id}')
+@router.delete('/private/admins/seances/{session_id}', response_model=MessageResponse)
 async def revoke_session(session_id: str, request: Request, db: PgSqlDep, _: JWTCookieDep):
     if await db.auth.session_termination(request.state.admin_id, session_id) is None:
         raise HTTPException(status_code=404, detail={'success': False, 'message': 'Сеанс не найден'})

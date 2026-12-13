@@ -3,7 +3,7 @@ from datetime import datetime  # noqa: I001
 from pydantic import BaseModel, Field
 from typing import Literal
 
-from web.utils.anything import RecordDict
+from web.schemas.response_schema import DatabaseRow, MessageResponse
 
 
 class UserCreateItem(BaseModel):
@@ -93,18 +93,97 @@ class UserSubsUpdateSchema(BaseModel):
     user_subs_to_update: list[UserSubUpdItem] | None = Field([])
 
 
+class SubscriptionSummary(BaseModel):
+    sub_id: int
+    sub_plan_title: str
+    is_active: bool | None
+    is_limited: bool | None
+    expire_date: datetime | None
+    traffic_used_total: int | None
+    traffic_used_today: int | None
+    infinite_traffic: bool
+    infinite_expire: bool
+
+
+class UserSummary(DatabaseRow):
+    user_id: int
+    tg_username: str | None
+    online_status: int
+    last_activity: datetime | None
+    registered_at: datetime | None
+
+
+class UserListItem(UserSummary):
+    subscriptions: list[SubscriptionSummary]
+
+
+class UserDetail(UserSummary):
+    tg_id: int | None
+
+
+class UserSubscription(DatabaseRow):
+    user_sub_id: int
+    order_id: int | None
+    b64_id: str
+    uuid: str
+    traffic_used_day_mb: int | None
+    traffic_limit_day: int | None
+    traffic_used_mb: int | None
+    traffic_limit_mb: int | None
+    infinite_traffic: bool
+    expire_date: datetime | None
+    infinite_expire: bool
+    is_active: bool | None
+    is_limited: bool | None
+    sub_bought_at: datetime | None
+    sub_plan_id: int
+    sub_plan_title: str
+    sub_plan_active: bool | None
+
+
+class CreatedUser(DatabaseRow):
+    id: int
+    tg_username: str | None
+
+
+class UsersUpdated(MessageResponse):
+    affected_count: int
+    events_count: int
+    arq_job_ids: str | None
+
+
+class UsersDeleted(MessageResponse):
+    deleted_count: int
+    events_count: int
+    arq_job_ids: str | list[str]
+
+
+class SubscriptionId(BaseModel):
+    user_sub_id: int
+    sub_plan_id: int
+
+
+class SubscriptionsUpdated(BaseModel):
+    success: bool
+    updated_subs_ids: list[int | None]
+    added_subs_ids: list[SubscriptionId]
+    deleted_subs_ids: list[SubscriptionId]
+    add_jobs: list[str]
+    del_jobs: list[str]
+
+
 class UsersResponseSchema(BaseModel):
     success: bool
-    users: list[RecordDict]
+    users: list[UserListItem]
 
 
 class UserResponseSchema(BaseModel):
     success: bool
-    user: RecordDict
-    subscriptions: list[RecordDict]
+    user: UserDetail
+    subscriptions: list[UserSubscription]
 
 
 class CreatedUsersResponseSchema(BaseModel):
     success: bool
     message: str
-    users: list[RecordDict]
+    users: list[CreatedUser]

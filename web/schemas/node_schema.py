@@ -1,8 +1,9 @@
-from datetime import datetime  # noqa: F401, I001
+from datetime import datetime, time  # noqa: I001
 from typing import Annotated
 from pydantic import Field, BaseModel, IPvAnyAddress, field_validator
 
-from web.utils.anything import RecordDict
+from web.schemas.nodes_protocols_schema import VNodeListItem
+from web.schemas.response_schema import DatabaseRow, MessageResponse
 
 # По nodes.title нод-клиент находит себя (/startup, переменная NODE_TITLE): длина и набор символов —
 # такие, чтобы имя без сюрпризов проходило в URL и в install.sh (буквы любых алфавитов, цифры, пробел, _ . -)
@@ -91,13 +92,43 @@ class StartupResponse(BaseModel):
     missing: list[int]
 
 
+class PhysicalNode(DatabaseRow):
+    ip: str
+    private_ip: str | None
+    api_port: int
+    title: str | None
+    is_active: bool | None
+    created_at: datetime | None
+    updated_at: time | None
+
+
+class NodeListItem(PhysicalNode):
+    id: int
+    binded_vnodes_count: int
+
+
+class NodeDetail(PhysicalNode):
+    node_id: int
+
+
+class NodeCreated(MessageResponse):
+    node_id: int
+    node_name: str
+
+
+class NodeReinitialized(BaseModel):
+    success: bool
+    registered: list[int]
+    removed: list[int]
+
+
 class NodesResponseSchema(BaseModel):
-    nodes: list[RecordDict]
+    nodes: list[NodeListItem]
 
 
 class NodeResponseSchema(BaseModel):
-    node: RecordDict
+    node: NodeDetail
 
 
 class NodeProtocolsResponseSchema(BaseModel):
-    protocols: list[RecordDict]
+    protocols: list[VNodeListItem]

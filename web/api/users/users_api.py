@@ -7,14 +7,18 @@ from web.api.users.handlers import put_to_arq_bg_bulk, put_to_arq_bg_single
 from web.config_dir.config import ArqDep
 from web.data.postgres import PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
+from web.schemas.response_schema import MessageResponse
 from web.schemas.user_schema import (
     CreatedUsersResponseSchema,
+    SubscriptionsUpdated,
     UserBulkCreateSchema,
     UserBulkDeleteSchema,
     UserBulkUpdateSchema,
     UserResponseSchema,
+    UsersDeleted,
     UsersResponseSchema,
     UserSubsUpdateSchema,
+    UsersUpdated,
     UserUpdateSchema,
 )
 from web.utils.anything import CoreProtoActions
@@ -77,7 +81,7 @@ async def bulk_create_users(body: UserBulkCreateSchema, request: Request, db: Pg
     return {'success': True, 'message': f'Пользователи созданы!', 'users': created_users}  # noqa: F541
 
 
-@router.put('/bulk/update')
+@router.put('/bulk/update', response_model=UsersUpdated)
 async def bulk_update_users(body: UserBulkUpdateSchema, request: Request, db: PgSqlDep, arq: ArqDep, _: JWTCookieDep):
     """
     Bulk операции над пользователями:
@@ -111,7 +115,7 @@ async def bulk_update_users(body: UserBulkUpdateSchema, request: Request, db: Pg
     }
 
 
-@router.delete('/bulk/delete')
+@router.delete('/bulk/delete', response_model=UsersDeleted)
 async def bulk_delete_users(body: UserBulkDeleteSchema, request: Request, db: PgSqlDep, arq: ArqDep, _: JWTCookieDep):
     """
     Bulk удаление пользователей
@@ -143,7 +147,7 @@ async def bulk_delete_users(body: UserBulkDeleteSchema, request: Request, db: Pg
     }
 
 
-@router.put('/meta/{user_id}')
+@router.put('/meta/{user_id}', response_model=MessageResponse)
 async def edit_user(user_id: int, body: UserUpdateSchema, request: Request, db: PgSqlDep, _: JWTCookieDep):
     status_code, upd = await db.users.update(
         user_id=user_id,
@@ -171,7 +175,7 @@ async def edit_user(user_id: int, body: UserUpdateSchema, request: Request, db: 
     return {'success': True, 'message': 'Пользователь обновлён'}
 
 
-@router.put('/subs/{user_id}')
+@router.put('/subs/{user_id}', response_model=SubscriptionsUpdated)
 async def edit_user_sub(
     user_id: int, body: UserSubsUpdateSchema, request: Request, db: PgSqlDep, arq: ArqDep, _: JWTCookieDep
 ):

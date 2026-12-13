@@ -1,9 +1,10 @@
+from datetime import datetime
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, JsonValue, field_validator
 from pydantic_core.core_schema import ValidationInfo
 
-from web.utils.anything import RecordDict
+from web.schemas.response_schema import DatabaseRow
 
 
 def validate_node_constants(value: dict) -> dict:
@@ -127,5 +128,34 @@ class VNodeRegisterResultSchema(BaseModel):
         return v
 
 
+class VNodeListItem(DatabaseRow):
+    node_proto_id: int
+    tmp_id: int | None
+    template_title: str | None
+    sub_node_address: str | None
+    proto_port: int | None
+    metrics_port: int | None
+    user_visible: bool | None
+    title: str
+    reg_status: int | None
+    config_link: str | None
+    config_path: str | None
+
+
+class VNodeDetail(VNodeListItem):
+    node_id: int
+    ip: str
+    private_ip: str | None
+    api_port: int
+    is_active: bool | None
+    node_title: str | None
+    created_at: datetime | None
+    updated_at: datetime | None
+    constant_node_data_obj: JsonValue
+    reload_core_command: str | None
+    metrics_command: str | None
+    service_name: str | None
+
+
 class NodeProtocolResponseSchema(BaseModel):
-    node_protocol: RecordDict
+    node_protocol: VNodeDetail

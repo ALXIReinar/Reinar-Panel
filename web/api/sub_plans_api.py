@@ -1,6 +1,8 @@
 from fastapi import APIRouter, HTTPException  # noqa: I001
 from starlette.requests import Request
 
+from web.schemas.response_schema import MessageResponse
+from web.schemas.sub_plan_schema import PlanCreated, PlanUpdated, PlanLocationsUpdated
 from web.config_dir.config import ArqDep
 from web.data.postgres import PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
@@ -18,7 +20,7 @@ from web.utils.logger_config import log_event
 router = APIRouter(prefix='/private/subscriptions/plans', tags=['Subscription Plans'])
 
 
-@router.post('/create')
+@router.post('/create', response_model=PlanCreated)
 async def create_sub_plan(body: SubPlanCreateSchema, request: Request, db: PgSqlDep, _: JWTCookieDep):
     """Создание группы подписок"""
     plan_id = await db.sub_plans.create(body.title)
@@ -39,7 +41,7 @@ async def create_sub_plan(body: SubPlanCreateSchema, request: Request, db: PgSql
     return {'success': True, 'message': 'Группа подписок создана', 'plan': plan_id}
 
 
-@router.put('/{plan_id}')
+@router.put('/{plan_id}', response_model=PlanUpdated)
 async def update_sub_plan(plan_id: int, body: SubPlanUpdateSchema, request: Request, db: PgSqlDep, _: JWTCookieDep):
     """
     Обновление группы подписок
@@ -85,7 +87,7 @@ async def update_sub_plan(plan_id: int, body: SubPlanUpdateSchema, request: Requ
     }
 
 
-@router.delete('/{plan_id}')
+@router.delete('/{plan_id}', response_model=MessageResponse)
 async def delete_sub_plan(plan_id: int, request: Request, db: PgSqlDep, _: JWTCookieDep):
     """Удаление группы подписок (CASCADE удалит связи)"""
     log_event(
@@ -138,7 +140,7 @@ async def get_sub_plan(plan_id: int, request: Request, db: PgSqlDep, _: JWTCooki
     return {'success': True, 'plan': plan}
 
 
-@router.put('/{plan_id}/locations')
+@router.put('/{plan_id}/locations', response_model=PlanLocationsUpdated)
 async def edit_vnodes_loadout(
     plan_id: int, body: SubPlanVnodesSetSchema, request: Request, db: PgSqlDep, _: JWTCookieDep, arq: ArqDep
 ):

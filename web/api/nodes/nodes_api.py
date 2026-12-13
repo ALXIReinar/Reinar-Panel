@@ -4,6 +4,8 @@ from aiohttp import ClientError
 from fastapi import APIRouter, Path, Request, HTTPException
 from fastapi.params import Query
 
+from web.schemas.response_schema import MessageResponse
+from web.schemas.node_schema import NodeCreated, NodeReinitialized
 from web.config_dir.config import NodeExecAiohttpDep
 from web.data.postgres import PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
@@ -28,7 +30,7 @@ router = APIRouter(prefix='/private/nodes', tags=['Physical Nodes (Servers)'])
 server_router = APIRouter(prefix='/server/nodes', tags=['Physical Nodes (Servers)'])
 
 
-@router.post('/create', summary="Создать физическую ноду")
+@router.post('/create', summary="Создать физическую ноду", response_model=NodeCreated)
 async def bind_node_api(
     body: NodeCreateSchema, request: Request, db: PgSqlDep, _: JWTCookieDep, aio_http: NodeExecAiohttpDep
 ):
@@ -119,7 +121,7 @@ async def get_node_api(node_id: int, request: Request, db: PgSqlDep, _: JWTCooki
     return {'node': node}
 
 
-@router.put('/update/{node_id}', summary="Обновить физическую ноду")
+@router.put('/update/{node_id}', summary="Обновить физическую ноду", response_model=MessageResponse)
 async def update_node_api(body: NodeUpdateSchema, db: PgSqlDep, request: Request, _: JWTCookieDep):
     status_code, res_msg = await db.nodes.update_node(
         body.node_id, body.ip, body.private_ip, body.api_port, body.title, body.is_active
@@ -139,7 +141,7 @@ async def update_node_api(body: NodeUpdateSchema, db: PgSqlDep, request: Request
     return {'success': True, 'message': 'Нода обновлена'}
 
 
-@router.delete('/{node_id}', summary="Удалить физическую ноду")
+@router.delete('/{node_id}', summary="Удалить физическую ноду", response_model=MessageResponse)
 async def delete_node_api(node_id: int, db: PgSqlDep, request: Request, _: JWTCookieDep):
     """КАСКАДНО удаляет все виртуальные ноды вместе с физической нодой"""
     await db.nodes.delete_node(node_id)
@@ -163,7 +165,9 @@ async def get_node_protocols_api(
     return {'protocols': protocols}
 
 
-@router.post('/{node_id}/reinit', summary="Реинициализировать виртуальные ноды на нод-клиенте")
+@router.post(
+    '/{node_id}/reinit', summary="Реинициализировать виртуальные ноды на нод-клиенте", response_model=NodeReinitialized
+)
 async def reinit_vnodes_api(
     node_id: Annotated[int, Path(ge=1, le=32_767)],  # nodes.id — smallint: больший ID дал бы 500 из asyncpg
     body: NodeReinitSchema,

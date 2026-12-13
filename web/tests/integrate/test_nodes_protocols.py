@@ -120,6 +120,18 @@ class TestGetVirtualNodeById:
             assert (await client.get(url)).json()["node_protocol"].get("metrics_command") == expected
 
     @pytest.mark.asyncio
+    async def test_vnode_without_template(self, client, db_pool, virtual_node_seed):
+        vnode_id = virtual_node_seed["vnode_id_1"]
+        await db_pool.execute("UPDATE nodes_protocols SET tmp_id = NULL WHERE id = $1", vnode_id)
+        detail = await client.get(f"/api/v1/private/nodes/protocols/{vnode_id}")
+        assert detail.status_code == 200
+        assert detail.json()["node_protocol"]["template_title"] is None
+        node_id = virtual_node_seed["node_id_1"]
+        response = await client.get(f"/api/v1/private/nodes/{node_id}/vnodes?limit=10")
+        vnode = next(item for item in response.json()["protocols"] if item["node_proto_id"] == vnode_id)
+        assert vnode["tmp_id"] is None
+
+    @pytest.mark.asyncio
     async def test_get_vnode_not_found(self, client, db_seed):
         """Виртуальная нода не найдена (404)"""
         response = await client.get("/api/v1/private/nodes/protocols/9999")

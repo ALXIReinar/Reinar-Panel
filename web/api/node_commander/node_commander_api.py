@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.params import Query
 from starlette.requests import Request
 
+from web.schemas.node_commander_schema import CommandExecuted, ConfigRead, ConfigWritten, CoreActionQueued
 from web.config_dir.config import NodeExecAiohttpDep, ArqDep
 from web.data.postgres import PgSqlDep
 from web.data.redis_storage import RedisDep
@@ -22,7 +23,7 @@ from web.utils.logger_config import log_event
 router = APIRouter(prefix='/private/cmd_center', tags=['Command Center Admin2Node'])
 
 
-@router.post('/remote_execute')
+@router.post('/remote_execute', response_model=CommandExecuted)
 async def execute_cmd_on_node(
     body: ExecCMDNodeSchema,
     request: Request,
@@ -99,7 +100,7 @@ async def execute_cmd_on_node(
         raise HTTPException(status_code=500, detail=f"Ошибка исполнения на админке")  # noqa: F541
 
 
-@router.get('/config_file/read')
+@router.get('/config_file/read', response_model=ConfigRead)
 async def config_file_read(
     q_params: Annotated[ReadConfigSchema, Query()],
     request: Request,
@@ -173,7 +174,7 @@ async def config_file_read(
         raise HTTPException(status_code=500, detail="Ошибка исполнения на админке")
 
 
-@router.put('/config_file/write')
+@router.put('/config_file/write', response_model=ConfigWritten)
 async def config_file_write(
     body: WriteConfigSchema, request: Request, db: PgSqlDep, aio_http: NodeExecAiohttpDep, _: JWTCookieDep
 ):
@@ -261,7 +262,7 @@ async def config_file_write(
         raise HTTPException(status_code=500, detail="Ошибка исполнения на админке")
 
 
-@router.post('/core_protocol/user/action')
+@router.post('/core_protocol/user/action', response_model=CoreActionQueued)
 async def add_user(body: UserCoreProtoActionSchema, request: Request, db: PgSqlDep, arq: ArqDep, _: JWTCookieDep):
     """
     WARNING. Упростить SQL запрос. Должен передавать только легкие метаданные и id.

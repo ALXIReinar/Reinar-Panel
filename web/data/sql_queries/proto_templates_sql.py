@@ -118,8 +118,8 @@ class ProtoTemplatesQueries:
         config2json_script: str | None | int,
         conf_converter_libs: str | None | int,
         cli_cmds: list | None,
-        description: str | None,
-        is_accepted: bool | None,
+        description: str | None = None,
+        is_accepted: bool | None = None,
     ) -> tuple[int, str]:
         """
         Обновить шаблон (универсальный метод для всех полей)
@@ -136,7 +136,7 @@ class ProtoTemplatesQueries:
             - 404, 'Шаблон не найден' - не существует
         """
         updates = []
-        params = []
+        params: list[object] = []
         param_idx = 1
 
         if title is not None:

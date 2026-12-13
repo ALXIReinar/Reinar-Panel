@@ -11,12 +11,10 @@ from web.data.sql_queries.proto_templates_sql import ProtoTemplatesQueries
 
 
 @pytest.mark.asyncio
-async def test_update_cli_cmds_success(db_pool):
+async def test_update_cli_cmds_success(db_pool, proto_template_seed):
     """Успешное обновление cli_cmds с списком команд"""
     async with db_pool.acquire() as conn:
-        # Используем существующий системный шаблон (первый xray-*)
-        tmp_id_row = await conn.fetchrow("SELECT id FROM proto_templates WHERE title ILIKE 'xray-%' LIMIT 1")
-        tmp_id = tmp_id_row["id"]
+        tmp_id = proto_template_seed["tmp_id"]
 
         # Обновляем cli_cmds
         queries = ProtoTemplatesQueries(conn)
@@ -54,12 +52,10 @@ async def test_update_cli_cmds_success(db_pool):
 
 
 @pytest.mark.asyncio
-async def test_update_cli_cmds_wraps_in_commands_dict(db_pool):
+async def test_update_cli_cmds_wraps_in_commands_dict(db_pool, proto_template_seed):
     """Проверка что cli_cmds сохраняется в формате {"commands": [...]}"""
     async with db_pool.acquire() as conn:
-        # Используем существующий системный шаблон
-        tmp_id_row = await conn.fetchrow("SELECT id FROM proto_templates WHERE title ILIKE 'singbox-%' LIMIT 1")
-        tmp_id = tmp_id_row["id"]
+        tmp_id = proto_template_seed["tmp_id_2"]
 
         # Обновляем cli_cmds
         queries = ProtoTemplatesQueries(conn)

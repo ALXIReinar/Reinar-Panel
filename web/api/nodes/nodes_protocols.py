@@ -13,6 +13,7 @@ from web.schemas.nodes_protocols_schema import (
     VNodeRegisterResultSchema,
     VNodeRegisterSchema,
 )
+from web.schemas.response_schema import MessageResponse
 from web.utils.anything import VnodeRegStatuses
 from web.utils.config_renderer import generate_config_link_from_raw_content
 from web.utils.logger_config import log_event
@@ -192,7 +193,7 @@ async def get_node_protocol_api(np_id: int, request: Request, db: PgSqlDep, _: J
     return {'node_protocol': node_protocol}
 
 
-@router.put('/private/nodes/protocols/{np_id}', summary="Обновить виртуальную ноду")
+@router.put('/private/nodes/protocols/{np_id}', summary="Обновить виртуальную ноду", response_model=MessageResponse)
 async def update_node_protocol_api(
     np_id: int, body: UpdateNodeProtoSchema, db: PgSqlDep, request: Request, _: JWTCookieDep
 ):
@@ -251,7 +252,7 @@ async def update_node_protocol_api(
     return {'success': True, 'message': message}
 
 
-@router.delete('/private/nodes/protocols/{np_id}', summary="Удалить виртуальную ноду")
+@router.delete('/private/nodes/protocols/{np_id}', summary="Удалить виртуальную ноду", response_model=MessageResponse)
 async def delete_node_protocol_api(np_id: int, db: PgSqlDep, request: Request, _: JWTCookieDep):
     """
     Удаляет виртуальную ноду (инстанс VPN-протокола).

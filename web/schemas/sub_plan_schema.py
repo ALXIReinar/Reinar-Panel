@@ -1,6 +1,6 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue
 
-from web.utils.anything import RecordDict
+from web.schemas.response_schema import DatabaseRow, MessageResponse
 
 
 class SubPlanCreateSchema(BaseModel):
@@ -36,11 +36,67 @@ class SubPlanVnodesSetSchema(BaseModel):
     remove_vnodes: list[int] = []
 
 
+class PlanListItem(DatabaseRow):
+    id: int
+    title: str
+    is_active: bool | None
+    sub_nodes_count: int
+    offers_count: int
+
+
+class PlanLocation(BaseModel):
+    link_id: int
+    node_proto_id: int
+    node_id: int
+    proto_id: int | None
+    proto_title: str
+    config_link: str | None
+    node_title: str | None
+    node_ip: str
+    constant_node_data_obj: JsonValue
+
+
+class PlanOffer(BaseModel):
+    offer_id: int
+    cost: int
+    ttl_days: int
+    traffic_day_limit: int | None
+    traffic_limit: int | None
+    infinite_expire: bool | None
+    infinite_traffic: bool | None
+    position: int | None
+    is_active: bool | None
+
+
+class PlanDetail(DatabaseRow):
+    sub_plan_id: int
+    title: str
+    description: str | None
+    is_active: bool | None
+    position: int | None
+    vnodes: list[PlanLocation]
+    offers: list[PlanOffer]
+
+
+class PlanCreated(MessageResponse):
+    plan: int
+
+
+class PlanUpdated(MessageResponse):
+    offer_update_count: int
+
+
+class PlanLocationsUpdated(BaseModel):
+    success: bool
+    attache_job_id: str | None
+    detache_job_id: str | None
+
+
 class SubPlansResponseSchema(BaseModel):
     success: bool
-    plans: list[RecordDict]
+    plans: list[PlanListItem]
 
 
 class SubPlanResponseSchema(BaseModel):
     success: bool
-    plan: RecordDict
+    plan: PlanDetail

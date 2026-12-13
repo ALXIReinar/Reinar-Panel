@@ -13,10 +13,12 @@ from template_runner import BASE_ALLOWED_PACKAGES, TemplateClient, TemplateError
 from web.config_dir.config import NodeExecAiohttpDep, env
 from web.data.postgres import PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
+from web.schemas.response_schema import MessageResponse
 from web.schemas.templates_schema import (
     AddTmpSchema,
     EditUserInjectorsSchema,
     GetTmpSchema,
+    TemplateCreated,
     TemplateResponseSchema,
     TemplatesResponseSchema,
     UpdateTmpSchema,
@@ -577,7 +579,7 @@ async def get_tmp_by_id(tmp_id: int, request: Request, db: PgSqlDep, _: JWTCooki
     return {'success': True, **result}
 
 
-@router.post('/create')
+@router.post('/create', response_model=TemplateCreated)
 async def add_template(body: AddTmpSchema, request: Request, db: PgSqlDep, _: JWTCookieDep):
     """Создать новый шаблон конфиг-ссылки"""
     log_event(
@@ -609,7 +611,7 @@ def _require_editable_template(data):
         )
 
 
-@router.put('/{tmp_id}')
+@router.put('/{tmp_id}', response_model=MessageResponse)
 async def update_template(tmp_id: int, body: UpdateTmpSchema, request: Request, db: PgSqlDep, _: JWTCookieDep):
     log_event(
         f'Обновление шаблона | tmp_id: \033[35m{tmp_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
@@ -712,7 +714,7 @@ async def update_template(tmp_id: int, body: UpdateTmpSchema, request: Request, 
     return {'success': True, 'message': message}
 
 
-@router.put('/{tmp_id}/user_injectors')
+@router.put('/{tmp_id}/user_injectors', response_model=MessageResponse)
 async def update_user_injectors(
     tmp_id: int,
     body: EditUserInjectorsSchema,
@@ -777,7 +779,7 @@ async def update_user_injectors(
     return {'success': True, 'message': 'Инжекторы обновлены'}
 
 
-@router.delete('/{tmp_id}')
+@router.delete('/{tmp_id}', response_model=MessageResponse)
 async def delete_template(tmp_id: int, request: Request, db: PgSqlDep, _: JWTCookieDep):
     """Удалить шаблон конфиг-ссылки"""
     log_event(

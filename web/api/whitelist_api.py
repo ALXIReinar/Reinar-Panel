@@ -2,6 +2,8 @@ from fastapi import APIRouter, HTTPException  # noqa: F401, I001
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from web.schemas.response_schema import MessageResponse
+from web.schemas.whitelist_schema import WhitelistResponse, WhitelistUpdated, WhitelistAdded, WhitelistPartiallyAdded
 from web.data.postgres import PgSqlDep
 from web.data.redis_storage import RedisDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
@@ -12,7 +14,7 @@ from web.utils.logger_config import log_event
 router = APIRouter(prefix='/private/whitelist', tags=['Whitelist Management'])
 
 
-@router.get('/all')
+@router.get('/all', response_model=WhitelistResponse)
 async def get_base_whitelist_api(request: Request, db: PgSqlDep, redis: RedisDep, _: JWTCookieDep):
     """Получить все базовые команды whitelist"""
     commands = await CommandWhitelistCache.get_base_whitelist(redis)
@@ -27,7 +29,7 @@ async def get_base_whitelist_api(request: Request, db: PgSqlDep, redis: RedisDep
     return {'commands': commands}
 
 
-@router.put('/bulk/update')
+@router.put('/bulk/update', response_model=WhitelistUpdated)
 async def update_base_whitelist(
     body: WhitelistUpdateSchema, request: Request, db: PgSqlDep, redis: RedisDep, _: JWTCookieDep
 ):
@@ -55,7 +57,7 @@ async def update_base_whitelist(
     }
 
 
-@router.post('/bulk/add')
+@router.post('/bulk/add', response_model=WhitelistAdded, responses={202: {'model': WhitelistPartiallyAdded}})
 async def add_base_whitelist(
     body: WhitelistAddSchema, request: Request, db: PgSqlDep, redis: RedisDep, _: JWTCookieDep
 ):
@@ -93,7 +95,7 @@ async def add_base_whitelist(
     return {'success': True, 'message': f'Команды добавлены!', 'white_cmd_ids': records}  # noqa: F541
 
 
-@router.delete('/bulk/delete')
+@router.delete('/bulk/delete', response_model=MessageResponse)
 async def delete_base_whitelist(
     body: WhitelistDeleteSchema, request: Request, db: PgSqlDep, redis: RedisDep, _: JWTCookieDep
 ):

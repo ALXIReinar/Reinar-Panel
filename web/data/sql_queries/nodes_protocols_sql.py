@@ -22,7 +22,7 @@ class NodesProtocolsQueries:
             np.metrics_command, np.service_name, np.updated_at
         FROM nodes_protocols np
         JOIN nodes n ON np.node_id = n.id
-        JOIN proto_templates pt ON pt.id = np.tmp_id
+        LEFT JOIN proto_templates pt ON pt.id = np.tmp_id
         WHERE np.id = $1
         """
         return await self.conn.fetchrow(query, np_id)
@@ -50,7 +50,7 @@ class NodesProtocolsQueries:
             - 404, 'Виртуальная нода не найдена' - нода не существует
         """
         updates = []
-        params = []
+        params: list[object] = []
         param_idx = 1
 
         if config_path is not None:

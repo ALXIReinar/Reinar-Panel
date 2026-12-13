@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, IPvAnyAddress, Field, field_validator
 
 from web.utils.anything import Constants
-from web.schemas.response_schema import DatabaseRow
+from web.schemas.response_schema import DatabaseRow, MessageResponse
 from web.utils.logger_config import log_event  # noqa: F401
 
 
@@ -84,6 +84,25 @@ class UserCoreProtoActionSchema(BaseModel):
     user_sub_id: int = Field(description='ID подписки')
     action: Literal['add', 'delete']
     node_proto_id: int
+
+
+class CommandExecuted(BaseModel):
+    success: bool
+    stdout: str | None
+    stderr: str | None
+
+
+class ConfigRead(MessageResponse):
+    file_content: str
+
+
+class ConfigWritten(MessageResponse):
+    tip: str
+    sub_ready_link: str | None
+
+
+class CoreActionQueued(MessageResponse):
+    job_id: str
 
 
 class CommandHistoryItem(DatabaseRow):

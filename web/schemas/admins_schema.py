@@ -1,9 +1,10 @@
 import html
 import re
+from datetime import date, datetime
 
 from pydantic import BaseModel, Field, field_validator
 
-from web.utils.anything import RecordDict
+from web.schemas.response_schema import DatabaseRow
 
 
 class ValidatePasswSchema(BaseModel):
@@ -100,9 +101,23 @@ class AdminRegSchema(ValidatePasswSchema):
     login: str = Field(max_length=128, min_length=3)
 
 
+class AdminSession(DatabaseRow):
+    session_id: str
+    user_agent: str | None
+    ip: str
+    iat: datetime
+    exp: datetime
+    is_current: bool
+
+
+class AdminProfile(DatabaseRow):
+    login: str
+    date_register: date | None
+
+
 class AdminSeancesResponseSchema(BaseModel):
-    seances: list[RecordDict]
+    seances: list[AdminSession]
 
 
 class AdminProfileResponseSchema(BaseModel):
-    admin_info: RecordDict
+    admin_info: AdminProfile

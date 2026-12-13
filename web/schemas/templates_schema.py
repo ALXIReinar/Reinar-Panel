@@ -1,9 +1,9 @@
 from typing import Annotated, Literal
 
 from fastapi.params import Depends
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, JsonValue, field_validator
 
-from web.utils.anything import RecordDict
+from web.schemas.response_schema import DatabaseRow, MessageResponse
 
 
 class GetTmpSchema(BaseModel):
@@ -30,30 +30,32 @@ class UpdateTmpSchema(BaseModel):
     url_tmp: str | None = Field(None, min_length=1, description='Шаблон URL конфиг-ссылки')
     required_user_data_obj: dict | None = Field(None, description='Обязательные данные пользователя с маркерами')
     constant_user_data_obj: dict | None = Field(None, description='Константные данные пользователя')
-    proto_python_lib: str | None | int = Field(
-        0, max_length=512, description='Библиотека для hot-reload (grpcio, requests)'
+    proto_python_lib: Annotated[str, Field(max_length=512)] | None | Literal[0] = Field(
+        0, description='Библиотека для hot-reload (grpcio, requests)'
     )
-    sub_prepare_script: str | None | int = Field(0, description='Скрипт подготовки подписки')
-    sub_required_libs: list[str] | str | None | int = Field(
-        0, max_length=512, description='Требуемые библиотеки для подписки'
+    sub_prepare_script: str | None | Literal[0] = Field(0, description='Скрипт подготовки подписки')
+    sub_required_libs: Annotated[list[str] | str, Field(max_length=512)] | None | Literal[0] = Field(
+        0, description='Требуемые библиотеки для подписки'
     )
-    api_bulk_delete_user_script: str | None | int = Field(
+    api_bulk_delete_user_script: str | None | Literal[0] = Field(
         0, description='Python скрипт для bulk удаления пользователей'
     )
-    api_bulk_add_user_script: str | None | int = Field(0, description='Python скрипт для bulk добавления пользователей')
+    api_bulk_add_user_script: str | None | Literal[0] = Field(
+        0, description='Python скрипт для bulk добавления пользователей'
+    )
     metrics_parser_code: str | None = Field(None, description='Код парсера метрик')
     metrics_command: str | None = Field(None, description='Команда получения метрик')
     bulk_delete_script_custom_params: dict | None = Field(
         None, description='Кастомные параметры для bulk delete скрипта'
     )
     bulk_add_script_custom_params: dict | None = Field(None, description='Кастомные параметры для bulk add скрипта')
-    api_metrics_script: str | None | int = Field(0, description='Python скрипт для получения метрик через API')
+    api_metrics_script: str | None | Literal[0] = Field(0, description='Python скрипт для получения метрик через API')
     is_accepted: bool | None = Field(None, description='Принят ли шаблон администратором')
-    config2json_script: str | None | int = Field(
+    config2json_script: str | None | Literal[0] = Field(
         0, description='Конвертер-скрпт конфига из его формата в json-структуру(python dict)'
     )
-    json2config_script: str | None | int = Field(0, description='Конвертер-скрпт из json-структуры в dict')
-    conf_converter_libs: str | None | int = Field(0)
+    json2config_script: str | None | Literal[0] = Field(0, description='Конвертер-скрпт из json-структуры в dict')
+    conf_converter_libs: str | None | Literal[0] = Field(0)
     cli_cmds: list[CommandUpdateItemSchema] | None = Field(None)
     test_config_link: str | None = Field(
         None,
@@ -99,14 +101,58 @@ class UpdateTmpSchema(BaseModel):
         return v
 
 
+class TemplateListItem(DatabaseRow):
+    id: int
+    title: str
+    url_tmp: str | None
+    status: int
+    is_accepted: bool | None
+    proto_python_lib: str | None
+    check_status: str | None
+
+
+class TemplateCommands(BaseModel):
+    commands: list[CommandUpdateItemSchema | str]
+
+
+class TemplateInjector(BaseModel):
+    extractor_script: str
+    flatten_array_cursor: str
+    libs: str | None
+
+
+class TemplateDetail(TemplateListItem):
+    required_user_data_obj: JsonValue
+    constant_user_data_obj: JsonValue
+    sub_prepare_script: str | None
+    sub_required_libs: str | None
+    api_bulk_delete_user_script: str | None
+    metrics_parser_code: str | None
+    metrics_command: str | None
+    bulk_delete_script_custom_params: JsonValue
+    api_metrics_script: str | None
+    api_bulk_add_user_script: str | None
+    bulk_add_script_custom_params: JsonValue
+    description: str | None
+    json2config_script: str | None
+    config2json_script: str | None
+    conf_converter_libs: str | None
+    cli_cmds: TemplateCommands | None
+    user_injectors: list[TemplateInjector]
+
+
+class TemplateCreated(MessageResponse):
+    template_id: int
+
+
 class TemplatesResponseSchema(BaseModel):
     success: bool
-    templates: list[RecordDict]
+    templates: list[TemplateListItem]
 
 
 class TemplateResponseSchema(BaseModel):
     success: bool
-    template: RecordDict
+    template: TemplateDetail
 
 
 class EditUserInjectorsSchema(BaseModel):
