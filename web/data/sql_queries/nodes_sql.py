@@ -104,9 +104,10 @@ class NodesQueries:
     async def get_node_protocols(self, node_id: int, limit: int, offset: int):
         """Получить все виртуальные ноды на физической ноде"""
         query = """
-        SELECT np.id as node_proto_id, np.tmp_id, np.sub_node_address, np.proto_port, np.metrics_port, np.user_visible, np.title
+        SELECT np.id as node_proto_id, np.tmp_id, np.sub_node_address, np.proto_port, np.metrics_port, np.user_visible, np.title,
+               np.reg_status, np.config_path, np.config_link, pt.title AS template_title
         FROM nodes_protocols np
-        JOIN nodes n ON np.node_id = n.id
+        JOIN proto_templates pt ON pt.id = np.tmp_id
         WHERE np.node_id = $1
         LIMIT $2 OFFSET $3
         """

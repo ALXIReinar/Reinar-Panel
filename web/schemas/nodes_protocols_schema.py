@@ -38,11 +38,13 @@ class UpdateNodeProtoSchema(BaseModel):
         0, description='Команда перезагрузки ядра(для обновления массива пользователей для подключения к ядру)'
     )
 
-    @field_validator('reload_core_command', mode='before')
+    metrics_command: int | str | None = Field(0, description='Команда сбора метрик')
+
+    @field_validator('reload_core_command', 'metrics_command', mode='before')
     @classmethod
-    def reload_core_command_validate(cls, v):
+    def reload_core_command_validate(cls, v, info: ValidationInfo):
         if isinstance(v, int) and v != 0:
-            raise ValueError('reload_core_command не может быть числом')
+            raise ValueError(f'{info.field_name} не может быть числом')
         return v
 
     @field_validator('proto_port', mode='after')

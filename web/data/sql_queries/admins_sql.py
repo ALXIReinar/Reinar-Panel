@@ -52,7 +52,9 @@ class AuthQueries:
         return res
 
     async def all_seances_user(self, admin_id: int, session_id: str):
-        query = 'SELECT user_agent, ip FROM sessions_admins WHERE admin_id = $1 AND session_id = $2'
+        query = """SELECT session_id, user_agent, ip, iat, exp, session_id = $2 AS is_current
+                   FROM sessions_admins WHERE admin_id = $1 AND exp > now()
+                   ORDER BY is_current DESC, iat DESC, session_id"""
         res = await self.conn.fetch(query, admin_id, session_id)
         return res
 
@@ -64,5 +66,5 @@ class AuthQueries:
         return res
 
     async def session_termination(self, admin_id: int, session_id: str):
-        query = 'DELETE FROM sessions_admins WHERE admin_id = $1 AND session_id = $2'
-        await self.conn.execute(query, admin_id, session_id)
+        query = 'DELETE FROM sessions_admins WHERE admin_id = $1 AND session_id = $2 RETURNING session_id'
+        return await self.conn.fetchval(query, admin_id, session_id)

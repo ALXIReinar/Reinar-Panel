@@ -1,9 +1,11 @@
 import re  # noqa: I001
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, IPvAnyAddress, Field, field_validator
 
-from web.utils.anything import Constants, RecordDict
+from web.utils.anything import Constants
+from web.schemas.response_schema import DatabaseRow
 from web.utils.logger_config import log_event  # noqa: F401
 
 
@@ -84,5 +86,29 @@ class UserCoreProtoActionSchema(BaseModel):
     node_proto_id: int
 
 
+class CommandHistoryItem(DatabaseRow):
+    id: int
+    status: int
+    command: str
+    exit_code: int | None
+    node_proto_id: int | None
+    api_port: int | None
+    private_ip: str | None
+    created_at: datetime | None
+    updated_at: datetime | None
+    status_code: int | None
+    node_success: bool | None
+
+
+class CommandHistoryDetail(CommandHistoryItem):
+    stdout: str | None
+    stderr: str | None
+    exception_text: str | None
+
+
+class CommandDetailResponse(BaseModel):
+    record: CommandHistoryDetail
+
+
 class CommandHistoryResponseSchema(BaseModel):
-    records: list[RecordDict]
+    records: list[CommandHistoryItem]

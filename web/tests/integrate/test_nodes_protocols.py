@@ -58,6 +58,7 @@ class TestGetNodeProtocols:
 
         # Проверяем структуру данных
         protocol = data["protocols"][0]
+        assert {"reg_status", "template_title", "config_link", "config_path"} <= protocol.keys()
         assert "node_proto_id" in protocol
         assert "tmp_id" in protocol
         assert "title" in protocol
@@ -96,11 +97,27 @@ class TestGetVirtualNodeById:
         data = response.json()
         assert "node_protocol" in data
         vnode = data["node_protocol"]
+        assert {
+            "tmp_id",
+            "template_title",
+            "reg_status",
+            "metrics_command",
+            "service_name",
+            "updated_at",
+        } <= vnode.keys()
+        assert vnode["node_proto_id"] == vnode_id
         assert vnode["title"] == "VNode1 With Ports"
         assert vnode["sub_node_address"] == "vnode1.example.com"
         assert vnode["metrics_port"] == 9090
         assert vnode["proto_port"] == 8443
         assert vnode["config_path"] == "/etc/test-proto/config1.json"
+
+    @pytest.mark.asyncio
+    async def test_vnode_metrics_command(self, client, virtual_node_seed):
+        url = f"/api/v1/private/nodes/protocols/{virtual_node_seed['vnode_id_1']}"
+        for value, expected in [("metrics", "metrics"), (0, "metrics"), (None, None)]:
+            assert (await client.put(url, json={"metrics_command": value})).status_code == 200
+            assert (await client.get(url)).json()["node_protocol"].get("metrics_command") == expected
 
     @pytest.mark.asyncio
     async def test_get_vnode_not_found(self, client, db_seed):

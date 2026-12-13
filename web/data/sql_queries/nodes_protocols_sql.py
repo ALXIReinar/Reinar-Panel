@@ -17,9 +17,12 @@ class NodesProtocolsQueries:
         SELECT
             np.node_id, n.ip, n.private_ip, n.api_port, np.sub_node_address, np.proto_port,
             np.metrics_port, n.is_active, np.user_visible, np.title, np.config_link, np.config_path, n.title as node_title,
-            np.created_at, np.constant_node_data_obj, np.reload_core_command
+            np.created_at, np.constant_node_data_obj, np.reload_core_command,
+            np.id AS node_proto_id, np.tmp_id, pt.title AS template_title, np.reg_status,
+            np.metrics_command, np.service_name, np.updated_at
         FROM nodes_protocols np
         JOIN nodes n ON np.node_id = n.id
+        JOIN proto_templates pt ON pt.id = np.tmp_id
         WHERE np.id = $1
         """
         return await self.conn.fetchrow(query, np_id)
@@ -35,6 +38,7 @@ class NodesProtocolsQueries:
         user_visible: bool | None = None,
         constant_node_data_obj: dict | None = None,
         reload_core_command: str | int | None = None,
+        metrics_command: str | int | None = 0,
     ) -> tuple[int, str]:
         """
         Универсальное обновление виртуальной ноды
@@ -87,6 +91,11 @@ class NodesProtocolsQueries:
         if reload_core_command != 0:
             updates.append(f"reload_core_command = ${param_idx}")
             params.append(reload_core_command)
+            param_idx += 1
+
+        if metrics_command != 0:
+            updates.append(f"metrics_command = ${param_idx}")
+            params.append(metrics_command)
             param_idx += 1
 
         if not updates:

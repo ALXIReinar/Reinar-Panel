@@ -85,6 +85,13 @@ async def show_seances(request: Request, db: PgSqlDep, _: JWTCookieDep):
     return {'seances': seances}
 
 
+@router.delete('/private/admins/seances/{session_id}')
+async def revoke_session(session_id: str, request: Request, db: PgSqlDep, _: JWTCookieDep):
+    if await db.auth.session_termination(request.state.admin_id, session_id) is None:
+        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Сеанс не найден'})
+    return {'success': True, 'message': 'Сеанс отозван'}
+
+
 @router.put(
     '/server/admins/passw/set_new_passw',
     description='Серверный эндпоинт. Используется скриптами. Не требует реализации на фронт части',

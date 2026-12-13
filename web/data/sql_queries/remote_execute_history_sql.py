@@ -85,7 +85,7 @@ class RemoteCommandHistoryQueries:
         SELECT id, status, command, exit_code, node_proto_id, api_port, private_ip, created_at, status_code, node_success, updated_at
         FROM remote_execute_history
         {cursor_condition}
-        ORDER BY id {sort_by}
+        ORDER BY id {'ASC' if sort_by == 'asc' else 'DESC'}
         LIMIT $1
         """
 
@@ -93,3 +93,7 @@ class RemoteCommandHistoryQueries:
             return await self.conn.fetch(query, limit)
 
         return await self.conn.fetch(query, limit, last_id)
+
+    async def get_by_id(self, record_id: int):
+        """Полная запись истории с результатом команды."""
+        return await self.conn.fetchrow('SELECT * FROM remote_execute_history WHERE id = $1', record_id)

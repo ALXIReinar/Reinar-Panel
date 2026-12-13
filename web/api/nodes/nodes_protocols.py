@@ -214,6 +214,7 @@ async def update_node_protocol_api(
     )
 
     status_code, message = await db.nodes_protocols.update_node_protocol(
+        metrics_command=body.metrics_command,
         np_id=np_id,
         config_path=body.config_path,
         title=body.title,
