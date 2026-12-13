@@ -374,6 +374,24 @@ class TestGetAllSubPlans:
     """Тесты для GET /api/v1/private/subscriptions/plans/all"""
 
     @pytest.mark.asyncio
+    async def test_independent_counts(self, client, sub_plan_seed, virtual_node_seed, db_pool):
+        plan_id = sub_plan_seed["plan_id_1"]
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO sub_plan_offers (sub_plan_id, ttl_days, cost) VALUES ($1, 60, 100), ($1, 90, 150)",
+                plan_id,
+            )
+            await conn.execute(
+                "INSERT INTO vnodes_sub_plans (sub_plan_id, node_proto_id) VALUES ($1, $2), ($1, $3)",
+                plan_id,
+                virtual_node_seed["vnode_id_1"],
+                virtual_node_seed["vnode_id_2"],
+            )
+        response = await client.get("/api/v1/private/subscriptions/plans/all?limit=20")
+        plan = next(plan for plan in response.json()["plans"] if plan["id"] == plan_id)
+        assert (plan["sub_nodes_count"], plan["offers_count"]) == (2, 3)
+
+    @pytest.mark.asyncio
     async def test_get_all_plans_empty(self, client, db_seed):
         """Получение пустого списка планов"""
         response = await client.get("/api/v1/private/subscriptions/plans/all?limit=20")

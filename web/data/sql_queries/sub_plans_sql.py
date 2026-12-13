@@ -166,7 +166,8 @@ class SubPlansQueries:
     async def all(self, limit: int, offset: int):
         """Получить список всех групп подписок"""
         query = """
-        SELECT sp.id, sp.title, sp.is_active, COUNT(vsp.id) AS sub_nodes_count, COUNT(spo.id) AS offers_count
+        SELECT sp.id, sp.title, sp.is_active,
+               COUNT(DISTINCT vsp.id) AS sub_nodes_count, COUNT(DISTINCT spo.id) AS offers_count
         FROM sub_plans sp
         LEFT JOIN vnodes_sub_plans vsp ON vsp.sub_plan_id = sp.id 
         LEFT JOIN sub_plan_offers spo ON sp.id = spo.sub_plan_id
