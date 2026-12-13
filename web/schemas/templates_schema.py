@@ -25,6 +25,7 @@ class CommandUpdateItemSchema(BaseModel):
 
 
 class UpdateTmpSchema(BaseModel):
+    description: str | None = None
     title: str | None = Field(None, min_length=1, max_length=32, description='Имя шаблона')
     url_tmp: str | None = Field(None, min_length=1, description='Шаблон URL конфиг-ссылки')
     required_user_data_obj: dict | None = Field(None, description='Обязательные данные пользователя с маркерами')

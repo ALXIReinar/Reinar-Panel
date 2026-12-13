@@ -444,7 +444,7 @@ async def proto_template_seed(db_pool, db_seed):
             """,  # noqa: W291
             "test-TestProtocol-1",  # Префикс test- для идентификации тестовых шаблонов
             "https://example.com/proto_template",
-            1,
+            2,
             True,
             "#!/bin/bash\necho 'test'",
             "vless",  # proto_python_lib
@@ -467,7 +467,7 @@ async def proto_template_seed(db_pool, db_seed):
             """,
             "test-AnotherTemplate-2",  # Префикс test-
             "https://example.com/another_template",
-            1,
+            2,
             True,
             "#!/bin/bash\necho 'another'",
         )

@@ -35,7 +35,7 @@ class ProtoTemplatesQueries:
         if where_conditions:
             where_clause = 'WHERE ' + ' AND '.join(where_conditions)
         query = f"""
-        SELECT pt.id, pt.title, pt.url_tmp, pt.status, pt.is_accepted, pt.proto_python_lib
+        SELECT pt.id, pt.title, pt.url_tmp, pt.status, pt.is_accepted, pt.proto_python_lib, pt.check_status
         FROM proto_templates pt
         {where_clause}
         ORDER BY pt.id {sort_by}
@@ -64,7 +64,7 @@ class ProtoTemplatesQueries:
         SELECT pt.id, pt.title, pt.url_tmp, pt.status, pt.is_accepted, pt.required_user_data_obj, pt.constant_user_data_obj,
                pt.proto_python_lib, pt.sub_prepare_script, pt.sub_required_libs, pt.api_bulk_delete_user_script, pt.metrics_parser_code, pt.metrics_command,
                pt.bulk_delete_script_custom_params, pt.api_metrics_script, pt.api_bulk_add_user_script, pt.bulk_add_script_custom_params, pt.description,
-               pt.json2config_script, pt.config2json_script, pt.conf_converter_libs,
+               pt.json2config_script, pt.config2json_script, pt.conf_converter_libs, pt.cli_cmds, pt.check_status,
                COALESCE(ui.user_injectors, '[]'::json) AS user_injectors
         FROM proto_templates pt
         LEFT JOIN user_injectors ui ON ui.tmp_id = pt.id
@@ -117,7 +117,9 @@ class ProtoTemplatesQueries:
         json2config_script: str | None | int,
         config2json_script: str | None | int,
         conf_converter_libs: str | None | int,
-        cli_cmds: list | None | int,
+        cli_cmds: list | None,
+        description: str | None,
+        is_accepted: bool | None,
     ) -> tuple[int, str]:
         """
         Обновить шаблон (универсальный метод для всех полей)
@@ -142,6 +144,16 @@ class ProtoTemplatesQueries:
             params.append(title)
             param_idx += 1
 
+        if description is not None:
+            updates.append(f"description = ${param_idx}")
+            params.append(description)
+            param_idx += 1
+
+        if is_accepted is not None:
+            updates.append(f"is_accepted = ${param_idx}")
+            params.append(is_accepted)
+            param_idx += 1
+
         if url_tmp is not None:
             updates.append(f"url_tmp = ${param_idx}")
             params.append(url_tmp)
@@ -157,27 +169,27 @@ class ProtoTemplatesQueries:
             params.append(constant_user_data_obj)
             param_idx += 1
 
-        if proto_python_lib is not None and proto_python_lib != 0:
+        if proto_python_lib != 0:
             updates.append(f"proto_python_lib = ${param_idx}")
             params.append(proto_python_lib)
             param_idx += 1
 
-        if sub_prepare_script is not None and sub_prepare_script != 0:
+        if sub_prepare_script != 0:
             updates.append(f"sub_prepare_script = ${param_idx}")
             params.append(sub_prepare_script)
             param_idx += 1
 
-        if sub_required_libs is not None and sub_required_libs != 0:
+        if sub_required_libs != 0:
             updates.append(f"sub_required_libs = ${param_idx}")
             params.append(sub_required_libs)
             param_idx += 1
 
-        if api_bulk_delete_user_script is not None and api_bulk_delete_user_script != 0:
+        if api_bulk_delete_user_script != 0:
             updates.append(f"api_bulk_delete_user_script = ${param_idx}")
             params.append(api_bulk_delete_user_script)
             param_idx += 1
 
-        if api_bulk_add_user_script is not None and api_bulk_add_user_script != 0:
+        if api_bulk_add_user_script != 0:
             updates.append(f"api_bulk_add_user_script = ${param_idx}")
             params.append(api_bulk_add_user_script)
             param_idx += 1
@@ -202,22 +214,22 @@ class ProtoTemplatesQueries:
             params.append(bulk_add_script_custom_params)
             param_idx += 1
 
-        if api_metrics_script is not None and api_metrics_script != 0:
+        if api_metrics_script != 0:
             updates.append(f"api_metrics_script = ${param_idx}")
             params.append(api_metrics_script)
             param_idx += 1
 
-        if json2config_script is not None and json2config_script != 0:
+        if json2config_script != 0:
             updates.append(f"json2config_script = ${param_idx}")
             params.append(json2config_script)
             param_idx += 1
 
-        if config2json_script is not None and config2json_script != 0:
+        if config2json_script != 0:
             updates.append(f"config2json_script = ${param_idx}")
             params.append(config2json_script)
             param_idx += 1
 
-        if conf_converter_libs is not None and conf_converter_libs != 0:
+        if conf_converter_libs != 0:
             updates.append(f"conf_converter_libs = ${param_idx}")
             params.append(conf_converter_libs)
             param_idx += 1
@@ -275,11 +287,11 @@ class ProtoTemplatesQueries:
             False - шаблон не существует (ForeignKeyViolationError)
         """
         # Сначала удаляем все старые инжекторы
-        delete_query = 'DELETE FROM templates_users_extractors WHERE tmp_id = $1 RETURNING id'
-        del_res = await self.conn.fetchval(delete_query, tmp_id)
+        delete_query = 'DELETE FROM templates_users_extractors WHERE tmp_id = $1'
+        await self.conn.execute(delete_query, tmp_id)
         # Если список пустой - просто возвращаем успех (все инжекторы удалены)
         if not injs_state:
-            return bool(del_res)  # True, если запись удалилась; False - записи не существовало
+            return await self.conn.fetchval('SELECT EXISTS(SELECT 1 FROM proto_templates WHERE id = $1)', tmp_id)
         # Вставляем новые инжекторы
         insert_query = '''
         INSERT INTO templates_users_extractors (tmp_id, flatten_array_cursor, extractor_script, libs)

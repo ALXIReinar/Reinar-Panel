@@ -40,6 +40,47 @@ async def test_get_all_templates_multiple(client: AsyncClient, proto_template_se
     assert "status" in first_tmp
     assert "is_accepted" in first_tmp
     assert "proto_python_lib" in first_tmp
+    assert "check_status" in first_tmp
+
+
+@pytest.mark.asyncio
+async def test_template_commands(client, proto_template_seed):
+    url = f"/api/v1/private/templates/{proto_template_seed['tmp_id']}"
+    commands = [{"title": "Status", "command": "systemctl status xray"}]
+    assert (await client.put(url, json={"cli_cmds": commands})).status_code == 200
+    assert (await client.get(url)).json()["template"]["cli_cmds"] == {"commands": commands}
+
+
+@pytest.mark.asyncio
+async def test_template_null_and_description(client, proto_template_seed):
+    url = f"/api/v1/private/templates/{proto_template_seed['tmp_id']}"
+    body = {"sub_prepare_script": None, "description": "Пример", "is_accepted": False}
+    assert (await client.put(url, json=body)).status_code == 200
+    template = (await client.get(url)).json()["template"]
+    assert {key: template[key] for key in body} == body
+    assert "check_status" in template
+
+
+@pytest.mark.asyncio
+async def test_empty_template_injectors(client, proto_template_seed):
+    url = f"/api/v1/private/templates/{proto_template_seed['tmp_id']}/user_injectors"
+    assert (await client.put(url, json={"user_injectors": []})).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method, suffix, body",
+    [
+        ("PUT", "", {"title": "Изменён"}),
+        ("PUT", "/user_injectors", {"user_injectors": []}),
+        ("DELETE", "", None),
+    ],
+)
+async def test_system_template_read_only(client, proto_template_seed, db_pool, method, suffix, body):
+    tmp_id = proto_template_seed["tmp_id"]
+    await db_pool.execute("UPDATE proto_templates SET status = 1 WHERE id = $1", tmp_id)
+    response = await client.request(method, f"/api/v1/private/templates/{tmp_id}{suffix}", json=body)
+    assert response.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -286,7 +327,7 @@ async def test_delete_template_success(client: AsyncClient, db_seed, db_pool):
     # Создаём шаблон для удаления
     async with db_pool.acquire() as conn:
         tmp_id = await conn.fetchval(
-            "INSERT INTO proto_templates (title, status) VALUES ($1, $2) RETURNING id", "ToDelete", 1
+            "INSERT INTO proto_templates (title, status) VALUES ($1, $2) RETURNING id", "ToDelete", 2
         )
 
     # Удаляем шаблон
@@ -952,7 +993,7 @@ async def test_update_user_data_revalidates_saved_prepare_sub(
 
 
 @pytest.mark.asyncio
-async def test_update_prepare_sub_with_null_libraries_uses_saved_dependencies(client, proto_template_seed, db_pool):
+async def test_update_prepare_sub_with_omitted_libraries_uses_saved_dependencies(client, proto_template_seed, db_pool):
     tmp_id = proto_template_seed["tmp_id"]
     async with db_pool.acquire() as conn:
         await conn.execute("UPDATE proto_templates SET sub_required_libs = 'base64' WHERE id = $1", tmp_id)
@@ -965,6 +1006,8 @@ async def test_update_prepare_sub_with_null_libraries_uses_saved_dependencies(cl
         f"/api/v1/private/templates/{tmp_id}",
         json={"sub_prepare_script": script, "sub_required_libs": None},
     )
+    assert response.status_code == 422, response.text
+    response = await client.put(f"/api/v1/private/templates/{tmp_id}", json={"sub_prepare_script": script})
     assert response.status_code == 200, response.text
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(

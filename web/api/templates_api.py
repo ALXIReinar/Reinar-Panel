@@ -600,6 +600,15 @@ async def add_template(body: AddTmpSchema, request: Request, db: PgSqlDep, _: JW
     return {'success': True, 'message': message, 'template_id': template_id}
 
 
+def _require_editable_template(data):
+    if not data:
+        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Шаблон не найден'})
+    if data['template']['status'] == 1:
+        raise HTTPException(
+            status_code=403, detail={'success': False, 'message': 'Системный шаблон защищён от изменений'}
+        )
+
+
 @router.put('/{tmp_id}')
 async def update_template(tmp_id: int, body: UpdateTmpSchema, request: Request, db: PgSqlDep, _: JWTCookieDep):
     log_event(
@@ -610,20 +619,14 @@ async def update_template(tmp_id: int, body: UpdateTmpSchema, request: Request, 
     if isinstance(proposed_libs, list):
         proposed_libs = ','.join(proposed_libs)
     async with db.conn.transaction():
-        has_prepare_script_update = isinstance(body.sub_prepare_script, str)
-        has_sub_libs_update = isinstance(proposed_libs, str)
+        template_data = await db.proto_templates.get_by_id(tmp_id, for_update=True)
+        _require_editable_template(template_data)
+        has_prepare_script_update = body.sub_prepare_script != 0
+        has_sub_libs_update = proposed_libs != 0
         # Изменение шаблона суперобъекта меняет вход действующего prepare_sub, поэтому тоже требует проверки.
         has_user_data_update = body.required_user_data_obj is not None or body.constant_user_data_obj is not None
         has_probe_input = body.test_config_link is not None or body.test_constant_node_data_obj is not None
         if has_prepare_script_update or has_sub_libs_update or has_user_data_update or has_probe_input:
-            template_data = await db.proto_templates.get_by_id(tmp_id, for_update=True)
-            if not template_data:
-                log_event(
-                    f'Шаблон не найден | tmp_id: \033[31m{tmp_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
-                    request=request,
-                    level='WARNING',
-                )
-                raise HTTPException(status_code=404, detail={'success': False, 'message': 'Шаблон не найден'})
             effective_template = dict(template_data['template'])
             if body.required_user_data_obj is not None:
                 effective_template['required_user_data_obj'] = body.required_user_data_obj
@@ -686,7 +689,9 @@ async def update_template(tmp_id: int, body: UpdateTmpSchema, request: Request, 
             json2config_script=body.json2config_script,
             config2json_script=body.config2json_script,
             conf_converter_libs=body.conf_converter_libs,
-            cli_cmds=body.cli_cmds,
+            cli_cmds=[cmd.model_dump() for cmd in body.cli_cmds] if body.cli_cmds is not None else None,
+            description=body.description,
+            is_accepted=body.is_accepted,
         )
     "Шаблон не найден"
     if status_code == 404:
@@ -730,6 +735,7 @@ async def update_user_injectors(
             status_code=404, detail={'success': False, 'message': "Шаблон с таким tmp_id не существует"}
         )
 
+    _require_editable_template(template_data)
     registered_node_constants = (
         await db.proto_templates.get_registered_node_constants(tmp_id) if body.user_injectors else []
     )
@@ -753,7 +759,9 @@ async def update_user_injectors(
         node_allowed_libs=node_allowed_libs,
     )
 
-    res = await db.proto_templates.edit_user_injectors(tmp_id, body.user_injectors)
+    async with db.conn.transaction():
+        _require_editable_template(await db.proto_templates.get_by_id(tmp_id, for_update=True))
+        res = await db.proto_templates.edit_user_injectors(tmp_id, body.user_injectors)
     if not res:
         log_event(
             f'Не удалось обновить инжекторы шаблона. Не существует! | state_injectors_len: \033[35m{len(body.user_injectors)}\033[0m; tmp_id: \033[34m{tmp_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m'
@@ -776,7 +784,9 @@ async def delete_template(tmp_id: int, request: Request, db: PgSqlDep, _: JWTCoo
         f'Удаление шаблона | tmp_id: \033[35m{tmp_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
         request=request,
     )
-    status_code, message = await db.proto_templates.delete(tmp_id)
+    async with db.conn.transaction():
+        _require_editable_template(await db.proto_templates.get_by_id(tmp_id, for_update=True))
+        status_code, message = await db.proto_templates.delete(tmp_id)
     "Этого шаблона не существует"
     if status_code == 404:
         log_event(
