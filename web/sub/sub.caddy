@@ -4,7 +4,20 @@
     encode zstd gzip
 
 
-    # 1.1 Эндпоинт выдачи подписки
+    # 1.0 Браузерная навигация на /sub/{b64_id} без ?format= -> SPA-портал подписки
+    @sub_spa {
+        path /sub/*
+        header Accept *text/html*
+        not query format=*
+        not header_regexp vpn_ua User-Agent (?i)^(happ|hiddify|karing|amneziawg)
+    }
+    handle @sub_spa {
+        rewrite * /index.html
+        file_server
+        header Cache-Control "no-store, no-cache, must-revalidate"
+    }
+
+    # 1.1 Эндпоинт выдачи подписки (VPN-клиенты и запросы SPA с ?format=...)
     handle /sub/* {
         rewrite * /api/v1/public{uri}
 

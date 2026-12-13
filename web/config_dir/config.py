@@ -2,7 +2,7 @@ import logging  # noqa: I001
 import os
 from datetime import timedelta
 from functools import lru_cache
-from ipaddress import IPv4Network, IPv6Network, ip_network
+from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 from pathlib import Path
 from typing import Annotated
 
@@ -12,7 +12,7 @@ from arq.connections import ArqRedis, RedisSettings
 from asyncpg import Connection
 from fastapi import Depends
 from passlib.context import CryptContext
-from pydantic import BaseModel, Field, field_validator, IPvAnyAddress
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from dotenv import load_dotenv
 from starlette.requests import Request
@@ -121,7 +121,7 @@ class Settings(BaseSettings):
     @classmethod
     def allowed_ips_validator(cls, v):
         raw_items = v.split(',') if isinstance(v, str) else v
-        return set(str(IPvAnyAddress(ip.strip())) for ip in raw_items)
+        return {str(ip_address(cleaned)) for ip in raw_items if (cleaned := str(ip).strip())}
 
     @field_validator('nodes_private_network', mode='before')
     @classmethod
