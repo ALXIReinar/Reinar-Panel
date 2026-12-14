@@ -43,8 +43,6 @@ app = FastAPI(
     # docs_url='/api/docs',
     # openapi_url='/api/openapi.json',
     lifespan=lifespan,
-    response_model=env.post_processing_responses,
-    response_model_exclude_unset=env.post_processing_responses,
 )
 
 app.include_router(main_router)

@@ -45,11 +45,7 @@ async def lifespan(web_app: FastAPI):
         await web_app.state.arq_pool.close()
 
 
-app = FastAPI(
-    lifespan=lifespan,
-    response_model=env.post_processing_responses,
-    response_model_exclude_unset=env.post_processing_responses,
-)
+app = FastAPI(lifespan=lifespan)
 
 app.include_router(main_router)
 app.include_router(tg_router)

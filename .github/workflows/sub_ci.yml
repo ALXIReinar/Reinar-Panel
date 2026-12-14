@@ -120,7 +120,6 @@ jobs:
           REDIS_PORT=6379
 
           UVICORN_WORKERS=1
-          POST_PROCESSING_RESPONSES=1
           UVICORN_PORT=${{ vars.SUB_PORT }}
 
           ROBO_SHOP_LOGIN=${{ secrets.ROBO_SHOP_LOGIN }}

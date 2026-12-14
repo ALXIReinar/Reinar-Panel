@@ -93,7 +93,6 @@ class Settings(BaseSettings):
 
     uvicorn_workers: int
     uvicorn_port: int
-    post_processing_responses: bool
     app_mode: AppMode
     trusted_proxies: set[str] | list[str] | str
     allowed_ips: set[str] | list[str] | str
