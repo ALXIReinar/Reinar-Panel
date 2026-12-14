@@ -1,8 +1,12 @@
 from asyncpg import Connection, ForeignKeyViolationError
 
-from web.schemas.sub_plan_schema import SubPlanOfferSchema
+from web.schemas.sub_plan_schema import OfferCreate, SubPlanUpdateSchema
 from web.utils.anything import CoreProtoActions, VnodeRegStatuses
 from web.utils.logger_config import log_event
+
+
+class OfferNotFoundError(Exception):
+    """Оффер отсутствует в указанном плане."""
 
 
 class SubPlansQueries:
@@ -19,109 +23,66 @@ class SubPlansQueries:
         """  # noqa: W291
         return await self.conn.fetchval(query, title)
 
-    async def update(
-        self,
-        plan_id: int,
-        offers: list[SubPlanOfferSchema],
-        title: str | None = None,
-        description: str | None = None,
-        is_active: bool | None = None,
-        position: int | None = None,
-    ):
-        """Обновление группы подписок"""
-        sub_plan_updates, offer_updates = [], []
-        sub_plan_params, offer_params = [], []
-        sp_param_idx, o_param_idx = 1, 1
-
-        if title is not None:
-            sub_plan_updates.append(f"title = ${sp_param_idx}")
-            sub_plan_params.append(title)
-            sp_param_idx += 1
-
-        if description is not None:
-            sub_plan_updates.append(f"description = ${sp_param_idx}")
-            sub_plan_params.append(description)
-            sp_param_idx += 1
-
-        if position is not None:
-            sub_plan_updates.append(f"position = ${sp_param_idx}")
-            sub_plan_params.append(position)
-            sp_param_idx += 1
-
-        if is_active is not None:
-            sub_plan_updates.append(f"is_active = ${sp_param_idx}")
-            sub_plan_params.append(is_active)
-            sp_param_idx += 1
-
-        query_sub_plan = f"""
-        UPDATE sub_plans
-        SET {', '.join(sub_plan_updates)}
-        WHERE id = ${sp_param_idx}
+    async def create_offer(self, plan_id: int, offer: OfferCreate) -> int:
+        """Создаёт оффер и возвращает его идентификатор."""
+        query = """
+        INSERT INTO sub_plan_offers (sub_plan_id, ttl_days, cost, traffic_limit_day_mb, traffic_limit_mb,
+                                     infinite_traffic, infinite_expire, is_active, position)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         RETURNING id
         """
-        "1. Обновляем параметры плана, если были"
-        sub_plan_upd = None
-        if sub_plan_params:
-            sub_plan_params.append(plan_id)
-            sub_plan_upd = await self.conn.fetchrow(query_sub_plan, *sub_plan_params)
+        return await self.conn.fetchval(
+            query,
+            plan_id,
+            offer.ttl_days,
+            offer.cost,
+            offer.traffic_limit_day_mb,
+            offer.traffic_limit_mb,
+            offer.infinite_traffic,
+            offer.infinite_expire,
+            offer.is_active,
+            offer.position,
+        )
 
-        offer_upd_count = 0
-        for offer in offers:
-            if offer.ttl_days is not None:
-                offer_updates.append(f"ttl_days = ${o_param_idx}")
-                offer_params.append(offer.ttl_days)
-                o_param_idx += 1
+    async def delete_offer(self, plan_id: int, offer_id: int) -> bool:
+        """Удаляет только оффер указанного плана и сообщает, нашлась ли строка."""
+        query = """
+        DELETE FROM sub_plan_offers WHERE sub_plan_id = $1 AND id = $2 RETURNING id
+        """
+        return await self.conn.fetchval(query, plan_id, offer_id) is not None
 
-            if offer.cost is not None:
-                offer_updates.append(f"cost = ${o_param_idx}")
-                offer_params.append(offer.cost)
-                o_param_idx += 1
+    async def update(self, plan_id: int, body: SubPlanUpdateSchema) -> int | None:
+        """Атомарно меняет план и офферы. Возвращает число обновлений или None для отсутствующего плана."""
+        async with self.conn.transaction():
+            fields = body.model_dump(exclude={"offers"}, exclude_none=True)
+            if fields:
+                assignments = ", ".join(f"{key} = ${i}" for i, key in enumerate(fields, 2))
+                query = f"UPDATE sub_plans SET {assignments} WHERE id = $1 RETURNING id"
+            else:
+                query = "SELECT id FROM sub_plans WHERE id = $1 FOR UPDATE"
+            if await self.conn.fetchval(query, plan_id, *fields.values()) is None:
+                return None
 
-            if offer.traffic_limit_day is not None:
-                offer_updates.append(f"traffic_limit_day_mb = ${o_param_idx}")
-                offer_params.append(offer.traffic_limit_day)
-                o_param_idx += 1
-
-            if offer.is_active is not None:
-                offer_updates.append(f"is_active = ${o_param_idx}")
-                offer_params.append(offer.is_active)
-                o_param_idx += 1
-
-            if offer.traffic_limit_total is not None:
-                offer_updates.append(f"traffic_limit_mb = ${o_param_idx}")
-                offer_params.append(offer.traffic_limit_total)
-                o_param_idx += 1
-
-            if offer.infinite_traffic is not None:
-                offer_updates.append(f"infinite_traffic = ${o_param_idx}")
-                offer_params.append(offer.infinite_traffic)
-                o_param_idx += 1
-
-            if offer.infinite_expire is not None:
-                offer_updates.append(f"infinite_expire = ${o_param_idx}")
-                offer_params.append(offer.infinite_expire)
-                o_param_idx += 1
-
-            if offer.position is not None:
-                offer_updates.append(f"position = ${o_param_idx}")
-                offer_params.append(offer.position)
-                o_param_idx += 1
-
-            query_offer = f'''
-            UPDATE sub_plan_offers
-            SET {', '.join(offer_updates)}
-            WHERE id = ${o_param_idx}
-            RETURNING id
-            '''
-            if offer_params:
-                offer_params.append(offer.id)
-                offer_upd = await self.conn.fetchrow(query_offer, *offer_params)
-
-                if offer_upd:
-                    offer_upd_count += 1
-                    sub_plan_upd = True
-
-        return sub_plan_upd, offer_upd_count
+            count = 0
+            for offer in body.offers:
+                changes = {
+                    key: value
+                    for key, value in offer.model_dump(exclude_unset=True, exclude={"offer_id"}).items()
+                    if value is not None or key in {"traffic_limit_day_mb", "traffic_limit_mb", "position"}
+                }
+                if changes:
+                    assignments = ", ".join(f"{key} = ${i}" for i, key in enumerate(changes, 3))
+                    query = f"""
+                    UPDATE sub_plan_offers SET {assignments}
+                    WHERE sub_plan_id = $1 AND id = $2 RETURNING id
+                    """
+                else:
+                    query = "SELECT id FROM sub_plan_offers WHERE sub_plan_id = $1 AND id = $2"
+                if await self.conn.fetchval(query, plan_id, offer.offer_id, *changes.values()) is None:
+                    raise OfferNotFoundError(offer.offer_id)
+                if changes:
+                    count += 1
+            return count
 
     async def attach_vnodes(self, sub_plan_id: int, node_proto_ids: list[int]):
         """Привязать виртуальные ноды к группе"""
@@ -209,6 +170,8 @@ class SubPlansQueries:
                         'offer_id', spo.id,
                         'cost', spo.cost,
                         'ttl_days', spo.ttl_days,
+                        'traffic_limit_day_mb', spo.traffic_limit_day_mb,
+                        'traffic_limit_mb', spo.traffic_limit_mb,
                         'traffic_day_limit', spo.traffic_limit_day_mb,
                         'traffic_limit', spo.traffic_limit_mb,
                         'infinite_expire', spo.infinite_expire,

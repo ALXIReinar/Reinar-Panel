@@ -1,20 +1,26 @@
-from fastapi import APIRouter, HTTPException  # noqa: I001
+from asyncpg import ForeignKeyViolationError, UniqueViolationError
+from fastapi import APIRouter, HTTPException
 from starlette.requests import Request
 
-from web.schemas.response_schema import MessageResponse
-from web.schemas.sub_plan_schema import PlanCreated, PlanUpdated, PlanLocationsUpdated
 from web.config_dir.config import ArqDep
 from web.data.postgres import PgSqlDep
+from web.data.sql_queries.sub_plans_sql import OfferNotFoundError
 from web.schemas.cookie_settings_schema import JWTCookieDep
+from web.schemas.response_schema import MessageResponse
 from web.schemas.sub_plan_schema import (
+    OfferCreate,
+    OfferCreated,
+    OfferDeleted,
+    PlanCreated,
+    PlanLocationsUpdated,
+    PlanUpdated,
     SubPlanCreateSchema,
     SubPlanResponseSchema,
+    SubPlansResponseSchema,
     SubPlanUpdateSchema,
     SubPlanVnodesSetSchema,
-    SubPlansResponseSchema,
 )
 from web.utils.anything import CoreProtoActions
-
 from web.utils.logger_config import log_event
 
 router = APIRouter(prefix='/private/subscriptions/plans', tags=['Subscription Plans'])
@@ -41,41 +47,65 @@ async def create_sub_plan(body: SubPlanCreateSchema, request: Request, db: PgSql
     return {'success': True, 'message': 'Группа подписок создана', 'plan': plan_id}
 
 
-@router.put('/{plan_id}', response_model=PlanUpdated)
-async def update_sub_plan(plan_id: int, body: SubPlanUpdateSchema, request: Request, db: PgSqlDep, _: JWTCookieDep):
-    """
-    Обновление группы подписок
-
-    Есть понятие
-    - дневной лимит
-    - общий лимит
-
-    Чтобы назначить - укажите значение в мегабайтах
-    Чтобы отключить - оставить нетронутым/указать null
-    """
+def _plan_error(request: Request, status: int, message: str) -> HTTPException:
     log_event(
-        f'Обновление группы подписок | plan_id: \033[35m{plan_id}\033[0m; body: \033[37m{repr(body)}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        f'{message} | admin_id: \033[31m{request.state.admin_id}\033[0m',
+        request=request,
+        level='WARNING',
+    )
+    return HTTPException(status_code=status, detail={'success': False, 'message': message})
+
+
+@router.post('/{plan_id}/offers', status_code=201, response_model=OfferCreated)
+async def create_offer(plan_id: int, body: OfferCreate, request: Request, db: PgSqlDep, _: JWTCookieDep):
+    """Создание ценового предложения тарифа."""
+    try:
+        offer_id = await db.sub_plans.create_offer(plan_id, body)
+    except ForeignKeyViolationError as exc:
+        raise _plan_error(request, 404, 'Группа подписок не найдена') from exc
+    except UniqueViolationError as exc:
+        raise _plan_error(request, 409, 'Позиция активного предложения занята') from exc
+
+    log_event(
+        f'Предложение создано | plan_id: \033[32m{plan_id}\033[0m; offer_id: \033[36m{offer_id}\033[0m',
         request=request,
     )
+    return {'success': True, 'offer_id': offer_id}
 
-    # Обновляем основные поля группы
-    plan_updated, offers_upd_count = await db.sub_plans.update(
-        plan_id=plan_id,
-        title=body.title,
-        description=body.description,
-        position=body.position,
-        is_active=body.is_active,
-        offers=body.offers,
+
+@router.delete('/{plan_id}/offers/{offer_id}', response_model=OfferDeleted)
+async def delete_offer(plan_id: int, offer_id: int, request: Request, db: PgSqlDep, _: JWTCookieDep):
+    """Удаление предложения тарифа. Для активации ранее созданного заказа нужен исходный оффер."""
+    try:
+        deleted = await db.sub_plans.delete_offer(plan_id, offer_id)
+    except ForeignKeyViolationError as exc:
+        raise _plan_error(request, 409, 'Предложение используется') from exc
+    if not deleted:
+        raise _plan_error(request, 404, 'Предложение не найдено')
+
+    log_event(
+        f'Предложение удалено | plan_id: \033[32m{plan_id}\033[0m; offer_id: \033[36m{offer_id}\033[0m',
+        request=request,
     )
+    return {'success': True}
 
-    if not plan_updated:
-        log_event(
-            f'Группа подписок не найдена | plan_id: \033[33m{plan_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
-            request=request,
-            level='WARNING',
-        )
-        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Группа подписок не найдена'})
 
+@router.put('/{plan_id}', response_model=PlanUpdated)
+async def update_sub_plan(plan_id: int, body: SubPlanUpdateSchema, request: Request, db: PgSqlDep, _: JWTCookieDep):
+    """Атомарное обновление плана и его предложений. При пропуске offers меняется только план.
+
+    Для лимитов traffic_limit_day_mb и traffic_limit_mb допустимы также прежние имена
+    traffic_limit_day и traffic_limit_total. Пропуск сохраняет лимит, null или -1 снимает его.
+    """
+    # Обновляем основные поля группы
+    try:
+        offers_upd_count = await db.sub_plans.update(plan_id, body)
+    except OfferNotFoundError as exc:
+        raise _plan_error(request, 404, 'Предложение не найдено в группе подписок') from exc
+    except UniqueViolationError as exc:
+        raise _plan_error(request, 409, 'Название или позиция уже заняты') from exc
+    if offers_upd_count is None:
+        raise _plan_error(request, 404, 'Группа подписок не найдена')
     log_event(
         f'Группа подписок обновлена | plan_id: \033[32m{plan_id}\033[0m; admin_id: \033[32m{request.state.admin_id}\033[0m',
         request=request,
