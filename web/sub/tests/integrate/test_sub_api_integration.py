@@ -92,6 +92,45 @@ async def use_subscription_template(db_pool, vnode_ids, script, libraries=None):
             await conn.execute('DELETE FROM proto_templates WHERE id = $1', template_id)
 
 
+async def test_subscription_meta(test_client, sub_api_seed):
+    path = "/api/v1/public/sub/"
+    token = sub_api_seed["active_user"]["b64_id"]
+    response = await test_client.get(f"{path}{token}/meta")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert data["status"] == "active"
+    assert data["traffic"] == {
+        "used_mb": 0,
+        "limit_mb": None,
+        "used_day_mb": 500,
+        "limit_day_mb": 10240,
+        "infinite": False,
+    }
+    assert data["available_formats"] == ["happ", "hiddify", "karing"]
+    assert data["plan_title"] and data["tg_bot_link"] and data["expire_date"]
+    assert "uuid" not in data and "user_id" not in data
+    for key, status in [("limit_exceeded", "traffic_limited"), ("expired", "expired"), ("inactive", "inactive")]:
+        token = sub_api_seed["invalid_users"][key]["b64_id"]
+        result = await test_client.get(f"{path}{token}/meta")
+        assert result.status_code == 200 and result.json()["status"] == status
+        assert result.json()["available_formats"] == []
+    deleted = sub_api_seed["invalid_users"]["deleted"]["b64_id"]
+    for token in [deleted, "missing-token-123456"]:
+        assert (await test_client.get(f"{path}{token}/meta")).status_code == 404
+
+
+async def test_meta_matches_download_limits(test_client, sub_api_seed, db_pool):
+    token = sub_api_seed["active_user"]["b64_id"]
+    path = f"/api/v1/public/sub/{token}"
+    await db_pool.execute("UPDATE user_subs SET used_mb_limit=0 WHERE b64_id=$1", token)
+    assert (await test_client.get(path + "?format=conf")).status_code == 404
+    assert (await test_client.get(path + "/meta")).json()["status"] == "traffic_limited"
+    await db_pool.execute("UPDATE user_subs SET infinite_expire=true, infinite_traffic=true WHERE b64_id=$1", token)
+    data = (await test_client.get(path + "/meta")).json()
+    assert data["status"] == "active" and data["expire_date"] is None and data["traffic"]["infinite"]
+
+
 class TestGetSubEndpoint:
     """Integration тесты для GET /sub/{b64_id}"""
 
@@ -105,6 +144,8 @@ def prepare_sub(rows):
         vnode_ids = [sub_api_seed['vnode_id_10'], sub_api_seed['vnode_id_11']]
         async with use_subscription_template(db_pool, vnode_ids, source) as conn:
             _, locations = await PgSql(conn).sub.get_sub_links(b64_id)
+            meta = await test_client.get(f'/api/v1/public/sub/{b64_id}/meta')
+            assert meta.status_code == 200 and meta.json()["available_formats"] == ["conf"]
             response = await test_client.get(f'/api/v1/public/sub/{b64_id}?format=conf')
         assert response.status_code == 200
         assert response.json() == [

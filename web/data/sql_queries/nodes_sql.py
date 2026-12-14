@@ -82,7 +82,7 @@ class NodesQueries:
             params.append(is_active)
             param_count += 1
         if not updates:
-            return
+            return 400, {'message': 'Нет полей для обновления'}
         updates.append(f"updated_at = NOW()")  # noqa: F541
         params.append(node_id)
         query = f"""

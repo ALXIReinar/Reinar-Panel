@@ -7,6 +7,7 @@
     # 1.0 Браузерная навигация на /sub/{b64_id} без ?format= -> SPA-портал подписки
     @sub_spa {
         path /sub/*
+        not path /sub/*/meta
         header Accept *text/html*
         not query format=*
         not header_regexp vpn_ua User-Agent (?i)^(happ|hiddify|karing|amneziawg)

@@ -122,20 +122,26 @@ async def get_node_api(node_id: int, request: Request, db: PgSqlDep, _: JWTCooki
 
 
 @router.put('/update/{node_id}', summary="Обновить физическую ноду", response_model=MessageResponse)
-async def update_node_api(body: NodeUpdateSchema, db: PgSqlDep, request: Request, _: JWTCookieDep):
+async def update_node_api(node_id: int, body: NodeUpdateSchema, db: PgSqlDep, request: Request, _: JWTCookieDep):
+    if body.node_id is not None and body.node_id != node_id:
+        log_event('ID ноды в теле и пути не совпадают', request=request, level='WARNING')
+        raise HTTPException(400, detail={'success': False, 'message': 'ID ноды в теле и пути не совпадают'})
     status_code, res_msg = await db.nodes.update_node(
-        body.node_id, body.ip, body.private_ip, body.api_port, body.title, body.is_active
+        node_id, body.ip, body.private_ip, body.api_port, body.title, body.is_active
     )
+    if status_code == 400:
+        log_event('Нет полей для обновления ноды', request=request, level='WARNING')
+        raise HTTPException(400, detail={'success': False, **res_msg})
     if status_code == 409:
         log_event(
-            f'Не удалось обновить ноду | node_id: \033[32m{body.node_id}\033[0m; err_message: {res_msg["err_message"]}; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            f'Не удалось обновить ноду | node_id: \033[32m{node_id}\033[0m; err_message: {res_msg["err_message"]}; admin_id: \033[31m{request.state.admin_id}\033[0m',
             request=request,
             level='WARNING',
         )
         raise HTTPException(status_code=409, detail={'success': False, **res_msg})
 
     log_event(
-        f"Обновлена нода | node_id: \033[33m{body.node_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m",
+        f"Обновлена нода | node_id: \033[33m{node_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m",
         request=request,
     )
     return {'success': True, 'message': 'Нода обновлена'}

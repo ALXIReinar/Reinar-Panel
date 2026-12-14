@@ -34,7 +34,7 @@ class NodesGetSchema(BaseModel):
 class NodeUpdateSchema(BaseModel):
     """Схема для обновления физической ноды"""
 
-    node_id: int = Field(description='ID физической ноды')
+    node_id: int | None = Field(None, description='Для совместимости. Должен совпадать с ID в пути')
     ip: str | None = Field(None, description="Публичный IP адрес")
     private_ip: str | None = Field(None, description="Приватный IP адрес")
     api_port: int | None = Field(None, gt=0, le=65535, description="Порт Node Client API")

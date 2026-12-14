@@ -11,6 +11,33 @@ class NodesProtocolsQueries:
     def __init__(self, conn: Connection):
         self.conn = conn
 
+    async def get_all_protocols(
+        self,
+        node_id: int | None,
+        tmp_id: int | None,
+        reg_status: int | None,
+        user_visible: bool | None,
+        is_active: bool | None,
+    ):
+        """Вернуть виртуальные ноды всех серверов с признаком наличия конфиг-ссылки."""
+        query = """
+        SELECT np.id AS node_proto_id, np.node_id, n.title AS node_title,
+               n.ip AS node_ip, n.private_ip AS node_private_ip, n.api_port,
+               n.is_active AS node_is_active, np.tmp_id, pt.title AS template_title,
+               np.title, np.proto_port, np.metrics_port, np.reg_status, np.user_visible,
+               NULLIF(BTRIM(np.config_link), '') IS NOT NULL AS has_config_link
+        FROM nodes_protocols np
+        JOIN nodes n ON n.id = np.node_id
+        LEFT JOIN proto_templates pt ON pt.id = np.tmp_id
+        WHERE ($1::int IS NULL OR np.node_id = $1)
+          AND ($2::int IS NULL OR np.tmp_id = $2)
+          AND ($3::int IS NULL OR np.reg_status = $3)
+          AND ($4::boolean IS NULL OR np.user_visible = $4)
+          AND ($5::boolean IS NULL OR n.is_active = $5)
+        ORDER BY np.node_id, np.id
+        """
+        return await self.conn.fetch(query, node_id, tmp_id, reg_status, user_visible, is_active)
+
     async def get_node_protocol(self, np_id: int):
         """Получить виртуальную ноду по ID"""
         query = """

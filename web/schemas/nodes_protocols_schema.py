@@ -128,6 +128,36 @@ class VNodeRegisterResultSchema(BaseModel):
         return v
 
 
+class GlobalVNodeFilters(BaseModel):
+    node_id: int | None = Field(None, ge=1, le=2_147_483_647)
+    tmp_id: int | None = Field(None, ge=1, le=2_147_483_647)
+    reg_status: int | None = Field(None, ge=1, le=3)
+    user_visible: bool | None = None
+    is_active: bool | None = Field(None, description="Активность физической ноды")
+
+
+class GlobalVNodeItem(DatabaseRow):
+    node_proto_id: int
+    node_id: int
+    node_title: str | None
+    node_ip: str
+    node_private_ip: str | None
+    api_port: int
+    node_is_active: bool | None
+    tmp_id: int | None
+    template_title: str | None
+    title: str
+    proto_port: int | None
+    metrics_port: int | None
+    reg_status: int | None
+    user_visible: bool | None
+    has_config_link: bool
+
+
+class GlobalVNodeResponse(BaseModel):
+    protocols: list[GlobalVNodeItem]
+
+
 class VNodeListItem(DatabaseRow):
     node_proto_id: int
     tmp_id: int | None

@@ -31,6 +31,55 @@ async def yaml_template_runner(client, tmp_path):
             await listener.wait_closed()
 
 
+class TestGlobalNodeProtocols:
+    url = "/api/v1/private/nodes/protocols/all"
+
+    @pytest.mark.asyncio
+    async def test_global_list_without_config_secrets(self, client, db_pool, virtual_node_seed):
+        seed = virtual_node_seed
+        await db_pool.execute("UPDATE nodes_protocols SET config_link = 'secret' WHERE id = $1", seed["vnode_id_1"])
+        response = await client.get(self.url)
+        assert response.status_code == 200
+        rows = response.json()["protocols"]
+        assert [row["node_proto_id"] for row in rows] == [seed["vnode_id_1"], seed["vnode_id_2"], seed["vnode_id_3"]]
+        assert rows[0] == {
+            "node_proto_id": seed["vnode_id_1"],
+            "node_id": seed["node_id_1"],
+            "node_title": "Test Physical Node 1",
+            "node_ip": "192.168.1.100",
+            "node_private_ip": "10.0.0.100",
+            "api_port": 8100,
+            "node_is_active": True,
+            "tmp_id": seed["tmp_id"],
+            "template_title": "test-TestProtocol-1",
+            "title": "VNode1 With Ports",
+            "proto_port": 8443,
+            "metrics_port": 9090,
+            "reg_status": 2,
+            "user_visible": True,
+            "has_config_link": True,
+        }
+        assert rows[1]["has_config_link"] is False
+        assert rows[1]["proto_port"] is None
+        assert rows[2]["node_is_active"] is False
+
+    @pytest.mark.asyncio
+    async def test_filters(self, client, virtual_node_seed, proto_template_seed):
+        seed = virtual_node_seed
+        first, second, third = seed["vnode_id_1"], seed["vnode_id_2"], seed["vnode_id_3"]
+        for params, expected in [
+            ({"node_id": seed["node_id_1"]}, [first, second]),
+            ({"tmp_id": proto_template_seed["tmp_id_2"]}, []),
+            ({"reg_status": 1}, [second]),
+            ({"user_visible": False}, [second, third]),
+            ({"is_active": False}, [third]),
+            ({"is_active": True, "user_visible": False, "tmp_id": seed["tmp_id"]}, [second]),
+        ]:
+            response = await client.get(self.url, params=params)
+            assert response.status_code == 200
+            assert [row["node_proto_id"] for row in response.json()["protocols"]] == expected, params
+
+
 class TestGetNodeProtocols:
     """Тесты для GET /api/v1/private/nodes/{node_id}/protocols"""
 

@@ -28,6 +28,11 @@ class UserBulkUpdateSchema(BaseModel):
     )
 
 
+class SubscriptionBulkAction(BaseModel):
+    user_sub_ids: list[int] = Field(min_length=1)
+    action: Literal['activate', 'deactivate', 'reset_traffic']
+
+
 class UserBulkDeleteSchema(BaseModel):
     """Схема для bulk delete пользователей"""
 
@@ -56,7 +61,7 @@ class UserSubUpdItem(BaseModel):
     """
 
     user_sub_id: int
-    b64_id: str | None = Field(None, max_length=90, min_length=10)
+    b64_id: str | None = Field(None, max_length=90, min_length=16)
     order_id: int | None = Field(0, ge=0)
     traffic_used_day_mb: int | None = None
     traffic_limit_day_mb: int | None = Field(0, ge=0)
@@ -68,7 +73,7 @@ class UserSubUpdItem(BaseModel):
 
 
 class UserSubAddItem(BaseModel):
-    b64_id: str = Field(max_length=90, min_length=10)
+    b64_id: str = Field(max_length=90, min_length=16)
     uuid: str = Field(max_length=36)
     order_id: int | None = None
     sub_plan_id: int
@@ -173,6 +178,7 @@ class SubscriptionsUpdated(BaseModel):
 
 
 class UsersResponseSchema(BaseModel):
+    total: int
     success: bool
     users: list[UserListItem]
 

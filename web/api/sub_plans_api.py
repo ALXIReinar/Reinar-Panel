@@ -200,4 +200,10 @@ async def edit_vnodes_loadout(
         )
         del_job = job.job_id
 
-    return {"success": True, "attache_job_id": add_job, "detache_job_id": del_job}
+    return {
+        "success": True,
+        "attach_job_id": add_job,
+        "detach_job_id": del_job,
+        "attache_job_id": add_job,
+        "detache_job_id": del_job,
+    }

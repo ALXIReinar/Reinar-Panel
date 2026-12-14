@@ -4,6 +4,7 @@ from asyncpg import Connection
 from fastapi.params import Depends
 from starlette.requests import Request
 
+from web.data.sql_queries.dashboard_sql import DashboardQueries
 from web.data.sql_queries.admins_sql import AdminsQueries, AuthQueries
 from web.data.sql_queries.nodes_protocols_sql import NodesProtocolsQueries
 from web.data.sql_queries.nodes_sql import NodesQueries
@@ -17,6 +18,7 @@ from web.data.sql_queries.remote_execute_history_sql import RemoteCommandHistory
 class PgSql:
     def __init__(self, conn: Connection):
         self.conn = conn
+        self.dashboard = DashboardQueries(conn)
         self.admins = AdminsQueries(conn)
         self.auth = AuthQueries(conn)
 

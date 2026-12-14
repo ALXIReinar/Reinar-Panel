@@ -1,6 +1,7 @@
 import asyncio
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from starlette.requests import Request
 
 from web.api.nodes.handlers import push_reinit
@@ -8,6 +9,8 @@ from web.config_dir.config import NodeExecAiohttpDep, env
 from web.data.postgres import PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
 from web.schemas.nodes_protocols_schema import (
+    GlobalVNodeFilters,
+    GlobalVNodeResponse,
     NodeProtocolResponseSchema,
     UpdateNodeProtoSchema,
     VNodeRegisterResultSchema,
@@ -164,6 +167,22 @@ async def confirm_vnode(
             )
 
     return {'success': True, 'message': 'Виртуальная нода сменила статус регистрации'}
+
+
+@router.get(
+    '/private/nodes/protocols/all',
+    summary="Получить виртуальные ноды всех серверов",
+    response_model=GlobalVNodeResponse,
+)
+async def get_all_node_protocols_api(
+    q_params: Annotated[GlobalVNodeFilters, Query()], request: Request, db: PgSqlDep, _: JWTCookieDep
+):
+    protocols = await db.nodes_protocols.get_all_protocols(**q_params.model_dump())
+    log_event(
+        f'Отдали список виртуальных нод | count: \033[32m{len(protocols)}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        request=request,
+    )
+    return {'protocols': protocols}
 
 
 @router.get(

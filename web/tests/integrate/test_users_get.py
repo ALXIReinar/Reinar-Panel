@@ -119,6 +119,143 @@ async def users_for_get(db_pool, sub_plan_seed):
         }
 
 
+@pytest.mark.asyncio
+async def test_filtered_users(client, users_for_get):
+    url = "/api/v1/private/users/all"
+    ids = users_for_get["user_ids"]
+    plan = users_for_get["plan_id_2"]
+    data = (await client.get(url, params={"search": "GET_USER", "limit": 1, "last_id": ids[3]})).json()
+    assert data.get("total") == 5
+    assert [u["user_id"] for u in data["users"]] == [ids[2]]
+    for filters, expected in [
+        ({"search": "5000001"}, [ids[1]]),
+        ({"sub_plan_id": plan, "is_active": True}, [ids[1]]),
+        ({"is_active": False, "is_limited": False}, [ids[0]]),
+        ({"online_status": 3}, []),
+        ({"is_limited": True}, []),
+    ]:
+        data = (await client.get(url, params=filters)).json()
+        assert [u["user_id"] for u in data["users"]] == expected
+        assert data["total"] == len(expected)
+    data = (await client.get(url, params={"last_id": ids[0]})).json()
+    assert data["users"] == [] and data["total"] == 5
+
+
+@pytest.mark.asyncio
+async def test_user_patch_fields(client, users_for_get, db_pool):
+    uid = users_for_get["user_ids"][0]
+    url = f"/api/v1/private/users/meta/{uid}"
+    assert (await client.put(url, json={"online_status": 3, "tg_username": "patched_user"})).status_code == 200
+    assert await db_pool.fetchval("SELECT online_status FROM users WHERE id=$1", uid) == 3
+    assert (await client.put(url, json={})).status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_short_subscription_token(client, users_for_get, mock_arq):
+    uid = users_for_get["user_ids"][0]
+    sub = {
+        "uuid": "short-test",
+        "b64_id": "123456789012345",
+        "sub_plan_id": users_for_get["plan_id_1"],
+        "infinite_traffic": True,
+        "infinite_expire": True,
+    }
+    response = await client.put(f"/api/v1/private/users/subs/{uid}", json={"user_subs_to_add": [sub]})
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_subscription_action(client, users_for_get, db_pool, mock_arq):
+    uid = users_for_get["user_ids"][1]
+    ids = await db_pool.fetch("SELECT id FROM user_subs WHERE user_id=$1 ORDER BY id", uid)
+    for action, active in [("deactivate", False), ("activate", True)]:
+        result = await client.put(
+            "/api/v1/private/users/subs/bulk/action", json={"action": action, "user_sub_ids": [ids[0]["id"]]}
+        )
+        assert result.status_code == 200
+        assert result.json()["affected_count"] == 1
+        assert await db_pool.fetchval(
+            "SELECT array_agg(is_active ORDER BY id) FROM user_subs WHERE user_id=$1", uid
+        ) == [active, True]
+
+
+@pytest.mark.asyncio
+async def test_dashboard(client, users_for_get, virtual_node_seed, db_pool):
+    await db_pool.execute("UPDATE pay_orders SET cost=150")
+    await db_pool.execute("UPDATE user_subs SET used_mb=7, traffic_used_day_mb=2")
+    await db_pool.execute("UPDATE users SET online_status=3 WHERE id=$1", users_for_get["user_ids"][0])
+    await db_pool.execute(
+        """INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, operation, node_proto_id)
+                             SELECT uuid, id, 1, $1 FROM user_subs LIMIT 1""",
+        virtual_node_seed["vnode_id_1"],
+    )
+    response = await client.get("/api/v1/private/dashboard/summary")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["nodes"] == {"total": 3, "active": 2}
+    assert data["vnodes"] == {"total": 3, "registered": 1, "pending": 1, "failed": 1}
+    assert data["users"] == {"total": 5, "online": 1, "active_subs": 6, "limited_subs": 0}
+    assert data["traffic"] == {"total_used_mb": 49, "day_used_mb": 14}
+    assert data["orders"] == {"paid_24h": 6, "revenue_24h_kopecks": 900}
+    assert data["outbox"]["pending_count"] == 1 and data["outbox"]["oldest_pending_at"]
+    orders = (await client.get("/api/v1/private/orders/all?limit=2")).json()["orders"]
+    assert len(orders) == 2 and orders[0]["id"] > orders[1]["id"]
+    events = (await client.get("/api/v1/private/outbox/all")).json()["events"]
+    assert len(events) == 1 and "user_uuid" not in events[0]
+
+
+@pytest.mark.asyncio
+async def test_subscription_reset_limits(client, users_for_get, virtual_node_seed, db_pool, mock_arq):
+    """Сброс дневного счётчика снимает только дневную блокировку выбранных подписок."""
+    uid = users_for_get["user_ids"][1]
+    await db_pool.execute(
+        """INSERT INTO vnodes_sub_plans (node_proto_id, sub_plan_id)
+           SELECT $1, id FROM sub_plans""",
+        virtual_node_seed["vnode_id_1"],
+    )
+    await db_pool.execute(
+        """UPDATE user_subs SET traffic_used_day_mb=50, traffic_limit_day=50, is_limited=true,
+           used_mb=100, used_mb_limit=CASE WHEN sub_plan_id=$1 THEN 100 ELSE NULL END""",
+        users_for_get["plan_id_2"],
+    )
+    ids = await db_pool.fetchval("SELECT array_agg(id ORDER BY id) FROM user_subs WHERE user_id=$1", uid)
+    result = await client.put(
+        "/api/v1/private/users/subs/bulk/action", json={"user_sub_ids": ids, "action": "reset_traffic"}
+    )
+    assert result.status_code == 200
+    assert result.json()["affected_count"] == 2
+    assert result.json()["events_count"] == 1
+    assert await db_pool.fetchval("SELECT array_agg(user_sub_id) FROM sub_nodes_outbox") == [ids[0]]
+    rows = await db_pool.fetch(
+        "SELECT traffic_used_day_mb, is_limited FROM user_subs WHERE user_id=$1 ORDER BY id", uid
+    )
+    assert [tuple(row) for row in rows] == [(0, False), (0, True)]
+    assert await db_pool.fetchval("SELECT count(*) FROM user_subs WHERE traffic_used_day_mb=50") == 5
+
+
+@pytest.mark.asyncio
+async def test_dashboard_empty_and_old_orders(client, db_pool):
+    response = await client.get("/api/v1/private/dashboard/summary")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["outbox"] == {"pending_count": 0, "oldest_pending_at": None}
+    assert data["traffic"] == {"total_used_mb": 0, "day_used_mb": 0}
+    uid = await db_pool.fetchval("INSERT INTO users (tg_username) VALUES ('old_orders') RETURNING id")
+    await db_pool.execute(
+        """INSERT INTO pay_orders (user_id, status, cost, timestamp, infinite_traffic, infinite_expire)
+                          VALUES ($1, 2, 150, now() - interval '25 hours', false, false),
+                                 ($1, 1, 300, now(), false, false)""",
+        uid,
+    )
+    assert (await client.get("/api/v1/private/dashboard/summary")).json()["orders"] == {
+        "paid_24h": 0,
+        "revenue_24h_kopecks": 0,
+    }
+    newest = (await client.get("/api/v1/private/orders/all?limit=1")).json()["orders"][0]
+    older = (await client.get("/api/v1/private/orders/all", params={"last_id": newest["id"]})).json()["orders"]
+    assert [row["cost"] for row in older] == [150]
+
+
 class TestGetUsers:
     """Тесты GET /private/users/all (список пользователей с пагинацией)"""
 

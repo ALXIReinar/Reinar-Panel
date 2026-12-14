@@ -1,5 +1,6 @@
 from fastapi import APIRouter  # noqa: I001
 
+from web.api.dashboard_api import router as dashboard_router
 from web.api.auth_panel_api import router as auth_panel_router
 from web.api.whitelist_api import router as whitelist_router
 from web.api.nodes import nodes_router
@@ -13,6 +14,7 @@ main_router = APIRouter(prefix="/api/v1")
 
 
 main_router.include_router(auth_panel_router)
+main_router.include_router(dashboard_router)
 main_router.include_router(nodes_router)
 main_router.include_router(node_commander_router)
 main_router.include_router(whitelist_router)

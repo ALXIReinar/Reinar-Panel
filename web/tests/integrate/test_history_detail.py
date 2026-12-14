@@ -2,6 +2,23 @@ import pytest
 
 
 @pytest.mark.asyncio
+async def test_history_filters(client, db_pool):
+    await db_pool.execute("""INSERT INTO remote_execute_history (node_proto_id,status,command,created_at)
+        VALUES (12, 2, 'Status', '2026-01-01T00:00:00Z'), (13, 3, 'version', '2026-02-01T00:00:00Z')""")
+    for filters, expected in [
+        ({"node_proto_id": 12}, ["Status"]),
+        ({"status": 3}, ["version"]),
+        ({"command": "TAT"}, ["Status"]),
+        ({"date_from": "2026-01-02T00:00:00Z"}, ["version"]),
+        ({"date_to": "2026-01-01T00:00:00Z"}, ["Status"]),
+        ({"status": 2, "node_proto_id": 13}, []),
+    ]:
+        response = await client.get("/api/v1/private/cmd_center/history/all", params=filters)
+        assert response.status_code == 200
+        assert [r["command"] for r in response.json()["records"]] == expected
+
+
+@pytest.mark.asyncio
 async def test_history_detail(client, db_pool):
     record_id = await db_pool.fetchval(
         """INSERT INTO remote_execute_history (status, command, stdout, stderr, exception_text)

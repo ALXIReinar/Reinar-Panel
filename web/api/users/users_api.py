@@ -1,6 +1,6 @@
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from starlette.requests import Request
 
 from web.api.users.handlers import put_to_arq_bg_bulk, put_to_arq_bg_single
@@ -10,6 +10,7 @@ from web.schemas.cookie_settings_schema import JWTCookieDep
 from web.schemas.response_schema import MessageResponse
 from web.schemas.user_schema import (
     CreatedUsersResponseSchema,
+    SubscriptionBulkAction,
     SubscriptionsUpdated,
     UserBulkCreateSchema,
     UserBulkDeleteSchema,
@@ -34,15 +35,22 @@ async def get_users(
     _: JWTCookieDep,
     last_id: int | None = None,
     sort_by: Literal['asc', 'desc'] = 'desc',
-    limit: int = 50,
+    limit: int = Query(50, ge=1),
+    search: str | None = None,
+    online_status: int | None = Query(None, ge=1, le=3),
+    sub_plan_id: int | None = Query(None, ge=1, le=2_147_483_647),
+    is_active: bool | None = None,
+    is_limited: bool | None = None,
 ):
     """Получить список пользователей с пагинацией"""
-    users = await db.users.all(last_id, sort_by, limit)
+    total, users = await db.users.all(
+        last_id, sort_by, limit, search, online_status, sub_plan_id, is_active, is_limited
+    )
     log_event(
         f'Отдали пользователей | records: {len(users)}; sort_by: \033[32m{sort_by}\033[0m; last_id: \033[35m{last_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
         request=request,
     )
-    return {'success': True, 'users': users}
+    return {'success': True, 'users': users, 'total': total}
 
 
 @router.get('/{user_id}', response_model=UserResponseSchema)
@@ -89,13 +97,29 @@ async def bulk_update_users(body: UserBulkUpdateSchema, request: Request, db: Pg
     - deactivate: деактивация подписок
     - reset_traffic: сброс дневного трафика
     """
+    return await _bulk_action(body, request, db, arq)
+
+
+@router.put('/subs/bulk/action', response_model=UsersUpdated)
+async def bulk_update_subscriptions(
+    body: SubscriptionBulkAction, request: Request, db: PgSqlDep, arq: ArqDep, _: JWTCookieDep
+):
+    return await _bulk_action(body, request, db, arq)
+
+
+async def _bulk_action(
+    body: UserBulkUpdateSchema | SubscriptionBulkAction, request: Request, db: PgSqlDep, arq: ArqDep
+):
+    ids = body.user_sub_ids if isinstance(body, SubscriptionBulkAction) else body.user_ids
     log_event(
-        f'Bulk update пользователей | action: \033[35m{body.action}\033[0m; users_affected: {len(body.user_ids)}; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        f'Bulk update пользователей | action: \033[35m{body.action}\033[0m; targets: {len(ids)}; admin_id: \033[31m{request.state.admin_id}\033[0m',
         request=request,
     )
 
     "1. Исполняем 'action' на уровне данных"
-    affected_subs, affected_event_ids = await db.users.bulk_update_action(body.user_ids, body.action)
+    affected_subs, affected_event_ids = await db.users.bulk_update_action(
+        ids, body.action, by_subscription=isinstance(body, SubscriptionBulkAction)
+    )
 
     "2. Пробрасываем фоновую задачу на исполнение 'action' на ядрах"
     job_ids = None
@@ -154,7 +178,11 @@ async def edit_user(user_id: int, body: UserUpdateSchema, request: Request, db: 
         tg_username=body.tg_username,
         tg_id=body.tg_id,
         registered_at=body.registered_at,
+        online_status=body.online_status,
     )
+    if status_code == 400:
+        log_event('Нет полей для обновления пользователя', request=request, level='WARNING')
+        raise HTTPException(400, detail={'success': False, 'message': upd})
     if status_code == 409:
         log_event(
             f'Ограничение уникальности | err: \033[31m{upd}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',

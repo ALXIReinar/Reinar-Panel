@@ -128,6 +128,8 @@ class PlanUpdated(MessageResponse):
 
 class PlanLocationsUpdated(BaseModel):
     success: bool
+    attach_job_id: str | None
+    detach_job_id: str | None
     attache_job_id: str | None
     detache_job_id: str | None
 

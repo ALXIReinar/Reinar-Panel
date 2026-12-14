@@ -31,44 +31,52 @@ class UsersQueries:
 
         return await self.conn.fetch(query, tg_ids, tg_usernames)
 
-    async def bulk_update_action(self, user_ids: list[int], action: str) -> tuple[int, list[int]]:
+    async def bulk_update_action(
+        self, user_ids: list[int], action: str, *, by_subscription: bool = False
+    ) -> tuple[int, list[int]]:
         """
         3 upd-варианта.
 
         Возвращает (сколько подписок изменено, ID событий outbox). Это разные числа: событий — по одному на каждую
         ноду подписки, а для подписок, которых в ядрах нет (is_limited), их нет вовсе
         """
+        target = 'user_subs.id' if by_subscription else 'user_subs.user_id'
+        selection = f"""
+            {target} = ANY($1::bigint[])
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id = user_subs.user_id AND NOT u.is_deleted)
+        """
         "Активируем подписки"
-        query_activate = """
-        UPDATE user_subs SET is_active = true FROM (
-            SELECT u2.user_id
-            FROM (SELECT UNNEST($1::bigint[]) AS user_id) AS u2
-            JOIN users u ON u.id = u2.user_id AND u.is_deleted = false
-        ) AS input_users
-        WHERE user_subs.user_id = input_users.user_id AND is_active = false AND is_limited = false
+        query_activate = f"""
+        UPDATE user_subs SET is_active = true
+        WHERE {selection} AND is_active = false AND is_limited = false
         RETURNING id AS user_sub_id, sub_plan_id, uuid
         """
 
         "Деактивируем подписки"
-        query_deactivate = """
-        UPDATE user_subs SET is_active = false FROM (
-            SELECT u2.user_id
-            FROM (SELECT UNNEST($1::bigint[]) AS user_id) AS u2
-            JOIN users u ON u.id = u2.user_id AND u.is_deleted = false
-        ) AS input_users
-        WHERE user_subs.user_id = input_users.user_id AND is_active = true
+        query_deactivate = f"""
+        UPDATE user_subs SET is_active = false
+        WHERE {selection} AND is_active = true
         RETURNING id AS user_sub_id, sub_plan_id, uuid, is_limited
         """
 
         "Сброс трафика"
-        query_reset_traffic = """
-        UPDATE user_subs SET traffic_used_day_mb = 0 FROM (
-            SELECT u2.user_id
-            FROM (SELECT UNNEST($1::bigint[]) AS user_id) AS u2
-            JOIN users u ON u.id = u2.user_id AND u.is_deleted = false
-        ) AS input_users
-        WHERE user_subs.user_id = input_users.user_id
-        RETURNING id AS user_sub_id, sub_plan_id, uuid, is_limited
+        query_reset_traffic = f"""
+        WITH previous AS (
+            SELECT id, is_limited,
+                   NOT infinite_traffic AND (
+                       (used_mb_limit IS NOT NULL AND COALESCE(used_mb, 0) >= used_mb_limit)
+                       OR (traffic_limit_day IS NOT NULL AND traffic_limit_day <= 0)
+                   ) AS still_limited
+            FROM user_subs
+            WHERE {selection}
+            ORDER BY id FOR UPDATE
+        )
+        UPDATE user_subs s
+        SET traffic_used_day_mb = 0, is_limited = previous.is_limited AND previous.still_limited
+        FROM previous WHERE s.id = previous.id
+        RETURNING s.id AS user_sub_id, s.sub_plan_id, s.uuid,
+                  previous.is_limited AND NOT s.is_limited AND s.is_active
+                  AND (s.infinite_expire OR s.expire_date > now()) AS should_restore
         """
 
         "Outbox-фиксация перед отправкой в фон"
@@ -82,7 +90,7 @@ class UsersQueries:
             'reset_traffic': (
                 query_reset_traffic,
                 CoreProtoActions.add,
-                'WHERE a.is_limited = true',
+                'WHERE a.should_restore',
             ),  # Те, кто не блокнут и так в ядрах
         }
         action_query, action_param, is_limited_filter = action_map[action]
@@ -150,17 +158,36 @@ class UsersQueries:
         row = await self.conn.fetchrow(query, user_ids, CoreProtoActions.delete, VnodeRegStatuses.success)
         return row['deleted_users'], list(row['event_ids'])
 
-    async def all(self, last_id: int | None, sort_by: Literal['asc', 'desc'], limit: int) -> list:
-        """Получить список пользователей с пагинацией"""
+    async def all(
+        self,
+        last_id: int | None,
+        sort_by: Literal['asc', 'desc'],
+        limit: int,
+        search: str | None,
+        online_status: int | None,
+        sub_plan_id: int | None,
+        is_active: bool | None,
+        is_limited: bool | None,
+    ):
+        """Страница пользователей и число совпадений до применения курсора."""
         # Курсор для пагинации
-        if last_id is None:
-            cursor_condition = 'TRUE'  # Первая страница
-            params = (limit,)
-        else:
-            cursor_condition = 'u.id > $2' if sort_by == 'asc' else 'u.id < $2'
-            params = (limit, last_id)
+        direction, comparison = ('ASC', '>') if sort_by == 'asc' else ('DESC', '<')
         query = f'''
-        WITH user_subscriptions AS (
+        WITH matched AS (
+            SELECT u.id FROM users u
+            WHERE NOT u.is_deleted
+              AND ($1::text IS NULL OR strpos(lower(u.tg_username), lower($1)) > 0 OR strpos(u.tg_id::text, $1) > 0)
+              AND ($2::int IS NULL OR u.online_status = $2)
+              AND (($3::int IS NULL AND $4::boolean IS NULL AND $5::boolean IS NULL) OR EXISTS (
+                  SELECT 1 FROM user_subs s WHERE s.user_id = u.id
+                    AND ($3 IS NULL OR s.sub_plan_id = $3)
+                    AND ($4 IS NULL OR s.is_active = $4)
+                    AND ($5 IS NULL OR s.is_limited = $5)
+              ))
+        ), page AS (
+            SELECT id FROM matched WHERE $6::bigint IS NULL OR id {comparison} $6
+            ORDER BY id {direction} LIMIT $7
+        ), user_subscriptions AS (
             SELECT 
                 us.user_id,
                 json_agg(
@@ -177,18 +204,20 @@ class UsersQueries:
                     ) ORDER BY us.is_active DESC, us.id DESC
                 ) AS subscriptions
             FROM user_subs us
+            JOIN page ON page.id = us.user_id
             JOIN sub_plans sp ON sp.id = us.sub_plan_id
             GROUP BY us.user_id
         )
-        SELECT u.id AS user_id, u.tg_username, u.online_status, u.updated_at AS last_activity, u.registered_at,
+        SELECT totals.total, u.id AS user_id, u.tg_username, u.online_status, u.updated_at AS last_activity, u.registered_at,
                COALESCE(subs.subscriptions, '[]'::json) AS subscriptions
-        FROM users u
+        FROM (SELECT COUNT(*) AS total FROM matched) totals
+        LEFT JOIN page ON true
+        LEFT JOIN users u ON u.id = page.id
         LEFT JOIN user_subscriptions subs ON subs.user_id = u.id
-        WHERE u.is_deleted = false AND {cursor_condition}
-        ORDER BY u.id {sort_by}
-        LIMIT $1
+        ORDER BY u.id {direction}
         '''  # noqa: W291
-        return await self.conn.fetch(query, *params)
+        rows = await self.conn.fetch(query, search, online_status, sub_plan_id, is_active, is_limited, last_id, limit)
+        return rows[0]['total'], [row for row in rows if row['user_id'] is not None]
 
     async def get_by_id(self, user_id: int):
         query_user_info = '''
@@ -221,6 +250,7 @@ class UsersQueries:
         tg_username: str | None = None,
         tg_id: int | None = None,
         registered_at: datetime | None = None,
+        online_status: int | None = None,
     ):
         params, updates, param_idx = [], [], 2
 
@@ -238,6 +268,12 @@ class UsersQueries:
             updates.append(f'tg_username = ${param_idx}')
             params.append(tg_username)
             param_idx += 1
+
+        if online_status is not None:
+            updates.append(f'online_status = ${param_idx}')
+            params.append(online_status)
+        if not updates:
+            return 400, 'Нет полей для обновления'
 
         query = f'UPDATE users SET {",".join(updates)} WHERE id = $1 AND is_deleted = false RETURNING id'
         try:

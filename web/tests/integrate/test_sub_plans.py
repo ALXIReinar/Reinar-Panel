@@ -333,6 +333,8 @@ class TestUpdateSubPlan:
         data = response.json()
         assert data["success"] is True
         assert data["detache_job_id"] == "test-job-12345"
+        assert data.get("detach_job_id") == "test-job-12345"
+        assert "attach_job_id" in data and data["attach_job_id"] == data["attache_job_id"]
         assert data["attache_job_id"] is None  # Добавления не было
         async with db_pool.acquire() as conn:
             event = await conn.fetchrow(

@@ -7,10 +7,25 @@ class SubscriptionQueries:
     def __init__(self, conn: Connection):
         self.conn = conn
 
-    async def get_sub_links(self, b64_string: str):
+    async def get_sub_links(self, b64_string: str, *, include_unavailable: bool = False):
+        """Определить статус подписки и загрузить локации только для активной."""
         query_sub_meta = '''
         SELECT 
-            us.sub_plan_id, sp.title, sp.description,
+            us.sub_plan_id, sp.title, COALESCE(sp.description, '') AS description,
+            us.infinite_expire, us.infinite_traffic, us.used_mb_limit, us.traffic_limit_day,
+            COALESCE(us.used_mb, 0) AS used_mb, COALESCE(us.traffic_used_day_mb, 0) AS used_day_mb,
+            CASE
+                WHEN us.is_active IS NOT TRUE THEN 'inactive'
+                WHEN NOT us.infinite_expire AND (us.expire_date IS NULL OR us.expire_date <= now()) THEN 'expired'
+                WHEN us.is_limited THEN 'traffic_limited'
+                WHEN us.infinite_traffic THEN 'active'
+                -- Проверка превышения общего лимита
+                WHEN us.used_mb_limit IS NOT NULL AND COALESCE(us.used_mb, 0) >= us.used_mb_limit THEN 'traffic_limited'
+                -- Проверка превышения дневного лимита (если он включен)
+                WHEN us.traffic_limit_day IS NOT NULL AND COALESCE(us.traffic_used_day_mb, 0) >= us.traffic_limit_day THEN 'traffic_limited'
+                WHEN us.used_mb_limit IS NULL AND us.traffic_limit_day IS NULL THEN 'traffic_limited'
+                ELSE 'active'
+            END AS status,
             CASE WHEN us.infinite_traffic THEN 0 ELSE COALESCE(us.traffic_limit_day, us.used_mb_limit, 0) END AS sub_plan_limit,
             us.user_id, us.uuid AS user_uuid,
             CASE WHEN NOT us.infinite_traffic AND us.traffic_limit_day IS NOT NULL
@@ -21,21 +36,13 @@ class SubscriptionQueries:
         FROM users u
         JOIN user_subs us ON us.user_id = u.id
         JOIN sub_plans sp ON sp.id = us.sub_plan_id
-        WHERE us.is_active = true 
-          AND u.is_deleted = false
-          AND (
-                  -- Проверка превышения общего лимита
-                  (us.infinite_traffic OR (us.used_mb_limit IS NOT NULL AND us.used_mb < us.used_mb_limit))
-                  OR
-                  -- Проверка превышения дневного лимита (если он включен)
-                  (us.infinite_traffic OR (us.traffic_limit_day IS NOT NULL AND us.traffic_used_day_mb < us.traffic_limit_day))
-          )
-          AND (us.infinite_expire = true OR us.expire_date > now())
-          AND us.b64_id = $1
+        WHERE u.is_deleted = false AND us.b64_id = $1
         '''  # noqa: W291
         sub_meta = await self.conn.fetchrow(query_sub_meta, b64_string)
         if not sub_meta:
             return None, []
+        if sub_meta["status"] != "active":
+            return (sub_meta if include_unavailable else None), []
 
         query_locations = '''
         SELECT pt.sub_prepare_script, pt.sub_required_libs as required_libs, np.config_link, np.id AS node_proto_id, 
