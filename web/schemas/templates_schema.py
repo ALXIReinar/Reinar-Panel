@@ -27,7 +27,9 @@ class CommandUpdateItemSchema(BaseModel):
 class UpdateTmpSchema(BaseModel):
     description: str | None = None
     title: str | None = Field(None, min_length=1, max_length=32, description='Имя шаблона')
-    url_tmp: str | None = Field(None, min_length=1, description='Шаблон URL конфиг-ссылки')
+    url_tmp: str | None = Field(
+        None, min_length=1, description='Маркеры {{ключ}} берутся из конфига, аргументы {имя} задаёт скрипт выдачи'
+    )
     required_user_data_obj: dict | None = Field(None, description='Обязательные данные пользователя с маркерами')
     constant_user_data_obj: dict | None = Field(None, description='Константные данные пользователя')
     proto_python_lib: Annotated[str, Field(max_length=512)] | None | Literal[0] = Field(
@@ -65,13 +67,6 @@ class UpdateTmpSchema(BaseModel):
         None,
         description='Тестовые константы виртуальной ноды (constant_node_data_obj) для проверки prepare_sub до регистрации локаций',
     )
-
-    @field_validator('url_tmp')
-    @classmethod
-    def tmp_url_validator(cls, v):
-        if v is not None and not all(item in v for item in ['{{node___title}}', '{{node___address}}']):
-            raise ValueError('Обязательные плейсхолдеры не добавлены! ({{node___title}}, {{node___address}})')
-        return v
 
     @field_validator('required_user_data_obj')
     @classmethod

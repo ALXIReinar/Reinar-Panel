@@ -298,24 +298,19 @@ async def test_update_template_rejects_invalid_user_identifiers(client, proto_te
 
 
 @pytest.mark.asyncio
-async def test_update_template_url_validation(client: AsyncClient, proto_template_seed):
-    """Валидация url_tmp: должен содержать {{node___address}} и {{node___title}}"""
-    tmp_id = proto_template_seed["tmp_id"]
-
-    # Пытаемся обновить url_tmp без обязательных плейсхолдеров
-    response = await client.put(
-        f"/api/v1/private/templates/{tmp_id}",
-        json={
-            "url_tmp": "vless://invalid@example.com:443"  # Нет обязательных плейсхолдеров
-        },
-    )
-
-    assert response.status_code == 422  # Validation error
-    data = response.json()
-    assert "detail" in data
-    # Проверяем, что ошибка связана с валидацией url_tmp
-    error_msg = str(data["detail"])
-    assert "node___title" in error_msg or "node___address" in error_msg or "плейсхолдер" in error_msg.lower()
+@pytest.mark.parametrize("title", ["xray-vless-reality-tcp", "amneziawg-awg-ipv4"])
+async def test_copy_seed_url(client, db_pool, db_seed, title):
+    """Копия сохраняет оба уровня подстановки для URI и выдачи только .conf."""
+    base = "/api/v1/private/templates"
+    source = await db_pool.fetchval("SELECT id FROM proto_templates WHERE title = $1 AND status = 1", title)
+    template = (await client.get(f"{base}/{source}")).json()["template"]
+    url = template["url_tmp"]
+    assert "{n_address}" in url and "{n_title}" in url and "{{" in url
+    created = await client.post(f"{base}/create", json={"title": f"copy-{title}"})
+    assert created.status_code == 200
+    target = f"{base}/{created.json()['template_id']}"
+    assert (await client.put(target, json={"url_tmp": url})).status_code == 200
+    assert (await client.get(target)).json()["template"]["url_tmp"] == url
 
 
 # ==================== DELETE /private/templates/delete ====================
