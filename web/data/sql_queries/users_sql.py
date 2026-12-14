@@ -202,7 +202,7 @@ class UsersQueries:
                us.sub_plan_id, sp.title AS sub_plan_title, sp.is_active AS sub_plan_active
         FROM user_subs us
         JOIN sub_plans sp ON sp.id = us.sub_plan_id
-        JOIN pay_orders po ON po.id = us.order_id
+        LEFT JOIN pay_orders po ON po.id = us.order_id
         WHERE us.user_id = $1
         '''  # noqa: W291
 
@@ -364,7 +364,7 @@ class UsersQueries:
                     params.append(item.traffic_limit_day_mb)
                     param_idx += 1
 
-                if item.traffic_limit_mb is not None:
+                if item.traffic_limit_mb != 0:
                     updates.append(f'used_mb_limit = ${param_idx}')
                     params.append(item.traffic_limit_mb)
                     param_idx += 1

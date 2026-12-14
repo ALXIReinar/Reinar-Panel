@@ -61,7 +61,7 @@ class UserSubUpdItem(BaseModel):
     traffic_used_day_mb: int | None = None
     traffic_limit_day_mb: int | None = Field(0, ge=0)
     traffic_used_mb: int | None = None
-    traffic_limit_mb: int | None = Field(0, ge=0)
+    traffic_limit_mb: int | None = Field(0, ge=0, description='Пропуск или 0 сохраняет лимит, null снимает его')
     infinite_traffic: bool | None = None
     expire_date: datetime | None = None
     infinite_expire: bool | None = None

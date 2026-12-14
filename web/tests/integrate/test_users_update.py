@@ -185,6 +185,40 @@ class TestUpdateUserSubs:
             subs_count = await conn.fetchval("SELECT COUNT(*) FROM user_subs WHERE user_id = $1", user_id)
             assert subs_count == 2  # Было 1, стало 2
 
+        card = await client.get(f"/api/v1/private/users/{user_id}")
+        assert card.status_code == 200
+        subs = {s["user_sub_id"]: s for s in card.json()["subscriptions"]}
+        assert len(subs) == 2
+        manual = subs[data["added_subs_ids"][0]["user_sub_id"]]
+        assert manual["order_id"] is None
+        assert manual["sub_bought_at"] is None
+        paid = subs[user_with_subs["user_sub_id"]]
+        assert paid["order_id"] == user_with_subs["order_id"]
+        assert paid["sub_bought_at"] is not None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "changes, expected",
+        [
+            ({}, 500),
+            ({"traffic_limit_mb": 0}, 500),
+            ({"traffic_limit_mb": 700}, 700),
+            ({"traffic_limit_mb": None}, None),
+        ],
+    )
+    async def test_update_total_limit(self, client, user_with_subs, db_pool, changes, expected):
+        user_id = user_with_subs["user_id"]
+        sub_id = user_with_subs["user_sub_id"]
+        await db_pool.execute("UPDATE user_subs SET used_mb_limit = 500 WHERE id = $1", sub_id)
+        response = await client.put(
+            f"/api/v1/private/users/subs/{user_id}",
+            json={"user_subs_to_update": [{"user_sub_id": sub_id, "infinite_expire": True, **changes}]},
+        )
+        assert response.status_code == 200
+        assert await db_pool.fetchval("SELECT used_mb_limit FROM user_subs WHERE id = $1", sub_id) == expected
+        card = await client.get(f"/api/v1/private/users/{user_id}")
+        assert card.json()["subscriptions"][0]["traffic_limit_mb"] == expected
+
     @pytest.mark.asyncio
     async def test_add_subscription_without_flags_uses_defaults(self, client, user_with_subs, mock_arq, db_pool):
         """
