@@ -65,6 +65,21 @@ class AuthQueries:
         res = await self.conn.fetchrow(query, admin_id, user_agent)
         return res
 
+    async def is_session_active(self, admin_id: int, session_id: str) -> bool:
+        """Проверить, что сеанс владельца JWT ещё действует."""
+        query = """
+        SELECT EXISTS (
+            SELECT 1 FROM sessions_admins
+            WHERE admin_id = $1 AND session_id = $2 AND exp > now()
+        )
+        """
+        return await self.conn.fetchval(query, admin_id, session_id)
+
     async def session_termination(self, admin_id: int, session_id: str):
-        query = 'DELETE FROM sessions_admins WHERE admin_id = $1 AND session_id = $2 RETURNING session_id'
+        """Отозвать активный сеанс администратора и вернуть его идентификатор."""
+        query = """
+        DELETE FROM sessions_admins
+        WHERE admin_id = $1 AND session_id = $2 AND exp > now()
+        RETURNING session_id
+        """
         return await self.conn.fetchval(query, admin_id, session_id)

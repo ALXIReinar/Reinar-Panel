@@ -133,6 +133,17 @@ class AuthUXASGIMiddleware:
                 return
 
             scope['state']['new_a_t'] = new_token
+        else:
+            # При перевыпуске сеанс уже проверен в reissue_aT.
+            async with scope['app'].state.pg_pool.acquire() as conn:
+                active = await PgSql(conn).auth.is_session_active(int(access_token['sub']), access_token['s_id'])
+            if not active:
+                log_event("Сеанс завершён или истёк", request=request, level="WARNING")
+                response = JSONResponse(
+                    status_code=401, content={'success': False, 'message': 'Нужна повторная аутентификация'}
+                )
+                await response(scope, receive, send)
+                return
 
         scope['state']['admin_id'] = int(access_token['sub'])
         scope['state']['session_id'] = access_token['s_id']

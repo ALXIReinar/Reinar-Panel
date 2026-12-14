@@ -89,7 +89,9 @@ async def show_seances(request: Request, db: PgSqlDep, _: JWTCookieDep):
 @router.delete('/private/admins/seances/{session_id}', response_model=MessageResponse)
 async def revoke_session(session_id: str, request: Request, db: PgSqlDep, _: JWTCookieDep):
     if await db.auth.session_termination(request.state.admin_id, session_id) is None:
+        log_event("Активный сеанс не найден", request=request, level="WARNING")
         raise HTTPException(status_code=404, detail={'success': False, 'message': 'Сеанс не найден'})
+    log_event(f"Сеанс отозван | admin_id: \033[32m{request.state.admin_id}\033[0m", request=request)
     return {'success': True, 'message': 'Сеанс отозван'}
 
 
