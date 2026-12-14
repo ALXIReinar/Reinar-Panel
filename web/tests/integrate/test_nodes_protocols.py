@@ -3,6 +3,7 @@
 Тестируют CRUD операции с виртуальными нодами (протоколы на физических серверах)
 """
 
+import httpx
 import pytest
 
 from template_runner.client import TemplateClient
@@ -111,6 +112,13 @@ class TestGetVirtualNodeById:
         assert vnode["metrics_port"] == 9090
         assert vnode["proto_port"] == 8443
         assert vnode["config_path"] == "/etc/test-proto/config1.json"
+
+    @pytest.mark.asyncio
+    async def test_invalid_numeric_metrics_command(self, client, virtual_node_seed):
+        url = f"/api/v1/private/nodes/protocols/{virtual_node_seed['vnode_id_1']}"
+        transport = httpx.ASGITransport(app=client.app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            assert (await http.put(url, json={"metrics_command": 1.0})).status_code == 422
 
     @pytest.mark.asyncio
     async def test_vnode_metrics_command(self, client, virtual_node_seed):

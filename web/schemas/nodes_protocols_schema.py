@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, JsonValue, field_validator
 from pydantic_core.core_schema import ValidationInfo
@@ -39,9 +39,9 @@ class UpdateNodeProtoSchema(BaseModel):
         0, description='Команда перезагрузки ядра(для обновления массива пользователей для подключения к ядру)'
     )
 
-    metrics_command: int | str | None = Field(0, description='Команда сбора метрик')
+    metrics_command: Literal[0] | str | None = Field(0, description='Команда сбора метрик')
 
-    @field_validator('reload_core_command', 'metrics_command', mode='before')
+    @field_validator('reload_core_command', mode='before')
     @classmethod
     def reload_core_command_validate(cls, v, info: ValidationInfo):
         if isinstance(v, int) and v != 0:
