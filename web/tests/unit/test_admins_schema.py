@@ -10,7 +10,6 @@ from web.schemas.admins_schema import (
     AdminLogInSchema,
     AdminRegSchema,
     TokenPayloadSchema,
-    UpdatePasswSchema,
     ValidatePasswSchema,
 )
 
@@ -180,22 +179,6 @@ class TestTokenPayloadSchema:
         ip_45 = "2001:0db8:85a3:0000:0000:8a2e:0370:7334%eth00"  # Ровно 45 символов
         schema = TokenPayloadSchema(id=1, user_agent="Mozilla/5.0", ip=ip_45)
         assert len(schema.ip) == 45
-
-
-class TestUpdatePasswSchema:
-    """Тесты схемы обновления пароля"""
-
-    def test_valid_update_passw_schema(self):
-        """Валидные данные для обновления пароля"""
-        schema = UpdatePasswSchema(admin_id=1, passw="NewPass123!")
-        assert schema.admin_id == 1
-        assert schema.passw == "NewPass123!"
-
-    def test_update_passw_inherits_validation(self):
-        """UpdatePasswSchema наследует валидацию пароля"""
-        with pytest.raises(ValidationError) as exc_info:
-            UpdatePasswSchema(admin_id=1, passw="weak")
-        assert "String shorter 8 characters" in str(exc_info.value)
 
 
 class TestAdminLogInSchema:

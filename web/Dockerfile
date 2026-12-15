@@ -28,7 +28,7 @@ CMD ["python", "-m", "web.main"]
 
 FROM app AS with-template-client
 
-COPY --from=template_code /__init__.py /client.py /protocol.py /app/template_runner/
+COPY --from=template_code /__init__.py /client.py /protocol.py /link.py /app/template_runner/
 
 
 FROM with-template-client AS with-template-runner

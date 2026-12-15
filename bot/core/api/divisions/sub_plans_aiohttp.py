@@ -1,7 +1,8 @@
-from aiohttp import ClientSession  # noqa: I001
+from aiohttp import ClientSession
 
 from bot.core.api.base_aio_http_client import BaseAioHTTPClient
 from bot.core.utils.anything import SubServiceUris
+
 
 class SubPlansAioHttp(BaseAioHTTPClient):
     def __init__(self, aio_http_session: ClientSession):
@@ -17,7 +18,7 @@ class SubPlansAioHttp(BaseAioHTTPClient):
         ok, data = await self._request(
             "POST",
             SubServiceUris.get_payment_link,
-            json={'tg_id': tg_id, 'sub_plan_id': sub_plan_id, 'offer_id': offer_id, 'description': description}
+            json={'tg_id': tg_id, 'sub_plan_id': sub_plan_id, 'offer_id': offer_id, 'description': description},
         )
         if not ok:
             return False, data

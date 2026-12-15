@@ -1,8 +1,8 @@
 import orjson
 from flatten_json import flatten
-from jinja2 import Template
 
 from template_runner.client import TemplateClient
+from template_runner.link import render_link
 
 
 async def generate_config_link_from_raw_content(
@@ -37,6 +37,4 @@ async def generate_config_link_from_raw_content(
     # 2. Делаем все ключи плоскими (nested.key.path -> nested___key___path)
     flat_config = flatten(config_dict, separator='___')
 
-    template = Template(url_template)
-    config_link = template.render(flat_config)
-    return config_link
+    return render_link(url_template, flat_config)

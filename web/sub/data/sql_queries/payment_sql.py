@@ -2,7 +2,7 @@ import base64
 import secrets
 from uuid import uuid4
 
-from asyncpg import Connection, ForeignKeyViolationError
+from asyncpg import Connection
 
 from web.sub.anything import PayStatuses
 from web.sub.config_dir.config import env
@@ -12,26 +12,31 @@ class PaymentQueries:
     def __init__(self, conn: Connection):
         self.conn = conn
 
-    async def order_subscription(self, user_id: int, tg_id: int, sub_plan_id: int, offer_id: int):
-        query_tg_id2user_id = 'SELECT id FROM users WHERE tg_id = $1 AND is_deleted = false'
-        query = '''
-        WITH pay_meta AS (
-            SELECT infinite_expire, infinite_traffic, traffic_limit_mb, traffic_limit_day_mb, ttl_days, cost
-            FROM sub_plan_offers
-            WHERE sub_plan_id = $2 AND id = $3
-        )
-        INSERT INTO pay_orders (user_id, status, infinite_expire, infinite_traffic, traffic_limit_mb, traffic_limit_day_mb, ttl_days, cost) 
-        SELECT $1, $4, infinite_expire, infinite_traffic, traffic_limit_mb, traffic_limit_day_mb, ttl_days, cost
-        FROM pay_meta
+    async def order_subscription(self, tg_id: int, sub_plan_id: int, offer_id: int):
+        """Фиксируем покупателя и условия одним снимком, пока план и оффер доступны."""
+        query = """
+        INSERT INTO pay_orders (user_id, status, infinite_expire, infinite_traffic, traffic_limit_mb,
+                                traffic_limit_day_mb, ttl_days, cost, sub_plan_id, offer_id)
+        SELECT u.id, $4, o.infinite_expire, o.infinite_traffic, o.traffic_limit_mb,
+               o.traffic_limit_day_mb, o.ttl_days, o.cost, o.sub_plan_id, o.id
+        FROM sub_plan_offers o
+        JOIN sub_plans p ON p.id=o.sub_plan_id AND p.is_active AND NOT p.is_deleted
+        JOIN users u ON u.tg_id=$1 AND NOT u.is_deleted
+        WHERE o.sub_plan_id=$2 AND o.id=$3 AND o.is_active
+        FOR SHARE OF p, o, u
         RETURNING id, cost, user_id
-        '''  # noqa: W291
-        try:
-            if not user_id:
-                user_id = await self.conn.fetchval(query_tg_id2user_id, tg_id)
+        """
+        return await self.conn.fetchrow(query, tg_id, sub_plan_id, offer_id, PayStatuses.pending)
 
-            return await self.conn.fetchrow(query, user_id, sub_plan_id, offer_id, PayStatuses.pending)
-        except ForeignKeyViolationError:
-            return None
+    async def lock_order(self, order_id: int):
+        """Сериализуем уведомления об одном заказе до окончания транзакции outbox."""
+        return await self.conn.fetchrow(
+            """
+            SELECT status, user_id, cost, sub_plan_id, offer_id, ttl_days, infinite_expire
+            FROM pay_orders WHERE id=$1 FOR UPDATE
+        """,
+            order_id,
+        )
 
     async def activate_subscription(self, order_id: int, user_id: int, sub_plan_id: int, offer_id: int):
         """
@@ -46,7 +51,9 @@ class PaymentQueries:
         query = """
         WITH updated_order AS (
             -- 1. Обновляем статус заказа
-            UPDATE pay_orders SET status = $7 WHERE id = $1
+            UPDATE pay_orders SET status=$7
+            WHERE id=$1 AND status=$8 AND user_id=$2 AND sub_plan_id=$5 AND offer_id=$6
+            RETURNING *
         ),
         inp AS (
             -- 2. Входные переменные
@@ -66,13 +73,13 @@ class PaymentQueries:
         SELECT 
             inp.order_id, inp.user_id, inp.uuid, inp.b64_id, inp.sub_plan_id, inp.is_active,
             -- При ВСТАВКЕ (первая покупка): если infinite_expire, то дата не важна (или ставим NULL / +ttl)
-            NOW() + (spo.ttl_days * INTERVAL '1 day'),
+            CASE WHEN NOT spo.infinite_expire THEN NOW() + (spo.ttl_days * INTERVAL '1 day') END,
             spo.infinite_expire, 
             spo.infinite_traffic, 
             spo.traffic_limit_day_mb, 
             spo.traffic_limit_mb
         FROM inp
-        JOIN sub_plan_offers spo ON spo.sub_plan_id = inp.sub_plan_id AND spo.sub_plan_id = $5 AND spo.id = $6
+        JOIN updated_order spo ON spo.id = inp.order_id
         
         ON CONFLICT (user_id, sub_plan_id) 
         DO UPDATE SET 
@@ -119,5 +126,13 @@ class PaymentQueries:
         uuid = str(uuid4())
         b64_id = base64.urlsafe_b64encode(secrets.token_bytes(env.sub_link_bytes)).decode('utf-8').rstrip('=')
         return await self.conn.fetchrow(
-            query, order_id, user_id, uuid, b64_id, sub_plan_id, offer_id, PayStatuses.success
+            query,
+            order_id,
+            user_id,
+            uuid,
+            b64_id,
+            sub_plan_id,
+            offer_id,
+            PayStatuses.success,
+            PayStatuses.pending,
         )

@@ -464,12 +464,14 @@ class TestDeleteSubPlan:
 
         # Проверяем что план действительно удалён
         async with db_pool.acquire() as conn:
-            exists = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM sub_plans WHERE id = $1)", plan_id)
+            exists = await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM sub_plans WHERE id = $1 AND NOT is_deleted)", plan_id
+            )
             assert exists is False
 
     @pytest.mark.asyncio
-    async def test_delete_plan_cascade(self, client, sub_plan_seed, virtual_node_seed, db_pool):
-        """CASCADE удаление связей в vnodes_sub_plans"""
+    async def test_delete_plan_keeps_links(self, client, sub_plan_seed, virtual_node_seed, db_pool):
+        """Сохранение связей в vnodes_sub_plans"""
         plan_id = sub_plan_seed["plan_id_1"]
         vnode_id = virtual_node_seed["vnode_id_1"]
 
@@ -492,12 +494,12 @@ class TestDeleteSubPlan:
         response = await client.delete(f"/api/v1/private/subscriptions/plans/{plan_id}")
         assert response.status_code == 200
 
-        # Проверяем что связь тоже удалилась (CASCADE)
+        # Проверяем что связь сохранилась для действующих подписок
         async with db_pool.acquire() as conn:
             link_exists_after = await conn.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM vnodes_sub_plans WHERE id = $1)", link_id
             )
-            assert link_exists_after is False
+            assert link_exists_after is True
 
 
 class TestGetAllSubPlans:
@@ -640,3 +642,28 @@ class TestGetSubPlanById:
         assert response.status_code == 404
         data = response.json()
         assert data["detail"] == "Группа подписок не найдена"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('active', [True, False])
+async def test_archive_plan(client, db_pool, sub_plan_seed, active):
+    import asyncpg
+
+    pid = sub_plan_seed['plan_id_1']
+    url = f'{PLANS}/{pid}'
+    title = await db_pool.fetchval(
+        'UPDATE sub_plans SET is_active=$2, position=401 WHERE id=$1 RETURNING title', pid, active
+    )
+    for _ in range(2):
+        assert (await client.delete(url)).json() == {'success': True, 'message': 'Группа подписок удалена'}
+    assert await db_pool.fetchval('SELECT count(*) FROM sub_plan_offers WHERE sub_plan_id=$1', pid) > 0
+    assert await db_pool.fetchval('SELECT is_active FROM sub_plans WHERE id=$1 AND is_deleted', pid) is active
+    assert (await client.get(url)).status_code == 404
+    assert (await client.put(url, json={'title': 'Скрытый'})).status_code == 404
+    assert (await client.post(f'{url}/offers', json={'ttl_days': 1, 'cost': 10})).status_code == 404
+    assert (await client.put(f'{url}/locations', json={'add_vnodes': [1], 'remove_vnodes': []})).status_code == 404
+    assert (await client.delete(f"{url}/offers/{sub_plan_seed['offer_id_1']}")).status_code == 404
+    assert all(p['id'] != pid for p in (await client.get(f'{PLANS}/all')).json()['plans'])
+    await db_pool.execute('INSERT INTO sub_plans(title, position, is_active) VALUES ($1,401,true)', title)
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await db_pool.execute('UPDATE sub_plans SET is_deleted=false WHERE id=$1', pid)

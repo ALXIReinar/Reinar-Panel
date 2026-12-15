@@ -1,0 +1,67 @@
+import os
+import subprocess
+import sys
+from uuid import uuid4
+
+import asyncpg
+import pytest
+
+from web.config_dir.config import env
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('upgrade', [False, True])
+async def test_review_migration(upgrade):
+    assert env.pg_db.startswith('test_')
+    name = 'test_upgrade_' + uuid4().hex
+    params = dict(user=env.pg_admin, password=env.pg_admin_password, host=env.pg_host, port=env.pg_port)
+    admin = await asyncpg.connect(**params, database=env.pg_db)
+
+    def migrate(revision):
+        subprocess.run(
+            [sys.executable, '-m', 'alembic', '-c', 'web/alembic.ini', 'upgrade', revision],
+            env=dict(
+                os.environ,
+                PG_DB=name,
+                PG_ADMIN=env.pg_admin,
+                PG_ADMIN_PASSWORD=env.pg_admin_password,
+                PG_PORT=str(env.pg_port),
+                PG_HOST=env.pg_host,
+            ),
+            check=True,
+        )
+
+    await admin.execute(f'CREATE DATABASE {name}')
+    try:
+        db = await asyncpg.connect(**params, database=name)
+        try:
+            if upgrade:
+                migrate('0d7a8f423c15')
+                await db.execute("INSERT INTO online_statuses (title) VALUES ('offline')")
+                await db.execute("INSERT INTO users (tg_id) VALUES (1001)")
+                await db.execute("""INSERT INTO pay_orders(user_id,status,cost,infinite_expire,infinite_traffic)
+                                   SELECT id,NULL,555,false,false FROM users""")
+                with pytest.raises(subprocess.CalledProcessError):
+                    migrate('head')
+                assert await db.fetchval('SELECT cost FROM pay_orders') == 555
+                migrate('73a08e55c204')
+                # Сверенные идентификаторы известны только в этой фикстуре.
+                await db.execute('UPDATE pay_orders SET sub_plan_id=24, offer_id=42')
+            migrate('head')
+            assert await db.fetchval('SELECT version_num FROM alembic_version') == 'cf5410ae9281'
+            assert not await db.fetch('SELECT metrics_ack FROM nodes_protocols')
+            fields = await db.fetch("""SELECT column_name, is_nullable FROM information_schema.columns
+                WHERE table_name='pay_orders' AND column_name IN ('sub_plan_id','offer_id','payment_token_hash')""")
+            assert dict(fields) == {'sub_plan_id': 'NO', 'offer_id': 'NO'}
+            keys = await db.fetch("""SELECT conname, confdeltype::text FROM pg_constraint
+                WHERE conname IN ('user_subs_order_id_fkey','user_subs_sub_plan_id_fkey')""")
+            assert dict(keys) == {'user_subs_order_id_fkey': 'r', 'user_subs_sub_plan_id_fkey': 'r'}
+            assert not await db.fetchval("""SELECT count(*) FROM pg_constraint
+                WHERE conrelid='pay_orders'::regclass AND confrelid IN ('sub_plans'::regclass, 'sub_plan_offers'::regclass)""")
+            if upgrade:
+                assert tuple(await db.fetchrow('SELECT cost,sub_plan_id,offer_id FROM pay_orders')) == (555, 24, 42)
+        finally:
+            await db.close()
+    finally:
+        await admin.execute(f'DROP DATABASE {name}')
+        await admin.close()

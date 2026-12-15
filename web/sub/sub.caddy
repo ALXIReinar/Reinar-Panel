@@ -38,7 +38,7 @@
     }
 
     # 1.2 Маршрут для Робокассы. У каждой платёжной системы - отдельный. Разные R/S
-    handle /api/v1/robokassa/* {
+    handle /api/v1/robokassa/webhook {
         rate_limit {
             zone robokassa_zone {
                 key {http.request.remote_ip}
@@ -53,6 +53,7 @@
             header_up X-Forwarded-Proto {scheme}
         }
     }
+
 
 
     # 2. Раздача фронтенда (SPA)

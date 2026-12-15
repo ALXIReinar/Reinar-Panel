@@ -39,8 +39,8 @@ async def user_with_subs(db_pool, sub_plan_seed, virtual_node_seed):
         # Создаём pay_order
         order_id = await conn.fetchval(
             """
-            INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
-            VALUES ($1, 2, NOW(), false, false, 500)
+            INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
+            VALUES (1, 1, $1, 2, NOW(), false, false, 500)
             RETURNING id
             """,
             user_id,
@@ -368,7 +368,7 @@ class TestUpdateUserSubs:
         # Создаём вторую подписку для update
         async with db_pool.acquire() as conn:
             order_id_2 = await conn.fetchval(
-                "INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES ($1, 2, NOW(), false, false, 0) RETURNING id",
+                "INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES (1, 1, $1, 2, NOW(), false, false, 0) RETURNING id",
                 user_id,
             )
             user_sub_id_2 = await conn.fetchval(

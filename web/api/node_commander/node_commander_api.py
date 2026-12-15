@@ -179,7 +179,7 @@ async def config_file_write(
     body: WriteConfigSchema, request: Request, db: PgSqlDep, aio_http: NodeExecAiohttpDep, _: JWTCookieDep
 ):
     """
-    Рендеринг через Jinja2. При подстановке конфиг-файла в шаблон-ссылку бракованные ключи(опечатка/не существует) БУДУТ ПРОИГНОРИРОВАНЫ
+    Подстановка {{ключ}}. При подстановке конфиг-файла в шаблон-ссылку бракованные ключи(опечатка/не существует) БУДУТ ПРОИГНОРИРОВАНЫ
 
     Касаемо шаблонов. Всё больше поводов сделать систему шаблонов такой, что
     пока шаблон не пройдёт системные проверки, он не будет допущен в прод(его не будет в выпадашке при настройке протоколов)
@@ -223,6 +223,15 @@ async def config_file_write(
         }
         "Успешная запись вернёт обновлённую конфиг ссылку"
         async with aio_http.post(url, json=json_body) as resp:
+            if resp.status == 422:
+                log_event('Нода отклонила шаблон при записи конфига', request=request, level='WARNING')
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        'success': False,
+                        'message': 'Нода отклонила URL-шаблон. Проверьте подстановки и длину ссылки.',
+                    },
+                )
             resp.raise_for_status()
             resp_json = await resp.json()
             new_config_link = resp_json['config_link']
@@ -230,7 +239,7 @@ async def config_file_write(
         "Сохраняем новую конфиг-ссылку"
         await db.nodes_protocols.update_config_link(body.node_proto_id, new_config_link)
         log_event(
-            f'Нода записала конфиг-файл. Итого ссылка после Jinja2 | node_proto_id: \033[32m{body.node_proto_id}\033[0m; sub_ready_link: \033[35m{new_config_link}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            f'Нода записала конфиг-файл | node_proto_id: \033[32m{body.node_proto_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
             request=request,
         )
 

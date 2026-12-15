@@ -16,6 +16,7 @@ from node_client.schemas.node_config_schema import (
 )
 from node_client.utils.logger_config import log_event
 from node_client.utils.tmp_url_render import generate_link_from_json
+from template_runner.link import LinkTemplateError
 
 router = APIRouter(prefix='/node/config', tags=['Config'])
 
@@ -108,7 +109,11 @@ async def write_config(body: ConfigWriteSchema, buffer: CoreBuffersDep, request:
                         users_list = flatten_key2value(old_file_json, cursor)
                         flatten_key2value(new_file_json, cursor, new_last_obj=users_list, replace_last_obj=True)
 
-            _, config_link = generate_link_from_json(body.tmp_link, new_file_json)
+            try:
+                _, config_link = generate_link_from_json(body.tmp_link, new_file_json)
+            except LinkTemplateError as exc:
+                log_event('Отклонён URL-шаблон', request=request, level='WARNING')
+                return JSONResponse(status_code=422, content={'success': False, 'message': str(exc)})
 
             if file_existed:
                 backup_path = await create_backup(str(file_path))

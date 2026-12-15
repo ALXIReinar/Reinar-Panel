@@ -1348,6 +1348,13 @@ async def test_update_template_uses_effective_sub_library_policy(
                 },
             )
             assert resp_sub_sock_denied.status_code == 422, resp_sub_sock_denied.text
+            # Оба временных клиента закрыты, общий клиент web остаётся рабочим.
+            import asyncio
+
+            if sub_server.connections:
+                _, pending = await asyncio.wait(tuple(sub_server.connections), timeout=2)
+                assert not pending
+            assert 'decimal' in await custom_client.allowed_packages(deadline_seconds=2)
         finally:
             sub_listener.close()
             await sub_server.aclose()
@@ -1382,7 +1389,7 @@ async def test_update_template_accepts_json_prepare_sub_before_first_location_an
     client, proto_template_seed, monkeypatch
 ):
     """Новый шаблон без локаций с orjson.loads(config_link) не падает на фиктивной VLESS-ссылке и поддерживает test_config_link."""
-    from web.api import templates_api
+    from web.api.templates import templates_api
 
     logged_messages: list[str] = []
     original_log_event = templates_api.log_event

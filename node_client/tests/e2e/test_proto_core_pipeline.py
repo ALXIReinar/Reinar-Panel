@@ -320,7 +320,7 @@ async def test_add_user_without_api_script_only_file(e2e_client, e2e_config_path
 @pytest.mark.db
 @pytest.mark.slow
 async def test_delete_user_without_api_script_only_file(
-    e2e_client, e2e_config_path, e2e_buffer, get_script_from_template
+    e2e_client, e2e_config_path, e2e_buffer, get_script_from_template, monkeypatch
 ):
     """
     E2E: Удаление пользователя БЕЗ API-скрипта
@@ -343,10 +343,18 @@ async def test_delete_user_without_api_script_only_file(
     add_request = create_e2e_request_body(
         node_proto_id=1, users=[test_user], action="add", core_port=10085, custom_params={}
     )
+    written = asyncio.Event()
+    write = e2e_buffer._write_node_to_disk
+
+    async def notify_write(node_id):
+        await write(node_id)
+        written.set()
+
+    monkeypatch.setattr(e2e_buffer, '_write_node_to_disk', notify_write)
     response = await e2e_client.put("/api/v1/server/proto_core/user/bulk/action", json=add_request)
     assert response.status_code == 200
-    # Ждём записи
-    await asyncio.sleep(0.5)
+    await asyncio.wait_for(written.wait(), 5)
+    written.clear()
     # Проверяем что пользователь добавлен в буфер
     assert "e2e-delete-uuid" in e2e_buffer.buffer_storage[1]
     # Мокируем команду перезагрузки
@@ -363,8 +371,7 @@ async def test_delete_user_without_api_script_only_file(
         data = response.json()
         assert data['success'] is True
         assert data['hot_reload'] is False
-        # Ждём записи
-        await asyncio.sleep(0.5)
+        await asyncio.wait_for(written.wait(), 5)
         # Проверяем что пользователя нет в буфере (по user_uuid)
         assert "e2e-delete-uuid" not in e2e_buffer.buffer_storage[1]
         # Читаем файл и проверяем отсутствие пользователя
@@ -695,7 +702,7 @@ async def test_e2e_add_user_with_hot_reload_and_verify_metrics(
     await asyncio.sleep(0.5)
     # 2. Получаем метрики через /node/metrics: скрипты сбора и парсинга взяты из метаданных ноды
     metrics_request = {"node_proto_id": 1, "metrics_port": core_port}
-    metrics_response = await e2e_client.post("/api/v1/server/node/metrics", json=metrics_request)
+    metrics_response = await e2e_client.post("/api/v1/server/node/metrics/v2", json=metrics_request)
     assert metrics_response.status_code == 200
     metrics_data = metrics_response.json()
     assert metrics_data['source'] == 'api'

@@ -22,7 +22,7 @@ from web.schemas.node_schema import (
     StartupResponse,
 )
 from web.api.nodes.handlers import push_reinit
-from web.utils.anything import NodeUris
+from web.utils.anything import AgentPeerDep, NodeUris
 from web.utils.logger_config import log_event
 
 
@@ -279,6 +279,7 @@ async def reinit_vnodes_api(
     summary="Выдача служебных данных виртуальных нод для нод-клиента",
 )
 async def get_node_startup_data(
+    peer: AgentPeerDep,
     node_title: str,
     body: StartupRequest,
     db: PgSqlDep,
@@ -287,7 +288,7 @@ async def get_node_startup_data(
     """
     Выдача служебных данных виртуальных нод физической ноды при инициализации нод-клиента.
     """
-    startup_data = await db.nodes.get_startup_data(node_title, body.node_proto_ids)
+    startup_data = await db.nodes.get_startup_data(node_title, body.node_proto_ids, peer)
     if startup_data is None:
         log_event(
             f'Физическая нода не найдена при запросе startup | node_title: \033[31m{node_title}\033[0m',

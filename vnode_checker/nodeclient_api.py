@@ -1,7 +1,7 @@
 from vnode_checker.panel_api import Http
 
 REINIT = "/api/v1/server/node/reinit"
-METRICS = "/api/v1/server/node/metrics"
+METRICS = "/api/v1/server/node/metrics/v2"
 
 
 class NodeClient:

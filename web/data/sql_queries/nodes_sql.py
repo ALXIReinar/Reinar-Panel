@@ -122,10 +122,10 @@ class NodesQueries:
         """
         return [row['id'] for row in await self.conn.fetch(query, node_id, node_proto_ids)]
 
-    async def get_startup_data(self, node_title: str, node_proto_ids: list[int] | None = None) -> dict | None:
+    async def get_startup_data(self, node_title: str, node_proto_ids: list[int] | None, peer: str) -> dict | None:
         """Получить служебные данные виртуальных нод физической ноды для инициализации нод-клиента."""
         # 1. Проверяем существование физической ноды
-        node = await self.conn.fetchrow("SELECT id FROM nodes WHERE title = $1", node_title)
+        node = await self.conn.fetchrow("SELECT id FROM nodes WHERE title = $1 AND private_ip = $2", node_title, peer)
         if not node:
             return None
 
@@ -163,6 +163,7 @@ class NodesQueries:
         JOIN proto_templates pt ON pt.id = np.tmp_id
         LEFT JOIN pre_agg_user_injectors aui ON aui.tmp_id = pt.id
         WHERE n.title = $1
+          AND n.private_ip = $3 AND n.id = $4
           AND np.reg_status = 2
           -- Без пути к конфигу ноду не обслужить: такая нода уходит в missing, а не роняет ответ всей физической ноде
           AND np.config_path IS NOT NULL
@@ -170,7 +171,7 @@ class NodesQueries:
         ORDER BY np.id ASC
         """
         filter_ids = node_proto_ids if node_proto_ids else None
-        rows = await self.conn.fetch(query, node_title, filter_ids)
+        rows = await self.conn.fetch(query, node_title, filter_ids, peer, node['id'])
 
         found_ids = set(row["node_proto_id"] for row in rows)
         requested_ids = list(dict.fromkeys(node_proto_ids or []))

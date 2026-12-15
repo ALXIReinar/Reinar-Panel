@@ -4,6 +4,7 @@ from ipaddress import IPv4Network, IPv6Network, ip_address
 from typing import Annotated, Any
 
 from asyncpg import Record
+from fastapi import Depends, HTTPException
 from pydantic import BeforeValidator
 from starlette.requests import Request
 from starlette.types import Scope
@@ -14,7 +15,7 @@ from web.config_dir.config import env
 @dataclass
 class NodeUris:
     exec_cmd: str = '/api/v1/server/node/execute'
-    get_metrics: str = '/api/v1/server/node/metrics'
+    get_metrics: str = '/api/v1/server/node/metrics/v2'
     get_config_file: str = '/api/v1/server/node/config/read'
     write_config_file: str = '/api/v1/server/node/config/write'
     ping: str = '/api/v1/server/node/ping'
@@ -106,6 +107,20 @@ def ip_in_networks(ip: str, networks: list[IPv4Network | IPv6Network]) -> bool:
     except ValueError:
         return False
     return any(address in network for network in networks)
+
+
+def agent_peer(request: Request) -> str:
+    """Доверяем только прямому адресу WG. Владелец записи проверяется в SQL."""
+    if (
+        not request.client
+        or not ip_in_networks(request.client.host, env.nodes_private_network)
+        or any(h in ('forwarded', 'x-real-ip') or h.startswith('x-forwarded-') for h in request.headers)
+    ):
+        raise HTTPException(status_code=401, detail={'success': False, 'message': 'Требуется прямое подключение ноды'})
+    return request.client.host
+
+
+AgentPeerDep = Annotated[str, Depends(agent_peer)]
 
 
 def hide_log_param(param, start=3, end=8):

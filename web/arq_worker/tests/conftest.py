@@ -663,12 +663,12 @@ async def arq_test_seed(db_pool, db_seed):
         pay_order1_1 = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 3, 
+            SELECT sub_plan_id, id, $1, 3,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -682,12 +682,12 @@ async def arq_test_seed(db_pool, db_seed):
         pay_order1_2 = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 3, 
+            SELECT sub_plan_id, id, $1, 3,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -748,12 +748,12 @@ async def arq_test_seed(db_pool, db_seed):
             pay_order = await conn.fetchval(
                 """
                 INSERT INTO pay_orders (
-                    user_id, status, 
+                    sub_plan_id, offer_id, user_id, status,
                     infinite_expire, infinite_traffic, 
                     traffic_limit_mb, traffic_limit_day_mb, 
                     ttl_days, cost
                 )
-                SELECT $1, 3, 
+                SELECT sub_plan_id, id, $1, 3,
                     infinite_expire, infinite_traffic,
                     traffic_limit_mb, traffic_limit_day_mb,
                     ttl_days, cost
@@ -796,12 +796,12 @@ async def arq_test_seed(db_pool, db_seed):
         pay_order3_1 = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 3, 
+            SELECT sub_plan_id, id, $1, 3,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -831,12 +831,12 @@ async def arq_test_seed(db_pool, db_seed):
         pay_order3_2 = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 3, 
+            SELECT sub_plan_id, id, $1, 3,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -867,12 +867,12 @@ async def arq_test_seed(db_pool, db_seed):
         pay_order3_active = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -912,12 +912,12 @@ async def arq_test_seed(db_pool, db_seed):
         pay_order4_active = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1127,12 +1127,12 @@ async def traffic_reset_seed(db_pool, arq_test_seed):
         pay_order_a = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1172,12 +1172,12 @@ async def traffic_reset_seed(db_pool, arq_test_seed):
         pay_order_b = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1217,12 +1217,12 @@ async def traffic_reset_seed(db_pool, arq_test_seed):
         pay_order_c = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1262,12 +1262,12 @@ async def traffic_reset_seed(db_pool, arq_test_seed):
         pay_order_d = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 3, 
+            SELECT sub_plan_id, id, $1, 3,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1307,12 +1307,12 @@ async def traffic_reset_seed(db_pool, arq_test_seed):
         pay_order_e = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1352,12 +1352,12 @@ async def traffic_reset_seed(db_pool, arq_test_seed):
         pay_order_f = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1472,12 +1472,12 @@ async def outbox_cleaner_seed(db_pool, arq_test_seed):
         pay_order_a = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1528,12 +1528,12 @@ async def outbox_cleaner_seed(db_pool, arq_test_seed):
         pay_order_b = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1584,12 +1584,12 @@ async def outbox_cleaner_seed(db_pool, arq_test_seed):
         pay_order_c = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1640,12 +1640,12 @@ async def outbox_cleaner_seed(db_pool, arq_test_seed):
         pay_order_d = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1696,12 +1696,12 @@ async def outbox_cleaner_seed(db_pool, arq_test_seed):
         pay_order_e = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 3, 
+            SELECT sub_plan_id, id, $1, 3,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1863,12 +1863,12 @@ def prepare_sub(user_uuid, config_link):
         pay_order_a = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1906,12 +1906,12 @@ def prepare_sub(user_uuid, config_link):
         pay_order_b = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1949,12 +1949,12 @@ def prepare_sub(user_uuid, config_link):
         pay_order_c = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 3, 
+            SELECT sub_plan_id, id, $1, 3,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -1992,12 +1992,12 @@ def prepare_sub(user_uuid, config_link):
         pay_order_d = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 3, 
+            SELECT sub_plan_id, id, $1, 3,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2035,12 +2035,12 @@ def prepare_sub(user_uuid, config_link):
         pay_order_e = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2251,12 +2251,12 @@ async def metrics_collector_seed(db_pool, arq_test_seed, real_parser_scripts):
         pay_order_a = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2294,12 +2294,12 @@ async def metrics_collector_seed(db_pool, arq_test_seed, real_parser_scripts):
         pay_order_b = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2337,12 +2337,12 @@ async def metrics_collector_seed(db_pool, arq_test_seed, real_parser_scripts):
         pay_order_c = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 3, 
+            SELECT sub_plan_id, id, $1, 3,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2380,12 +2380,12 @@ async def metrics_collector_seed(db_pool, arq_test_seed, real_parser_scripts):
         pay_order_d = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2423,12 +2423,12 @@ async def metrics_collector_seed(db_pool, arq_test_seed, real_parser_scripts):
         pay_order_e = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2466,12 +2466,12 @@ async def metrics_collector_seed(db_pool, arq_test_seed, real_parser_scripts):
         pay_order_f = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2509,12 +2509,12 @@ async def metrics_collector_seed(db_pool, arq_test_seed, real_parser_scripts):
         pay_order_g = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 3, 
+            SELECT sub_plan_id, id, $1, 3,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2644,12 +2644,12 @@ async def revoke_seed(db_pool, arq_test_seed):
         pay_order_a = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2687,12 +2687,12 @@ async def revoke_seed(db_pool, arq_test_seed):
         pay_order_b = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2730,12 +2730,12 @@ async def revoke_seed(db_pool, arq_test_seed):
         pay_order_c = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 3, 
+            SELECT sub_plan_id, id, $1, 3,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2773,12 +2773,12 @@ async def revoke_seed(db_pool, arq_test_seed):
         pay_order_d = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2816,12 +2816,12 @@ async def revoke_seed(db_pool, arq_test_seed):
         pay_order_e = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -2976,12 +2976,12 @@ async def infinite_flags_test_seed(db_pool, arq_test_seed):
         pay_order_inf_traffic = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -3021,12 +3021,12 @@ async def infinite_flags_test_seed(db_pool, arq_test_seed):
         pay_order_inf_expire = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -3066,12 +3066,12 @@ async def infinite_flags_test_seed(db_pool, arq_test_seed):
         pay_order_unlimited = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -3111,12 +3111,12 @@ async def infinite_flags_test_seed(db_pool, arq_test_seed):
         pay_order_limited = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status, 
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic, 
                 traffic_limit_mb, traffic_limit_day_mb, 
                 ttl_days, cost
             )
-            SELECT $1, 2, 
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -3197,12 +3197,12 @@ async def tg_routing_seed(db_pool, db_seed, arq_test_seed):
         pay_order1 = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status,
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
             )
-            SELECT $1, 2,
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -3432,12 +3432,12 @@ async def pointed_bulk_seed(db_pool, db_seed):
         pay_order3 = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status,
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
             )
-            SELECT $1, 2,
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -3490,12 +3490,12 @@ async def pointed_bulk_seed(db_pool, db_seed):
         pay_order4 = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status,
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
             )
-            SELECT $1, 2,
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -3548,12 +3548,12 @@ async def pointed_bulk_seed(db_pool, db_seed):
         pay_order5 = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status,
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
             )
-            SELECT $1, 2,
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -3606,12 +3606,12 @@ async def pointed_bulk_seed(db_pool, db_seed):
         pay_order6 = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status,
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
             )
-            SELECT $1, 2,
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -3665,12 +3665,12 @@ async def pointed_bulk_seed(db_pool, db_seed):
         pay_order8 = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status,
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
             )
-            SELECT $1, 2,
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -3722,12 +3722,12 @@ async def pointed_bulk_seed(db_pool, db_seed):
         pay_order9 = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status,
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
             )
-            SELECT $1, 2,
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
@@ -3779,12 +3779,12 @@ async def pointed_bulk_seed(db_pool, db_seed):
         pay_order10 = await conn.fetchval(
             """
             INSERT INTO pay_orders (
-                user_id, status,
+                sub_plan_id, offer_id, user_id, status,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost
             )
-            SELECT $1, 2,
+            SELECT sub_plan_id, id, $1, 2,
                 infinite_expire, infinite_traffic,
                 traffic_limit_mb, traffic_limit_day_mb,
                 ttl_days, cost

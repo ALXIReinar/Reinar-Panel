@@ -43,7 +43,7 @@ TEMPLATE_INSTALL="$INSTALL_BASE/template_runner"
 
 # Проверка наличия необходимых файлов
 echo -e "\n${YELLOW}Проверка исходных файлов...${NC}"
-REQUIRED_FILES=("docker-compose.admin.yml" "Dockerfile" "requirements.txt" "main.py")
+REQUIRED_FILES=("docker-compose.admin.yml" "Dockerfile" "requirements.txt" "main.py" "scripts/create_admin.py")
 REQUIRED_DIRS=("api" "config_dir" "data" "schemas" "utils")
 
 for file in "${REQUIRED_FILES[@]}"; do
@@ -624,6 +624,8 @@ echo ""
 
 echo -e "${YELLOW}Управление сервисами:${NC}"
 echo -e "  Перейти в директорию: ${BLUE}cd $INSTALL_DIR${NC}"
+echo "  Создать администратора: docker compose -f docker-compose.admin.yml exec web-service python -m web.scripts.create_admin create"
+echo "  Сменить пароль: docker compose -f docker-compose.admin.yml exec web-service python -m web.scripts.create_admin reset"
 echo -e "  Статус:      ${BLUE}docker compose -f docker-compose.admin.yml ps${NC}"
 echo -e "  Остановка:   ${BLUE}docker compose -f docker-compose.admin.yml down${NC}"
 echo -e "  Запуск:      ${BLUE}docker compose -f docker-compose.admin.yml up -d${NC}"

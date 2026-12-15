@@ -267,8 +267,13 @@ def template_runner_socket(tmp_path_factory):
             proc.wait(timeout=5)
 
 
+@pytest.fixture
+def client_peer():
+    return '127.0.0.1'
+
+
 @pytest.fixture(scope="function")
-async def client(test_app, db_pool, db_seed, template_runner_socket):
+async def client(test_app, db_pool, db_seed, template_runner_socket, client_peer):
     """
     HTTP клиент для тестирования API (создаётся для каждого теста).
 
@@ -299,10 +304,13 @@ async def client(test_app, db_pool, db_seed, template_runner_socket):
 
         # Настраиваем dependency overrides
         test_app.dependency_overrides.clear()
+        from web.config_dir.config import get_template_client
+
+        test_app.dependency_overrides[get_template_client] = lambda: test_app.state.template_runner
         test_app.dependency_overrides[JWTCookieDep] = lambda: None
 
         # Создаём HTTP клиент
-        transport = httpx.ASGITransport(app=test_app)
+        transport = httpx.ASGITransport(app=test_app, client=(client_peer, 5555))
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
             ac.app = test_app
             yield ac

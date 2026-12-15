@@ -61,6 +61,8 @@ async def create_offer(plan_id: int, body: OfferCreate, request: Request, db: Pg
     """Создание ценового предложения тарифа."""
     try:
         offer_id = await db.sub_plans.create_offer(plan_id, body)
+        if offer_id is None:
+            raise _plan_error(request, 404, "Группа подписок не найдена")
     except ForeignKeyViolationError as exc:
         raise _plan_error(request, 404, 'Группа подписок не найдена') from exc
     except UniqueViolationError as exc:
@@ -75,7 +77,7 @@ async def create_offer(plan_id: int, body: OfferCreate, request: Request, db: Pg
 
 @router.delete('/{plan_id}/offers/{offer_id}', response_model=OfferDeleted)
 async def delete_offer(plan_id: int, offer_id: int, request: Request, db: PgSqlDep, _: JWTCookieDep):
-    """Удаление предложения тарифа. Для активации ранее созданного заказа нужен исходный оффер."""
+    """Удаление предложения тарифа. Условия принятых заказов остаются в pay_orders."""
     try:
         deleted = await db.sub_plans.delete_offer(plan_id, offer_id)
     except ForeignKeyViolationError as exc:
@@ -119,7 +121,7 @@ async def update_sub_plan(plan_id: int, body: SubPlanUpdateSchema, request: Requ
 
 @router.delete('/{plan_id}', response_model=MessageResponse)
 async def delete_sub_plan(plan_id: int, request: Request, db: PgSqlDep, _: JWTCookieDep):
-    """Удаление группы подписок (CASCADE удалит связи)"""
+    """Удаление группы подписок с сохранением связей"""
     log_event(
         f'Удаление группы подписок | plan_id: \033[35m{plan_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
         request=request,
@@ -180,7 +182,10 @@ async def edit_vnodes_loadout(
     2. В фон летят айди-метки
     3. В фоне всё распихивается как надо
     """
-    attached, detached = await db.sub_plans.edit_vnodes_set(plan_id, body.add_vnodes, body.remove_vnodes)
+    changes = await db.sub_plans.edit_vnodes_set(plan_id, body.add_vnodes, body.remove_vnodes)
+    if changes is None:
+        raise _plan_error(request, 404, 'Группа подписок не найдена')
+    attached, detached = changes
     add_job, del_job = None, None
 
     # Редачим связки локаций(виртуальные ноды) с тарифным планом

@@ -66,7 +66,7 @@ class NodeUris:
         '/api/v1/server/proto_core/user/bulk/action'  # Experimental. Ещё не добавлено  на нод клиент
     )
 
-    get_metrics: str = '/api/v1/server/node/metrics'
+    get_metrics: str = '/api/v1/server/node/metrics/v2'
     reinit: str = '/api/v1/server/node/reinit'
 
 

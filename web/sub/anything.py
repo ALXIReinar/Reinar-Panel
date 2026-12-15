@@ -25,13 +25,6 @@ class PayStatuses:
 
 
 @dataclass
-class Constants:
-    @staticmethod
-    def payment_robo_lock(csrf_token: str):
-        return f'pay_lock:robo:{csrf_token}'
-
-
-@dataclass
 class DeleteReasons:
     sub_revoke: str = 'sub_revoke'
     admin_bulk_delete: str = 'admin_bulk_delete'
@@ -69,8 +62,11 @@ def tg_routing_is_tg_bot_access(request: Request):
     """
     Обработка X-Forwarded-For не нужна, т.к. микросервисы состоят в приватно сети WireGuard
     """
-    ip = request.client.host
-    if ip not in env.tg_bot_service_private_ip:
+    if (
+        not request.client
+        or request.client.host not in env.tg_bot_service_private_ip
+        or any(h in ('forwarded', 'x-real-ip') or h.startswith('x-forwarded-') for h in request.headers)
+    ):
         raise HTTPException(status_code=403, detail='Forbidden')
 
 

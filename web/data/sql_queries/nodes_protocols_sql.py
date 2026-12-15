@@ -209,6 +209,7 @@ class NodesProtocolsQueries:
 
     async def reserve_place(
         self,
+        peer: str,
         tmp_id,
         node_id,
         title,
@@ -225,7 +226,8 @@ class NodesProtocolsQueries:
 
         query = '''
         INSERT INTO nodes_protocols (tmp_id, node_id, title, config_path, metrics_port, proto_port, sub_node_address, reload_core_command, metrics_command, constant_node_data_obj)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        SELECT $1, n.id, $3, $4, $5, $6, $7, $8, $9, $10
+        FROM nodes n WHERE n.id=$2 AND n.private_ip=$11 FOR SHARE
         RETURNING id, title
         '''
         try:
@@ -241,13 +243,15 @@ class NodesProtocolsQueries:
                 reload_core_command,
                 metrics_command,
                 constant_node_data_obj,
+                peer,
             )
-            return True, vnode
+            return vnode is not None, vnode
         except ForeignKeyViolationError:
             return False, None
 
     async def confirm_place(
         self,
+        peer: str,
         node_proto_id: int,
         status: int,
         title: str | None,
@@ -303,9 +307,11 @@ class NodesProtocolsQueries:
         query = f"""
         UPDATE nodes_protocols SET {', '.join(updates)}
         WHERE id = ${param_idx}
+          AND node_id = (SELECT id FROM nodes WHERE private_ip = ${param_idx + 1} FOR SHARE)
         RETURNING id
         """
         params.append(node_proto_id)
+        params.append(peer)
 
         vnode = await self.conn.fetchval(query, *params)
         return vnode

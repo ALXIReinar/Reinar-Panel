@@ -3,6 +3,21 @@ from uuid import uuid4
 import pytest
 
 
+@pytest.fixture
+def admin_cli(monkeypatch, capsys):
+    from web.scripts.create_admin import main
+
+    async def invoke(creds, action='create'):
+        monkeypatch.setattr('builtins.input', lambda _: creds['login'])
+        monkeypatch.setattr('getpass.getpass', lambda _: creds['passw'])
+        result = await main(action)
+        output = capsys.readouterr()
+        assert creds['passw'] not in output.out + output.err
+        return result
+
+    return invoke
+
+
 def _new_creds():
     """Генерирует валидные учётные данные для тестов"""
     login = f"test_{uuid4().hex[:8]}"  # Короткий логин без домена
@@ -10,7 +25,7 @@ def _new_creds():
 
 
 @pytest.mark.asyncio
-async def test_sign_up_then_login_and_logout(client):
+async def test_sign_up_then_login_and_logout(client, admin_cli):
     """Тест регистрации, входа и выхода администратора"""
     creds = _new_creds()
 
@@ -21,9 +36,7 @@ async def test_sign_up_then_login_and_logout(client):
     assert hashed.startswith("$argon2"), "Should use real Argon2 hashing"
 
     # Регистрация
-    reg = await client.post("/api/v1/server/admins/sign_up", json=creds)
-    assert reg.status_code == 200
-    assert reg.json()["success"] is True
+    assert await admin_cli(creds) == 0
 
     # Вход
     login = await client.post("/api/v1/public/admins/login", json=creds)
@@ -42,28 +55,25 @@ async def test_sign_up_then_login_and_logout(client):
 
 
 @pytest.mark.asyncio
-async def test_sign_up_duplicate_login(client):
+async def test_sign_up_duplicate_login(client, admin_cli):
     """Тест регистрации с дублирующимся логином"""
     creds = _new_creds()
 
     # Первая регистрация
-    reg1 = await client.post("/api/v1/server/admins/sign_up", json=creds)
-    assert reg1.status_code == 200
-    assert reg1.json()["success"] is True
-
+    assert await admin_cli(creds, 'reset') == 1
+    assert await admin_cli(creds) == 0
     # Повторная регистрация с тем же логином
-    reg2 = await client.post("/api/v1/server/admins/sign_up", json=creds)
-    assert reg2.status_code == 202  # API возвращает 202 при конфликте (не 204)
-    assert reg2.json()["success"] is False
+    assert await admin_cli(creds) == 1
+    assert await admin_cli(dict(creds, passw='weak'), 'reset') == 1
 
 
 @pytest.mark.asyncio
-async def test_login_wrong_password(client):
+async def test_login_wrong_password(client, admin_cli):
     """Тест входа с неправильным паролем"""
     creds = _new_creds()
 
     # Регистрация
-    await client.post("/api/v1/server/admins/sign_up", json=creds)
+    assert await admin_cli(creds) == 0
 
     # Попытка входа с неправильным паролем
     bad = {**creds, "passw": "WrongPass123!"}
@@ -72,13 +82,12 @@ async def test_login_wrong_password(client):
 
 
 @pytest.mark.asyncio
-async def test_show_seances(client):
+async def test_show_seances(client, admin_cli):
     """Тест получения списка активных сессий администратора"""
     creds = _new_creds()
 
     # Регистрация
-    reg_resp = await client.post("/api/v1/server/admins/sign_up", json=creds)
-    assert reg_resp.status_code == 200
+    assert await admin_cli(creds) == 0
 
     # Вход
     login_resp = await client.post("/api/v1/public/admins/login", json=creds)
@@ -98,23 +107,15 @@ async def test_show_seances(client):
 
 
 @pytest.mark.asyncio
-async def test_set_new_password(client, db_seed):
+async def test_set_new_password(client, db_seed, admin_cli):
     """Тест смены пароля администратора"""
     # Используем базового админа из seed
-    test_admin_id = db_seed["admin_id"]
     old_password = db_seed["admin_pass"]
     test_login = db_seed["admin_login"]
 
     # Меняем пароль
     new_password = "NewPass456!"
-    resp = await client.put(
-        "/api/v1/server/admins/passw/set_new_passw", json={"admin_id": test_admin_id, "passw": new_password}
-    )
-    assert resp.status_code == 200
-
-    data = resp.json()
-    assert data["success"] is True, "Password update should succeed"
-    assert "message" in data, "Response should contain success message"
+    assert await admin_cli(dict(login=test_login, passw=new_password), 'reset') == 0
 
     # Проверяем, что старый пароль не работает
     old_login = await client.post("/api/v1/public/admins/login", json={"login": test_login, "passw": old_password})
@@ -127,17 +128,13 @@ async def test_set_new_password(client, db_seed):
 
 
 @pytest.mark.asyncio
-async def test_set_new_password_hashes_password(client, db_seed):
+async def test_set_new_password_hashes_password(client, db_seed, admin_cli):
     """Тест проверки правильного хеширования пароля при смене"""
-    test_admin_id = db_seed["admin_id"]
     test_login = db_seed["admin_login"]
     new_password = "Hashed@Pass789"
 
     # Меняем пароль
-    resp = await client.put(
-        "/api/v1/server/admins/passw/set_new_passw", json={"admin_id": test_admin_id, "passw": new_password}
-    )
-    assert resp.status_code == 200
+    assert await admin_cli(dict(login=test_login, passw=new_password), 'reset') == 0
 
     # Проверяем, что новый пароль работает (что доказывает правильное хеширование)
     new_login = await client.post("/api/v1/public/admins/login", json={"login": test_login, "passw": new_password})

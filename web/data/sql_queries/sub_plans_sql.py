@@ -1,4 +1,4 @@
-from asyncpg import Connection, ForeignKeyViolationError
+from asyncpg import Connection
 
 from web.schemas.sub_plan_schema import OfferCreate, SubPlanUpdateSchema
 from web.utils.anything import CoreProtoActions, VnodeRegStatuses
@@ -14,21 +14,24 @@ class SubPlansQueries:
         self.conn = conn
 
     async def create(self, title: str):
-        """Создание группы подписок"""
+        """Создание группы подписок
+        TODO: position настроить так, чтобы "имел значение" только при is_active = true, в противном случае не учитывался
+        - Хотелось бы убрать конструкцию COALESCE((SELECT MAX(position) FROM sub_plans WHERE NOT is_deleted), 0) + 1)
+        """
         query = """
         INSERT INTO sub_plans (title, position) 
-        VALUES ($1, COALESCE((SELECT MAX(position) FROM sub_plans), 0) + 1) 
+        VALUES ($1, COALESCE((SELECT MAX(position) FROM sub_plans WHERE NOT is_deleted), 0) + 1)
         ON CONFLICT DO NOTHING 
         RETURNING id
         """  # noqa: W291
         return await self.conn.fetchval(query, title)
 
-    async def create_offer(self, plan_id: int, offer: OfferCreate) -> int:
+    async def create_offer(self, plan_id: int, offer: OfferCreate) -> int | None:
         """Создаёт оффер и возвращает его идентификатор."""
         query = """
         INSERT INTO sub_plan_offers (sub_plan_id, ttl_days, cost, traffic_limit_day_mb, traffic_limit_mb,
                                      infinite_traffic, infinite_expire, is_active, position)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        SELECT id, $2, $3, $4, $5, $6, $7, $8, $9 FROM sub_plans WHERE id=$1 AND NOT is_deleted FOR SHARE
         RETURNING id
         """
         return await self.conn.fetchval(
@@ -47,7 +50,8 @@ class SubPlansQueries:
     async def delete_offer(self, plan_id: int, offer_id: int) -> bool:
         """Удаляет только оффер указанного плана и сообщает, нашлась ли строка."""
         query = """
-        DELETE FROM sub_plan_offers WHERE sub_plan_id = $1 AND id = $2 RETURNING id
+        DELETE FROM sub_plan_offers WHERE sub_plan_id = $1 AND id = $2
+        AND EXISTS (SELECT FROM sub_plans WHERE id=$1 AND NOT is_deleted FOR SHARE) RETURNING id
         """
         return await self.conn.fetchval(query, plan_id, offer_id) is not None
 
@@ -57,9 +61,9 @@ class SubPlansQueries:
             fields = body.model_dump(exclude={"offers"}, exclude_none=True)
             if fields:
                 assignments = ", ".join(f"{key} = ${i}" for i, key in enumerate(fields, 2))
-                query = f"UPDATE sub_plans SET {assignments} WHERE id = $1 RETURNING id"
+                query = f"UPDATE sub_plans SET {assignments} WHERE id = $1 AND NOT is_deleted RETURNING id"
             else:
-                query = "SELECT id FROM sub_plans WHERE id = $1 FOR UPDATE"
+                query = "SELECT id FROM sub_plans WHERE id = $1 AND NOT is_deleted FOR UPDATE"
             if await self.conn.fetchval(query, plan_id, *fields.values()) is None:
                 return None
 
@@ -84,44 +88,9 @@ class SubPlansQueries:
                     count += 1
             return count
 
-    async def attach_vnodes(self, sub_plan_id: int, node_proto_ids: list[int]):
-        """Привязать виртуальные ноды к группе"""
-        if not node_proto_ids:
-            return 0
-
-        query = """
-        INSERT INTO vnodes_sub_plans (sub_plan_id, node_proto_id)
-        SELECT $1, UNNEST($2::integer[])
-        ON CONFLICT (sub_plan_id, node_proto_id) DO NOTHING
-        RETURNING id
-        """
-        try:
-            result = await self.conn.fetch(query, sub_plan_id, node_proto_ids)
-            return 200, f"Успешно прикрепили {len(result)} нод к тарифному плану"
-        except ForeignKeyViolationError as e:
-            return 404, f"Некоторые ноды не существуют: {e}"
-
-    async def detach_vnodes(self, sub_plan_id: int, node_proto_ids: list[int]):
-        """Отвязать виртуальные ноды от группы"""
-        if not node_proto_ids:
-            return 0
-
-        query = (
-            "DELETE FROM vnodes_sub_plans WHERE sub_plan_id = $1 AND node_proto_id = ANY($2) RETURNING node_proto_id"
-        )
-        result = await self.conn.fetch(query, sub_plan_id, node_proto_ids)
-
-        inp_nodes_len = len(node_proto_ids)
-        if len(result) != inp_nodes_len:
-            return (
-                409,
-                f"Некоторые ноды не были откреплены. successful_detache: {[rec['node_proto_id'] for rec in result]}",
-            )
-        return 200, f'Успешно открепили ноды ({inp_nodes_len})'
-
     async def delete(self, plan_id: int):
-        """Удаление группы подписок (CASCADE удалит связи в vnodes_sub_plans)"""
-        query = "DELETE FROM sub_plans WHERE id = $1"
+        """Скрываем тариф, сохраняя офферы и обслуживание подписок."""
+        query = "UPDATE sub_plans SET is_deleted=true WHERE id=$1 AND NOT is_deleted"
         await self.conn.execute(query, plan_id)
 
     async def all(self, limit: int, offset: int):
@@ -132,6 +101,7 @@ class SubPlansQueries:
         FROM sub_plans sp
         LEFT JOIN vnodes_sub_plans vsp ON vsp.sub_plan_id = sp.id 
         LEFT JOIN sub_plan_offers spo ON sp.id = spo.sub_plan_id
+        WHERE NOT sp.is_deleted
         GROUP BY sp.id
         LIMIT $1 OFFSET $2
         """  # noqa: W291
@@ -195,11 +165,20 @@ class SubPlansQueries:
         FROM sub_plans sp
         LEFT JOIN plan_vnodes pv ON pv.sub_plan_id = sp.id
         LEFT JOIN plan_offers po ON po.sub_plan_id = sp.id
-        WHERE sp.id = $1
+        WHERE sp.id = $1 AND NOT sp.is_deleted
         """  # noqa: W291
         return await self.conn.fetchrow(query, plan_id)
 
-    async def edit_vnodes_set(self, sub_plan_id: int, add_vnodes, remove_vnodes) -> tuple[list[int], list[int]]:
+    async def edit_vnodes_set(self, sub_plan_id: int, add_vnodes, remove_vnodes) -> tuple[list[int], list[int]] | None:
+        """Блокируем доступный план на время обеих операций со связями."""
+        async with self.conn.transaction():
+            if not await self.conn.fetchval(
+                'SELECT id FROM sub_plans WHERE id=$1 AND NOT is_deleted FOR UPDATE', sub_plan_id
+            ):
+                return None
+            return await self._edit_vnodes(sub_plan_id, add_vnodes, remove_vnodes)
+
+    async def _edit_vnodes(self, sub_plan_id: int, add_vnodes, remove_vnodes) -> tuple[list[int], list[int]]:
         """
         Сначала обновление связей, затем оутбокс для удаления
         """

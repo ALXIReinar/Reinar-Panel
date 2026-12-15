@@ -431,6 +431,23 @@ async def test_write_config_transfers_users_only_on_request(client, tmp_path, tr
     assert _read_json(config_path)["inbounds"][0]["settings"]["clients"] == expected_clients
 
 
+@pytest.mark.asyncio
+async def test_rejected_expression_preserves_file(client, tmp_path):
+    from node_client.tests.utils.test_data_factory import create_vnode_item_with_config
+
+    item = create_vnode_item_with_config(tmp_path, 41)
+    path = item['filepath']
+    original = {'inbounds': [{'settings': {'clients': []}}]}
+    _write_json(path, original)
+    await client.app.state.core_buffer.register_node(item)
+    response = await client.post(
+        '/api/v1/server/node/config/write',
+        json={'node_proto_id': 41, 'path': path, 'content': '{}', 'tmp_link': 'scheme://{{ 3 + 4 }}'},
+    )
+    assert response.status_code == 422
+    assert _read_json(path) == original
+
+
 @pytest.mark.parametrize("operation", ["write", "reinit"])
 async def test_config_change_waits_for_inflight_flush(client, tmp_path, monkeypatch, operation):
     """Ручная запись или публикация новых метаданных ждёт завершения записи старого конфига."""

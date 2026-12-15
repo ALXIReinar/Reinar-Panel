@@ -1,5 +1,6 @@
 from flatten_json import flatten
-from jinja2 import Template
+
+from template_runner.link import render_link
 
 
 def generate_link_from_json(tmp_link: str, node_config_json: dict):
@@ -17,6 +18,4 @@ def generate_link_from_json(tmp_link: str, node_config_json: dict):
     flat_config = flatten(node_config_json, separator='___')
 
     "Рендерим двойные плейсхолдеры '{{v___0___item}}' "
-    template = Template(tmp_link)
-    config_url = template.render(flat_config)
-    return True, config_url
+    return True, render_link(tmp_link, flat_config)

@@ -4,8 +4,9 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
 from starlette.requests import Request
 
+from template_runner.link import LinkTemplateError
 from web.api.nodes.handlers import push_reinit
-from web.config_dir.config import NodeExecAiohttpDep, env
+from web.config_dir.config import NodeExecAiohttpDep, TemplateClientDep, env
 from web.data.postgres import PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
 from web.schemas.nodes_protocols_schema import (
@@ -17,7 +18,7 @@ from web.schemas.nodes_protocols_schema import (
     VNodeRegisterSchema,
 )
 from web.schemas.response_schema import MessageResponse
-from web.utils.anything import VnodeRegStatuses
+from web.utils.anything import AgentPeerDep, VnodeRegStatuses
 from web.utils.config_renderer import generate_config_link_from_raw_content
 from web.utils.logger_config import log_event
 
@@ -25,7 +26,7 @@ router = APIRouter(tags=['Virtual Nodes-Protocols Variations'])
 
 
 @router.post('/server/nodes/protocols/register')
-async def register_vnode(body: VNodeRegisterSchema, db: PgSqlDep, request: Request):
+async def register_vnode(peer: AgentPeerDep, body: VNodeRegisterSchema, db: PgSqlDep, request: Request):
     """
     Регистрация виртуальной ноды (инстанса VPN-протокола на физическом сервере)
 
@@ -35,6 +36,7 @@ async def register_vnode(body: VNodeRegisterSchema, db: PgSqlDep, request: Reque
     После миграции 8c7b68981995: nodes_protocols.tmp_id напрямую ссылается на proto_templates.id
     """
     success, vnode = await db.nodes_protocols.reserve_place(
+        peer=peer,
         tmp_id=body.tmp_id,
         node_id=body.node_id,
         title=body.title,
@@ -70,6 +72,8 @@ async def register_vnode(body: VNodeRegisterSchema, db: PgSqlDep, request: Reque
 
 @router.post('/server/nodes/protocols/confirm')
 async def confirm_vnode(
+    peer: AgentPeerDep,
+    runner: TemplateClientDep,
     body: VNodeRegisterResultSchema,
     db: PgSqlDep,
     request: Request,
@@ -88,6 +92,7 @@ async def confirm_vnode(
     reg_status = int(body.status)
     async with db.conn.transaction():
         vnode = await db.nodes_protocols.confirm_place(
+            peer=peer,
             node_proto_id=body.node_proto_id,
             title=body.title,
             constant_node_data_obj=body.constant_node_data_obj,
@@ -105,8 +110,9 @@ async def confirm_vnode(
             )
             raise HTTPException(status_code=404, detail={'success': False, 'message': 'Виртуальная нода не найдена!'})
 
+        # UPDATE удерживает строку виртуальной ноды, FOR SHARE — физической до commit.
+        node_info = await db.nodes_protocols.get_node_for_file_edit(body.node_proto_id)
         if reg_status == VnodeRegStatuses.success and body.config_content is not None:
-            node_info = await db.nodes_protocols.get_node_for_file_edit(body.node_proto_id)
             try:
                 if not node_info or not node_info['url_tmp']:
                     raise ValueError('В шаблоне виртуальной ноды отсутствует URL')
@@ -115,7 +121,7 @@ async def confirm_vnode(
                     url_template=node_info['url_tmp'],
                     config2json_script=node_info['config2json_script'],
                     conf_converter_libs=node_info['conf_converter_libs'],
-                    runner=getattr(request.app.state, 'template_runner', None),
+                    runner=runner,
                     script_deadline=env.template_runner_deadline_seconds,
                 )
                 if not config_link.strip():
@@ -127,7 +133,13 @@ async def confirm_vnode(
                     level='ERROR',
                 )
                 raise HTTPException(
-                    status_code=422, detail={'success': False, 'message': 'Не удалось сформировать конфиг-ссылку'}
+                    status_code=422,
+                    detail={
+                        'success': False,
+                        'message': str(e)
+                        if isinstance(e, LinkTemplateError)
+                        else 'Не удалось сформировать конфиг-ссылку',
+                    },
                 ) from e
             await db.nodes_protocols.update_config_link(body.node_proto_id, config_link)
 
@@ -141,7 +153,7 @@ async def confirm_vnode(
     # Без push нода включится при следующем старте нод-клиента или точечной реинициализацией (POST /private/nodes/{id}/reinit)
     if reg_status == VnodeRegStatuses.success:
         try:
-            node_data = await db.nodes_protocols.get_node_for_file_edit(body.node_proto_id)
+            node_data = node_info
             if node_data and node_data['private_ip'] and node_data['api_port']:
                 async with asyncio.timeout(5):
                     status, _ = await push_reinit(

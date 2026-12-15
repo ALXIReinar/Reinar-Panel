@@ -1,4 +1,5 @@
 import asyncio  # noqa: I001
+import re
 from aiohttp import ClientResponseError, ClientSession
 from arq import ArqRedis
 from asyncpg import Pool
@@ -60,7 +61,10 @@ async def collect_traffic_metrics(ctx: dict, nodes: list[dict], aio_http: Client
                 "Запрашиваем метрики потребления с нод. Запрос вернёт готовые прибавки трафика"
                 url = f"http://{node['private_ip']}:{node['api_port']}{NodeUris.get_metrics}"
                 # url = f"http://localhost:8100{NodeUris.get_metrics}"
+                async with pool.acquire() as conn:
+                    ack = await PgSql(conn).metrics.last_ack(node['id'])
                 json_body = {
+                    'ack': ack,
                     'node_proto_id': node['id'],
                     'metrics_port': node['metrics_port'],
                 }
@@ -70,16 +74,16 @@ async def collect_traffic_metrics(ctx: dict, nodes: list[dict], aio_http: Client
 
                 "Обновляем трафик, если был"
                 users_traffic = resp_data['users_traffic']
+                batch_id = resp_data['batch_id']
+                if batch_id and batch_id == ack:
+                    # Повтор уже зафиксированной порции после потери подтверждения.
+                    success_count += 1
+                    return
+                if not re.fullmatch('[0-9a-f]{32}', batch_id) or resp_data['previous_ack'] != ack:
+                    raise ValueError('Нарушена последовательность порций метрик')
+                async with pool.acquire() as conn:
+                    outbox_event_ids = await PgSql(conn).metrics.accept_batch(node['id'], ack, batch_id, users_traffic)
                 if users_traffic:
-                    user_sub_ids, traffic_adds = zip(
-                        *tuple((user_dict['user_sub_id'], user_dict['total_mb_used']) for user_dict in users_traffic)
-                    )
-                    async with pool.acquire() as conn:
-                        log_event(
-                            f'\033[35m[ARQ Metrics Collector]\033[0m Outbox операций по удалению пользователей с ядра | node_proto_id: \033[36m{node["id"]}\033[0m;'
-                        )
-                        outbox_event_ids = await PgSql(conn).metrics.update_traffic(user_sub_ids, traffic_adds)
-
                     if outbox_event_ids:
                         outbox_event_ids = [oe_id['id'] for oe_id in outbox_event_ids]
                         job = await arq.enqueue_job(

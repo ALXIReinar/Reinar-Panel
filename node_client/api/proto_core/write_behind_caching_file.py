@@ -63,6 +63,7 @@ class ConfigWriteBuffer:
         # Локал стейт для инжекторов, скриптов сбора/парсинга метрик.
         # Переносное хранилище между изолированными окружениями скриптов
         self.local_state: dict[int, dict] = {}
+        self.metrics_pending: dict[int, tuple[str, dict]] = {}
 
         # Метаданные нод {node_proto_id: {filepath, injectors, reload_command, скомпилированные скрипты}}
         self.node_metadata: dict[int, dict] = {}
@@ -471,13 +472,14 @@ class ConfigWriteBuffer:
             log_event(f"Выполнение pending задач записи | node_proto_id: \033[33m{node_proto_id}\033[0m")
             await asyncio.gather(*pending, return_exceptions=True)
 
-        async with self.config_lock(node_proto_id):
+        async with self.metrics_locks.setdefault(node_proto_id, asyncio.Lock()), self.config_lock(node_proto_id):
             for storage in (
                 self.node_metadata,
                 self.node_queues,
                 self.pending_writes,
                 self.buffer_storage,
                 self.local_state,
+                self.metrics_pending,
                 self.dirty_versions,
                 self.operation_revisions,
                 self.retry_after,

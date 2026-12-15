@@ -148,11 +148,11 @@ class SubPlans(Base):
     __tablename__ = 'sub_plans'
     __table_args__ = (
         PrimaryKeyConstraint('id', name='sub_plans_pkey'),
-        UniqueConstraint('title', name='sub_plans_title_key'),
+        Index('sub_plans_title_key', 'title', unique=True, postgresql_where=text('NOT is_deleted')),
         Index(
             'sub_plans_position_idx',
             'position',
-            postgresql_where='(is_active = true)',
+            postgresql_where=text('is_active AND NOT is_deleted'),
             postgresql_with={'deduplicate_items': 'true'},
             unique=True,
         ),
@@ -164,6 +164,7 @@ class SubPlans(Base):
         primary_key=True,
         autoincrement=True,
     )
+    is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text('false'))
     title: Mapped[str] = mapped_column(String(25), nullable=False)
     is_active: Mapped[bool | None] = mapped_column(Boolean, server_default=text('false'))
     description: Mapped[str | None] = mapped_column(String(200), server_default=text("''::character varying"))
@@ -415,6 +416,7 @@ class NodesProtocols(Base):
     user_visible: Mapped[bool | None] = mapped_column(Boolean, server_default=text('false'))
     config_link: Mapped[str | None] = mapped_column(Text)
     metrics_port: Mapped[int | None] = mapped_column(Integer)
+    metrics_ack: Mapped[str | None] = mapped_column(String(32))
     proto_port: Mapped[int | None] = mapped_column(Integer)
     sub_node_address: Mapped[str | None] = mapped_column(String(255))
     constant_node_data_obj: Mapped[dict | None] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
@@ -458,6 +460,8 @@ class PayOrders(Base):
     ttl_days: Mapped[int | None] = mapped_column(SmallInteger)
 
     pay_statuses: Mapped[Optional['PayStatuses']] = relationship('PayStatuses', back_populates='pay_orders')
+    sub_plan_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    offer_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     user: Mapped['Users'] = relationship('Users', back_populates='pay_orders')
     user_subs: Mapped[list['UserSubs']] = relationship('UserSubs', back_populates='order')
 
@@ -491,7 +495,7 @@ class TemplatesUsersExtractors(Base):
 class UserSubs(Base):
     __tablename__ = 'user_subs'
     __table_args__ = (
-        ForeignKeyConstraint(['order_id'], ['pay_orders.id'], ondelete='CASCADE', name='user_subs_order_id_fkey'),
+        ForeignKeyConstraint(['order_id'], ['pay_orders.id'], ondelete='RESTRICT', name='user_subs_order_id_fkey'),
         ForeignKeyConstraint(['sub_plan_id'], ['sub_plans.id'], ondelete='RESTRICT', name='user_subs_sub_plan_id_fkey'),
         ForeignKeyConstraint(['user_id'], ['users.id'], name='user_subs_user_id_fkey'),
         PrimaryKeyConstraint('id', name='user_subs_pkey'),

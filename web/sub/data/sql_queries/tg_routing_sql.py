@@ -68,7 +68,7 @@ class TgRoutingQueries:
             ) AS offer_prices
         FROM sub_plans sp
         LEFT JOIN vnode_counts vc ON vc.sub_plan_id = sp.id
-        LEFT JOIN sub_plan_offers spo ON spo.sub_plan_id = sp.id AND spo.is_active = true
+        LEFT JOIN sub_plan_offers spo ON spo.sub_plan_id = sp.id AND spo.is_active = true AND NOT sp.is_deleted AND sp.is_active
         JOIN user_subs us ON us.sub_plan_id = sp.id
         JOIN users u ON us.user_id = u.id
         WHERE u.tg_id = $1 AND u.is_deleted = false
@@ -107,8 +107,8 @@ class TgRoutingQueries:
             ) AS offer_prices
         FROM sub_plans sp
         LEFT JOIN vnode_counts vc ON vc.sub_plan_id = sp.id
-        LEFT JOIN sub_plan_offers spo ON spo.sub_plan_id = sp.id AND spo.is_active = true
-        WHERE sp.is_active = true
+        LEFT JOIN sub_plan_offers spo ON spo.sub_plan_id = sp.id AND spo.is_active = true AND NOT sp.is_deleted AND sp.is_active
+        WHERE sp.is_active = true AND NOT sp.is_deleted
         GROUP BY sp.id, sp.position, vc.sub_nodes_count
         ORDER BY sp.position
         '''  # noqa: W291

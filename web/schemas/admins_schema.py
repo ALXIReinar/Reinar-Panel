@@ -88,10 +88,6 @@ class TokenPayloadSchema(BaseModel):
         return sanitized[:200]  # Обрезаем до максимума
 
 
-class UpdatePasswSchema(ValidatePasswSchema):
-    admin_id: int
-
-
 class AdminLogInSchema(BaseModel):
     login: str = Field(max_length=128, min_length=3)
     passw: str

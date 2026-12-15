@@ -92,6 +92,33 @@ async def use_subscription_template(db_pool, vnode_ids, script, libraries=None):
             await conn.execute('DELETE FROM proto_templates WHERE id = $1', template_id)
 
 
+@pytest.mark.parametrize('override', [None, '2001:db8::2', 'пример.рф', '192.0.2.1'])
+async def test_vless_authority(test_client, db_pool, sub_api_seed, override):
+    from urllib.parse import urlsplit
+
+    vnode = sub_api_seed['vnode_id_10']
+    async with db_pool.acquire() as conn:
+        node = await conn.fetchval(
+            'UPDATE nodes_protocols SET sub_node_address=$1 WHERE id=$2 RETURNING node_id', override, vnode
+        )
+        original = await conn.fetchval('SELECT ip FROM nodes WHERE id=$1', node)
+        try:
+            await conn.execute("UPDATE nodes SET ip='2001:db8::1' WHERE id=$1", node)
+            response = await test_client.get(f"/api/v1/public/sub/{sub_api_seed['active_user']['b64_id']}")
+            links = base64.b64decode(response.content).decode().splitlines()
+            uri = next(
+                urlsplit(link) for link in links if 'vnode11.test.com' not in link and link.startswith('vless://')
+            )
+            host = (override or '2001:db8::1').encode('idna').decode()
+            assert uri.hostname == host
+            assert uri.port == 443
+            assert 'encryption=none' in uri.query
+            assert uri.netloc.count('[') == uri.netloc.count(']') == int(':' in host)
+        finally:
+            await conn.execute('UPDATE nodes SET ip=$1 WHERE id=$2', original, node)
+            await conn.execute("UPDATE nodes_protocols SET sub_node_address='vnode10.test.com' WHERE id=$1", vnode)
+
+
 async def test_subscription_meta(test_client, sub_api_seed):
     path = "/api/v1/public/sub/"
     token = sub_api_seed["active_user"]["b64_id"]
@@ -316,7 +343,8 @@ def prepare_sub(rows):
         assert karing.headers['subscription-userinfo'] == 'upload=0; download=524288000; total=10737418240'
         assert karing.headers['profile-title'] == happ.headers['profile-title']
 
-    async def test_get_sub_active_subscription(self, test_client, sub_api_seed):
+    @pytest.mark.parametrize('archived', [False, True])
+    async def test_get_sub_active_subscription(self, test_client, sub_api_seed, db_pool, archived):
         """
         Успешное получение подписки с активной подпиской.
 
@@ -330,6 +358,11 @@ def prepare_sub(rows):
         # Arrange
         b64_id = sub_api_seed['active_user']['b64_id']
         user_uuid = sub_api_seed['active_user']['uuid']
+        if archived:
+            await db_pool.execute(
+                'UPDATE sub_plans SET is_deleted=true WHERE id IN (SELECT sub_plan_id FROM user_subs WHERE b64_id=$1)',
+                b64_id,
+            )
         # Act
         response = await test_client.get(f"/api/v1/public/sub/{b64_id}")
         # Assert

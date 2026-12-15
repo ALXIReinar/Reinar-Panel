@@ -16,6 +16,17 @@ import pytest  # noqa: I001
 from web.sub.api.handlers.prepare_func import normalize_url
 
 
+def test_bracket_only_known_host_once():
+    from web.sub.template_inputs import bracket_uri_host
+
+    uri = 'vless://uuid@[2001:db8::1]:443?sni=2001:db8::1#node'
+    assert bracket_uri_host(uri, '2001:db8::1') == uri
+    assert (
+        bracket_uri_host('vless://uuid@host:443?ip=2001:db8::1', '2001:db8::1')
+        == 'vless://uuid@host:443?ip=2001:db8::1'
+    )
+
+
 class TestNormalizeUrl:
     """Тесты для normalize_url() функции"""
 

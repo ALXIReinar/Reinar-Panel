@@ -16,55 +16,57 @@ class MetricsQueries:
         '''
         return await self.conn.fetch(query, VnodeRegStatuses.success)
 
-    async def update_traffic(self, user_sub_ids: list[str], traffic_add_mbs: list[int]):
-        """
-        Обновление трафика и блокировка подписок при превышении лимитов.
-        Использует два последовательных запроса в рамках одной транзакции (READ COMMITTED).
-        """
-        # Запрос 1: Обновляем трафик
-        query_update_traffic = """
-        WITH upd_users_activity  AS (
-            UPDATE users SET online_status = $3, updated_at = NOW()
-            FROM user_subs
-            WHERE users.id = user_subs.user_id AND user_subs.is_active = true
-        )
-        UPDATE user_subs us
-        SET used_mb = us.used_mb + t.traffic_add,
-            traffic_used_day_mb = us.traffic_used_day_mb + t.traffic_add
-        FROM (
-            SELECT UNNEST($1::bigint[]) AS user_sub_id, UNNEST($2::bigint[]) AS traffic_add
-        ) AS t
-        WHERE us.id = t.user_sub_id AND us.is_active = true
-       """
+    async def last_ack(self, node_id: int) -> str | None:
+        """Последняя порция, зафиксированная вместе с начислением."""
+        return await self.conn.fetchval('SELECT metrics_ack FROM nodes_protocols WHERE id=$1', node_id)
 
-        # Запрос 2: Блокируем превысившие лимиты и пишем в outbox
-        query_block_and_outbox = """
-        WITH subs_to_disable AS (
-            UPDATE user_subs us
-            SET is_limited = true
-            FROM users u
-            WHERE us.user_id = u.id
-              AND us.is_active = true
-              AND us.is_limited = false
-              AND u.is_deleted = false
-              AND us.id = ANY($1::bigint[])
-              AND (
-                  -- Проверка превышения общего лимита
-                  (us.infinite_traffic = false AND us.used_mb_limit IS NOT NULL AND us.used_mb >= us.used_mb_limit)
-                  OR
-                  -- Проверка превышения дневного лимита
-                  (us.infinite_traffic = false AND us.traffic_limit_day IS NOT NULL AND us.traffic_used_day_mb >= us.traffic_limit_day)
-              )
-            RETURNING us.id AS user_sub_id, us.uuid, us.sub_plan_id
+    async def accept_batch(self, node_id: int, previous_ack: str | None, batch_id: str, traffic: list[dict]):
+        """Только один опрос может продвинуть один и тот же ACK, в том числе для пустой порции."""
+        # PostgreSQL 16. FOR UPDATE возвращает актуальную версию после ожидания
+        # конкурента. Сохраняем прежний флаг отдельно для RETURNING единственного UPDATE.
+        query = """
+        WITH accepted AS (
+            UPDATE nodes_protocols SET metrics_ack=$3
+            WHERE id=$1 AND metrics_ack IS NOT DISTINCT FROM $2 AND metrics_ack IS DISTINCT FROM $3
+            RETURNING id
+        ), deltas AS (
+            SELECT t.user_sub_id, SUM(t.total_mb_used)::bigint AS mb
+            FROM accepted CROSS JOIN jsonb_to_recordset($4::jsonb) AS t(user_sub_id bigint, total_mb_used bigint)
+            WHERE t.total_mb_used > 0
+            GROUP BY t.user_sub_id
+        ), locked AS MATERIALIZED (
+            SELECT s.id, s.is_limited AS was_limited, s.used_mb+d.mb AS total_mb,
+                   s.traffic_used_day_mb+d.mb AS day_mb
+            FROM deltas d JOIN user_subs s ON s.id=d.user_sub_id
+            WHERE s.is_active
+            ORDER BY s.id FOR UPDATE OF s
+        ), metered AS (
+            UPDATE user_subs s
+            SET used_mb=l.total_mb, traffic_used_day_mb=l.day_mb,
+                is_limited=CASE WHEN NOT l.was_limited AND NOT u.is_deleted AND NOT s.infinite_traffic
+                    AND (l.total_mb >= s.used_mb_limit OR l.day_mb >= s.traffic_limit_day)
+                    THEN true ELSE l.was_limited END
+            FROM locked l, users u
+            WHERE s.id=l.id AND u.id=s.user_id
+            RETURNING s.id, s.user_id, s.uuid, s.sub_plan_id, s.is_limited AND NOT l.was_limited AS blocked
+        ), online AS (
+            UPDATE users SET online_status=$5, updated_at=NOW()
+            WHERE id IN (SELECT user_id FROM metered)
         )
         INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, operation, node_proto_id)
-        SELECT std.uuid, std.user_sub_id, $2, vsp.node_proto_id
-        FROM subs_to_disable std
-        JOIN vnodes_sub_plans vsp ON std.sub_plan_id = vsp.sub_plan_id
-        JOIN nodes_protocols np ON vsp.node_proto_id = np.id AND np.reg_status = $3
-        RETURNING sub_nodes_outbox.id
+        SELECT m.uuid, m.id, $6, v.node_proto_id
+        FROM metered m JOIN vnodes_sub_plans v ON v.sub_plan_id=m.sub_plan_id
+        JOIN nodes_protocols np ON np.id=v.node_proto_id AND np.reg_status=$7
+        WHERE m.blocked
+        RETURNING id
         """
-        await self.conn.execute(query_update_traffic, user_sub_ids, traffic_add_mbs, UserStatuses.online)
         return await self.conn.fetch(
-            query_block_and_outbox, user_sub_ids, CoreProtoActions.delete, VnodeRegStatuses.success
+            query,
+            node_id,
+            previous_ack,
+            batch_id,
+            traffic,
+            UserStatuses.online,
+            CoreProtoActions.delete,
+            VnodeRegStatuses.success,
         )

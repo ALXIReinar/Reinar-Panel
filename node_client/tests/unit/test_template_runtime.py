@@ -91,6 +91,65 @@ def seed_by_title():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('source', ['api', 'cli'])
+@pytest.mark.parametrize('reading,delta', [(118, 11), (150, 43)])
+async def test_seed_metrics_replay(client, mock_buffer, tmp_path, seed_by_title, source, reading, delta):
+    import subprocess
+    from unittest.mock import AsyncMock, patch
+
+    path = '/api/v1/server/node/metrics/v2'
+    body = {'node_proto_id': 17, 'metrics_port': 10085}
+    template = seed_by_title['xray-vless-reality-tcp']
+    samples = [
+        {'stat': [{'name': 'user>>>42>>>traffic>>>uplink', 'value': n * 1048576}]}
+        for n in [100, 107, reading, 3, 500, 600]
+    ]
+    async with runtime(tmp_path / 'metrics.sock') as (_, runner):
+        parser = TemplateScript(runner, template['metrics_parser_code'], 'parse_metrics', None, 2)
+        mock_buffer.node_metadata[17] = dict(
+            metrics_parser_code=parser,
+            metrics_command='xray stats {}',
+            api_metrics_script=AsyncMock(side_effect=samples if source == 'api' else [None] * 6),
+        )
+        cli = [subprocess.CompletedProcess([], 0, stdout=json.dumps(sample), stderr='') for sample in samples]
+        with patch('node_client.api.execute.handlers.subprocess.run', side_effect=cli):
+
+            async def poll():
+                response = await client.post(path, json=body)
+                assert response.status_code == 200, response.text
+                return response.json()
+
+            baseline = await poll()
+            assert not baseline['users_traffic']
+            body['ack'] = baseline['batch_id']
+            first, concurrent = await asyncio.gather(poll(), poll())
+            assert first == concurrent
+            assert first['source'] == source
+            assert first['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 7}]
+            await mock_buffer.apply_nodes({17: mock_buffer.node_metadata[17].copy()})
+            body['ack'] = '0' * 32
+            assert await poll() == first
+            body['ack'] = first['batch_id']
+            second = await poll()
+            assert second['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': delta}]
+            body['ack'] = second['batch_id']
+            reset = await poll()
+            assert reset['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 3}]
+            body['metrics_port'] = 10086
+            assert await poll() == reset
+            body['ack'] = reset['batch_id']
+            prior = await poll()
+            assert not prior['users_traffic']
+            meta = mock_buffer.node_metadata[17]
+            await mock_buffer.remove_node(17)
+            mock_buffer.node_metadata[17] = meta
+            fresh = await poll()
+            assert fresh['batch_id'] != prior['batch_id']
+            assert not fresh['users_traffic']
+            assert (await client.post('/api/v1/server/node/metrics', json=body)).status_code == 404
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("title", "module"),
     [

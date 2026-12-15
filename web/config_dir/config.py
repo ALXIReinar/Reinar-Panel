@@ -17,6 +17,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from dotenv import load_dotenv
 from starlette.requests import Request
 
+from template_runner.client import TemplateClient
 from web.config_dir.env_modes import AppMode, APP_MODE_CONFIG
 
 env_files = os.getenv('ENV_FILE') or 'web/.env.api.prod'
@@ -229,3 +230,11 @@ async def get_cmd_exec_aiohttp(request: Request) -> ClientSession:
 
 
 NodeExecAiohttpDep = Annotated[ClientSession, Depends(get_cmd_exec_aiohttp)]
+
+
+async def get_template_client(request: Request) -> TemplateClient:
+    """Общий клиент создаёт и закрывает lifespan приложения."""
+    return request.app.state.template_runner
+
+
+TemplateClientDep = Annotated[TemplateClient, Depends(get_template_client)]

@@ -1,4 +1,18 @@
-from ipaddress import ip_address
+from ipaddress import IPv6Address, ip_address
+from urllib.parse import urlsplit
+
+
+def bracket_uri_host(uri: str, node_address: str) -> str:
+    """Скобки нужны только вокруг известного IPv6 в authority готовой ссылки."""
+    try:
+        address = str(IPv6Address(node_address))
+        parsed = urlsplit(uri)
+    except ValueError:
+        return uri
+    user, separator, host_port = parsed.netloc.rpartition('@')
+    if host_port != address and not host_port.startswith(address + ':'):
+        return uri
+    return parsed._replace(netloc=f'{user}{separator}[{address}]{host_port[len(address) :]}').geturl()
 
 
 def urlsafe_address(node_ip_or_domain):

@@ -41,8 +41,8 @@ async def users_for_get(db_pool, sub_plan_seed):
             # Создаём pay_order для пользователя
             order_id = await conn.fetchval(
                 """
-                INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
-                VALUES ($1, 2, NOW(), false, false, 0)
+                INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
+                VALUES (1, 1, $1, 2, NOW(), false, false, 0)
                 RETURNING id
                 """,
                 user_id,
@@ -67,10 +67,10 @@ async def users_for_get(db_pool, sub_plan_seed):
         # Пользователь 0: добавляем вторую подписку (inactive)
         order_id_inactive = await conn.fetchval(
             """
-            INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) 
-            VALUES ($1, 3, NOW(), false, false, 0) 
+            INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
+            VALUES (1, 1, $1, 3, NOW(), false, false, 0)
             RETURNING id
-            """,  # noqa: W291
+            """,
             user_ids[0],
         )
         await conn.execute(
@@ -91,10 +91,10 @@ async def users_for_get(db_pool, sub_plan_seed):
         # Пользователь 1: добавляем вторую активную подписку (newer)
         order_id_new = await conn.fetchval(
             """
-            INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) 
-            VALUES ($1, 2, NOW(), false, false, 0) 
+            INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
+            VALUES (1, 1, $1, 2, NOW(), false, false, 0)
             RETURNING id
-            """,  # noqa: W291
+            """,
             user_ids[1],
         )
         await conn.execute(
@@ -180,6 +180,42 @@ async def test_subscription_action(client, users_for_get, db_pool, mock_arq):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('limit', ['day', 'total'])
+async def test_metered_users_summary(client, users_for_get, virtual_node_seed, db_pool, limit):
+    from web.arq_worker.data.sql_queries.metrics_collect_sql import MetricsQueries
+
+    other, owner = users_for_get['user_ids'][:2]
+    async with db_pool.acquire() as conn:
+        inactive = await conn.fetchval('SELECT id FROM user_subs WHERE user_id=$1 AND NOT is_active', other)
+        ids = await conn.fetch('SELECT id FROM user_subs WHERE user_id=$1 ORDER BY id', owner)
+        metered, untouched = (row['id'] for row in ids)
+        await conn.execute(
+            'UPDATE user_subs SET traffic_limit_day=$2, used_mb_limit=$3 WHERE id=$1',
+            metered,
+            7 if limit == 'day' else 100,
+            7 if limit == 'total' else 100,
+        )
+        await conn.execute(
+            'INSERT INTO vnodes_sub_plans (node_proto_id,sub_plan_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+            virtual_node_seed['vnode_id_1'],
+            users_for_get['plan_id_1'],
+        )
+        events = await MetricsQueries(conn).accept_batch(
+            virtual_node_seed['vnode_id_1'],
+            None,
+            'a' * 32,
+            [dict(user_sub_id=inactive, total_mb_used=11), dict(user_sub_id=metered, total_mb_used=7)],
+        )
+        assert len(events) == 1
+        assert await conn.fetchval('SELECT used_mb FROM user_subs WHERE id=$1', untouched) == 0
+    summary = (await client.get('/api/v1/private/dashboard/summary')).json()
+    assert summary['users'] == {'total': 5, 'online': 1, 'active_subs': 6, 'limited_subs': 1}
+    assert summary['traffic'] == {'total_used_mb': 7, 'day_used_mb': 7}
+    online = (await client.get('/api/v1/private/users/all?online_status=3')).json()
+    assert [row['user_id'] for row in online['users']] == [owner]
+
+
+@pytest.mark.asyncio
 async def test_dashboard(client, users_for_get, virtual_node_seed, db_pool):
     await db_pool.execute("UPDATE pay_orders SET cost=150")
     await db_pool.execute("UPDATE user_subs SET used_mb=7, traffic_used_day_mb=2")
@@ -242,9 +278,9 @@ async def test_dashboard_empty_and_old_orders(client, db_pool):
     assert data["traffic"] == {"total_used_mb": 0, "day_used_mb": 0}
     uid = await db_pool.fetchval("INSERT INTO users (tg_username) VALUES ('old_orders') RETURNING id")
     await db_pool.execute(
-        """INSERT INTO pay_orders (user_id, status, cost, timestamp, infinite_traffic, infinite_expire)
-                          VALUES ($1, 2, 150, now() - interval '25 hours', false, false),
-                                 ($1, 1, 300, now(), false, false)""",
+        """INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, cost, timestamp, infinite_traffic, infinite_expire)
+                          VALUES (1, 1, $1, 2, 150, now() - interval '25 hours', false, false),
+                                 (1, 1, $1, 1, 300, now(), false, false)""",
         uid,
     )
     assert (await client.get("/api/v1/private/dashboard/summary")).json()["orders"] == {
