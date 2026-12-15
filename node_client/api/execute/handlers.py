@@ -1,80 +1,24 @@
-import asyncio  # noqa: I001
+import asyncio
 import copy
 import shlex
 import subprocess
 from typing import Any
-from fastapi import APIRouter, HTTPException, Request
+
+from fastapi import HTTPException
+from starlette.requests import Request
 
 from node_client.api.proto_core.write_behind_caching_file import CoreBuffersDep
 from node_client.api.sandbox.core_api import call_core_api
 from node_client.api.sandbox.script_runner import TemplateScript, invoke_script
 from node_client.config import env
-from node_client.schemas.execute_schema import (
-    ExecuteCommandSchema,
-    ExecuteResponseSchema,
-    MetricsSchema,
-)
+from node_client.schemas.execute_schema import MetricsSchema
 from node_client.utils.logger_config import log_event
-from template_runner.protocol import TemplateError
-
-router = APIRouter(prefix='/node', tags=['Execute'])
+from template_runner import TemplateError
 
 
-@router.post('/execute', summary="Выполнить команду на ноде")
-def execute_command(body: ExecuteCommandSchema):
-    """
-    Выполняет команду на ноде через subprocess.
-    Timeout: 30 секунд по умолчанию
-    """
-    try:
-        result = subprocess.run(
-            body.command,
-            # Эндпоинт намеренно выполняет shell-команды: админка шлёт только команды из whitelist_commands,
-            # доступ к нод-клиенту — только из приватной сети (OnlyAdminAccessMiddleware)
-            shell=True,  # nosemgrep
-            capture_output=True,
-            text=True,
-            timeout=env.command_timeout,
-        )
-        return ExecuteResponseSchema(
-            success=result.returncode == 0,
-            stdout=result.stdout,
-            stderr=result.stderr,
-            exit_code=result.returncode,
-            command=body.command,
-        )
-    except subprocess.TimeoutExpired:
-        raise HTTPException(
-            status_code=408,
-            detail={
-                "success": False,
-                "message": f"Команда превысила timeout ({env.command_timeout}s)",
-                "command": body.command,
-            },
-        )
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail={"success": False, "message": f"Ошибка выполнения команды: {str(e)}", "command": body.command},
-        )
-
-
-@router.post('/metrics')
-async def get_metrics(
-    body: MetricsSchema,
-    buffer: CoreBuffersDep,
-    request: Request,
-):
-    """
-    Сбор и парсинг метрик с впн-ядра виртуальной ноды.
-    Все служебные данные (скрипты, команды) берутся из метаданных ноды.
-    """
-    async with buffer.metrics_locks.setdefault(body.node_proto_id, asyncio.Lock()):
-        return await _collect_metrics(body, buffer, request)
-
-
-async def _collect_metrics(body: MetricsSchema, buffer: CoreBuffersDep, request: Request) -> dict[str, Any]:
-    meta = buffer.get_metadata(body.node_proto_id)
+async def _collect_metrics(
+    body: MetricsSchema, buffer: CoreBuffersDep, request: Request, local_state: dict, meta: dict
+) -> dict[str, Any]:
 
     source: str | None = None
     raw: Any = None
@@ -157,7 +101,6 @@ async def _collect_metrics(body: MetricsSchema, buffer: CoreBuffersDep, request:
 
     try:
         vpn_users = copy.deepcopy(buffer.buffer_storage.get(body.node_proto_id, {}))
-        local_state = buffer.local_state.get(body.node_proto_id, {})
         if isinstance(parser_func, TemplateScript):
             parsed_res = await parser_func.parse_metrics(raw, vpn_users, local_state)
         else:
@@ -183,7 +126,7 @@ async def _collect_metrics(body: MetricsSchema, buffer: CoreBuffersDep, request:
         )
         return {
             "success": True,
-            "users_traffic": traffic_consuming,
+            "users_traffic": [] if traffic_consuming == {} else traffic_consuming,
             "source": source,
             "fallback_reason": first_error,
         }
