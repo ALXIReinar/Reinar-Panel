@@ -12,8 +12,8 @@ import flatten_json
 import jmespath
 import orjson
 
-from template_runner.ast_validator import CodeSandboxValidator
-from template_runner.protocol import BASE_ALLOWED_PACKAGES
+from template_runner.core.protocol import BASE_ALLOWED_PACKAGES
+from template_runner.runtime.ast_validator import CodeSandboxValidator
 
 # Принудительная очистка кэша - для библиотек из шаблонов-скриптов
 importlib.invalidate_caches()

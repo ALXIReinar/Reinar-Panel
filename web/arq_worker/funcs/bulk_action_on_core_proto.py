@@ -1,9 +1,10 @@
 from aiohttp import ClientResponseError, ClientSession
 from arq import ArqRedis
+from yarl import URL
 
+from template_runner import create_vpn_like_user
 from web.arq_worker.data.postgres import PgSql
 from web.arq_worker.depends_fabric import aiohttp_dep, arq_dep, pg_sql_dep
-from web.arq_worker.funcs.metrics_collector import create_vpn_like_user
 from web.arq_worker.utils.anything import CoreProtoActions, NodeUris
 from web.arq_worker.utils.arq_logger_config import log_event
 
@@ -64,8 +65,7 @@ async def bulk_action_users_by_node(
         )
         return {'success': False, 'message': 'Нет впн-пользователей для ядра'}
 
-    # url = f"http://localhost:8200{NodeUris.proto_core_bulk_action}"
-    url = f"http://{private_ip}:{api_port}{NodeUris.proto_core_bulk_action}"
+    url = str(URL.build(scheme='http', host=str(private_ip), port=api_port, path=NodeUris.proto_core_bulk_action))
     json_body = {
         'node_proto_id': node_proto_id,
         'core_port': metrics_port,

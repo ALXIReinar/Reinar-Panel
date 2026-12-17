@@ -207,12 +207,20 @@ async def edit_user(user_id: int, body: UserUpdateSchema, request: Request, db: 
 async def edit_user_sub(
     user_id: int, body: UserSubsUpdateSchema, request: Request, db: PgSqlDep, arq: ArqDep, _: JWTCookieDep
 ):
-    user_subs_del, users_subs_add, users_sub_ids_upd = await db.users.edit_user_subs(
-        user_id=user_id,
-        upd_subs=body.user_subs_to_update,
-        del_sub_ids=body.user_subs_to_delete,
-        add_subs=body.user_subs_to_add,
-    )
+    try:
+        user_subs_del, users_subs_add, users_sub_ids_upd = await db.users.edit_user_subs(
+            user_id=user_id,
+            upd_subs=body.user_subs_to_update,
+            del_sub_ids=body.user_subs_to_delete,
+            add_subs=body.user_subs_to_add,
+        )
+    except LookupError as exc:
+        log_event(
+            f'\033[35m[User Subs Editor]\033[0m Попытка назначить архивный или несуществующий план | user_id: \033[34m{user_id}\033[0m; error: \033[31m{exc}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=404, detail={'success': False, 'message': str(exc)}) from exc
     add_jobs, del_jobs = [], []
 
     "Фоновая на удаления из впн-ядер"

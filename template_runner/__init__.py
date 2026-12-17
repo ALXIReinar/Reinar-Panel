@@ -1,4 +1,15 @@
-from template_runner.client import TemplateClient
-from template_runner.protocol import BASE_ALLOWED_PACKAGES, TemplateError
+from template_runner.core import (
+    BASE_ALLOWED_PACKAGES,
+    TemplateClient,
+    TemplateError,
+    create_vpn_like_user,
+    resolve_user_template,
+)
 
-__all__ = ["BASE_ALLOWED_PACKAGES", "TemplateClient", "TemplateError"]
+__all__ = [
+    "BASE_ALLOWED_PACKAGES",
+    "TemplateClient",
+    "TemplateError",
+    "create_vpn_like_user",
+    "resolve_user_template",
+]

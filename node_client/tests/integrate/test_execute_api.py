@@ -608,3 +608,116 @@ async def test_failed_parse_does_not_consume_ack(client, mock_buffer):
         await client.post(path, json=ack)
     assert (await client.post(path, json=body)).json() == first
     assert (await client.post(path, json=ack)).json()['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 43}]
+
+
+@pytest.mark.asyncio
+async def test_metrics_dry_run_does_not_block_worker_ack(client, mock_buffer):
+    """Диагностический опрос dry_run=True не меняет буфер, и штатный воркер с ack=A продолжает сбор."""
+    from vnode_checker.nodeclient_api import NodeClient
+
+    def parse(raw, users, state):
+        if 'last' not in state:
+            state['last'] = raw
+            return []
+        delta = raw - state['last']
+        state['last'] = raw
+        return [{'user_sub_id': 42, 'total_mb_used': delta}]
+
+    mock_buffer.buffer_storage[1] = {}
+    mock_buffer.local_state[1] = {}
+    mock_buffer.node_metadata[1] = {
+        'api_metrics_script': AsyncMock(side_effect=[100, 100, 107]),
+        'metrics_parser_code': parse,
+    }
+    path = '/api/v1/server/node/metrics/v2'
+
+    # Проверяем, что vnode_checker передаёт dry_run=True
+    http = MagicMock()
+    http.json.return_value = {'success': True}
+    NodeClient('http://test', http).metrics(1, 10085)
+    assert http.json.call_args.kwargs['json']['dry_run'] is True
+
+    # 1. Диагностический запрос с dry_run=True не создаёт pending и не меняет local_state
+    diag = await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085, 'dry_run': True})
+    assert diag.status_code == 200
+    assert 1 not in mock_buffer.metrics_pending
+    assert mock_buffer.local_state[1] == {}
+
+    # 2. Первый штатный запрос воркера с существующим ack из БД
+    existing_ack = 'a' * 32
+    first = (await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085, 'ack': existing_ack})).json()
+    assert first['previous_ack'] == existing_ack
+    assert first['users_traffic'] == []
+
+    # 3. Второй штатный запрос воркера с ack от первого ответа
+    second = (
+        await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085, 'ack': first['batch_id']})
+    ).json()
+    assert second['previous_ack'] == first['batch_id']
+    assert second['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 7}]
+
+
+@pytest.mark.asyncio
+async def test_metrics_empty_baseline_resyncs_on_worker_ack(client, mock_buffer):
+    """Пустая базовая порция с previous_ack=None перепривязывается на ack воркера без потери дельты."""
+
+    def parse(raw, users, state):
+        if 'last' not in state:
+            state['last'] = raw
+            return []
+        delta = raw - state['last']
+        state['last'] = raw
+        return [{'user_sub_id': 42, 'total_mb_used': delta}]
+
+    mock_buffer.buffer_storage[1] = {}
+    mock_buffer.local_state[1] = {}
+    mock_buffer.node_metadata[1] = {
+        'api_metrics_script': AsyncMock(side_effect=[100, 107, 118]),
+        'metrics_parser_code': parse,
+    }
+    path = '/api/v1/server/node/metrics/v2'
+
+    # Запрос без ack после рестарта создаёт пустую базовую порцию
+    baseline = (await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085})).json()
+    assert baseline['previous_ack'] is None
+    assert baseline['users_traffic'] == []
+
+    # Воркер приходит с ack из БД — порция перепривязывается на worker_ack, дельта 7 не теряется
+    worker_ack = 'b' * 32
+    resynced = (await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085, 'ack': worker_ack})).json()
+    assert resynced['previous_ack'] == worker_ack
+    assert resynced['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 7}]
+
+    # Следующий опрос с ack от resynced получает следующую дельту
+    next_batch = (
+        await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085, 'ack': resynced['batch_id']})
+    ).json()
+    assert next_batch['previous_ack'] == resynced['batch_id']
+    assert next_batch['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 11}]
+
+
+@pytest.mark.asyncio
+async def test_metrics_non_empty_pending_not_discarded_on_mismatched_ack(client, mock_buffer):
+    """Непустую порцию с previous_ack=None нельзя отбрасывать до подтверждения её batch_id."""
+
+    def parse(raw, users, state):
+        delta = raw - state['last']
+        state['last'] = raw
+        return [{'user_sub_id': 42, 'total_mb_used': delta}]
+
+    mock_buffer.buffer_storage[1] = {}
+    mock_buffer.local_state[1] = {'last': 100}
+    mock_buffer.node_metadata[1] = {
+        'api_metrics_script': AsyncMock(side_effect=[107, 118]),
+        'metrics_parser_code': parse,
+    }
+    path = '/api/v1/server/node/metrics/v2'
+
+    first = (await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085})).json()
+    assert first['previous_ack'] is None
+    assert first['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 7}]
+
+    # Запрос с чужим ack не должен отбросить непустую порцию
+    other_ack = 'c' * 32
+    retry = (await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085, 'ack': other_ack})).json()
+    assert retry == first

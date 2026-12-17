@@ -227,8 +227,10 @@ if [ "$NODE_CLIENT_DIR" != "$INSTALL_DIR/node_client" ]; then
 fi
 if [ "$TEMPLATE_RUNNER_DIR" != "$INSTALL_DIR/template_runner" ]; then
     rm -rf "$INSTALL_DIR/template_runner"
-    mkdir -p "$INSTALL_DIR/template_runner"
+    mkdir -p "$INSTALL_DIR/template_runner/core" "$INSTALL_DIR/template_runner/runtime"
     install -m 0644 "$TEMPLATE_RUNNER_DIR/"*.py "$INSTALL_DIR/template_runner/"
+    install -m 0644 "$TEMPLATE_RUNNER_DIR/core/"*.py "$INSTALL_DIR/template_runner/core/"
+    install -m 0644 "$TEMPLATE_RUNNER_DIR/runtime/"*.py "$INSTALL_DIR/template_runner/runtime/"
 fi
 
 

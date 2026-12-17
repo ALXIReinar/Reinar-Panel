@@ -22,7 +22,7 @@
 ```python
 @pg_sql_dep
 @arq_dep
-async def reset_day_user_traffic(ctx: dict, outbox_event_ids: list[dict] | None = None, db: PgSql = None, arq: ArqRedis = None):
+async def reset_day_user_traffic(ctx: dict, db: PgSql = None, arq: ArqRedis = None):
     ...
 ```
 

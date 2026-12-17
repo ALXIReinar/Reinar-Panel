@@ -5,7 +5,7 @@ import sys
 import pytest
 
 from template_runner import TemplateClient, TemplateError
-from template_runner.execution import execute
+from template_runner.runtime.execution import execute
 from template_runner.server import TemplateServer
 from web.db.seed_data import load_seed_data
 from web.db.verify_batch_contracts import (
@@ -574,11 +574,11 @@ async def test_check_template_contracts_checks_extractors_on_all_registered_node
                 "def transform(users):\n    return [{'m': u['node_method']} for u in users]\n",
             )
 
-            # 2. Шаблон с зарегистрированной локацией, у которого required_user_data_obj = SQL NULL (как сразу после create).
-            tmp_null_id = await conn.fetchval(
+            # 2. Шаблон с зарегистрированной локацией и дефолтным required_user_data_obj = '{}' (как сразу после create).
+            tmp_default_req_id = await conn.fetchval(
                 """
                 INSERT INTO proto_templates (title, url_tmp, status, is_accepted, sub_prepare_script)
-                VALUES ('test-cli-null-required', 'vless://{{node___address}}#{{node___title}}', 1, true, $1)
+                VALUES ('test-cli-default-required', 'vless://{{node___address}}#{{node___title}}', 1, true, $1)
                 RETURNING id
                 """,
                 "def prepare_sub(rows):\n    return [{'conf': 'ok'} for _ in rows]\n",
@@ -587,25 +587,24 @@ async def test_check_template_contracts_checks_extractors_on_all_registered_node
                 """
                 INSERT INTO nodes_protocols (
                     tmp_id, node_id, title, config_path, config_link, reg_status,
-                    sub_node_address, constant_node_data_obj
+                    sub_node_address
                 )
-                VALUES ($1, $2, 'Null Req Loc', '/etc/n1.json', 'vless://u@h:443', 2, 'n1.example.test', '{}'::jsonb)
+                VALUES ($1, $2, 'Default Req Loc', '/etc/n1.json', 'vless://u@h:443', 2, 'n1.example.test')
                 """,
-                tmp_null_id,
+                tmp_default_req_id,
                 node_id,
             )
 
-            # 3. Шаблон с NULL в constant_user_data_obj и constant_node_data_obj, но валидным required_user_data_obj:
-            #    по правилам ARQ (bulk_action_users_by_node) для обоих наборов констант подставляется {},
-            #    поэтому исправный экстрактор должен пройти без violations, а экстрактор, падающий на [], — попасть в violations.
+            # 3. Шаблон с дефолтными пустыми константами constant_user_data_obj / constant_node_data_obj:
+            #    исправный экстрактор должен пройти без violations, а экстрактор, падающий на [], — попасть в violations.
             tmp_null_consts_id = await conn.fetchval(
                 """
                 INSERT INTO proto_templates (
-                    title, url_tmp, status, is_accepted, required_user_data_obj, constant_user_data_obj
+                    title, url_tmp, status, is_accepted, required_user_data_obj
                 )
                 VALUES (
-                    'test-cli-arq-null-consts', 'vless://{{node___address}}#{{node___title}}', 1, true,
-                    '{"user_uuid": "{USER_UUID}", "user_sub_id": "{USER_SUB_ID}"}'::jsonb, NULL
+                    'test-cli-arq-default-consts', 'vless://{{node___address}}#{{node___title}}', 1, true,
+                    '{"user_uuid": "{USER_UUID}", "user_sub_id": "{USER_SUB_ID}"}'::jsonb
                 )
                 RETURNING id
                 """
@@ -614,9 +613,9 @@ async def test_check_template_contracts_checks_extractors_on_all_registered_node
                 """
                 INSERT INTO nodes_protocols (
                     tmp_id, node_id, title, config_path, config_link, reg_status,
-                    sub_node_address, constant_node_data_obj
+                    sub_node_address
                 )
-                VALUES ($1, $2, 'Null Const Node', '/etc/nc1.json', NULL, 2, 'nc1.example.test', NULL)
+                VALUES ($1, $2, 'Default Const Node', '/etc/nc1.json', NULL, 2, 'nc1.example.test')
                 """,
                 tmp_null_consts_id,
                 node_id,
@@ -705,8 +704,8 @@ async def test_check_template_contracts_checks_extractors_on_all_registered_node
     ext_violations = [
         item for item in report.violations if item.table == "templates_users_extractors" and item.record_id == ext_id
     ]
-    null_violations = [
-        item for item in report.violations if item.table == "proto_templates" and item.record_id == tmp_null_id
+    default_req_violations = [
+        item for item in report.violations if item.table == "proto_templates" and item.record_id == tmp_default_req_id
     ]
     ok_null_ext_violations = [
         item
@@ -739,8 +738,7 @@ async def test_check_template_contracts_checks_extractors_on_all_registered_node
     ]
     assert len(ext_violations) == 1
     assert "missing_input_key" in ext_violations[0].reason
-    assert len(null_violations) == 1
-    assert "invalid_value" in null_violations[0].reason
+    assert default_req_violations == []
     assert ok_null_ext_violations == []
     assert len(bad_empty_ext_violations) == 1
     assert len(empty_keyerr_violations) == 1
@@ -888,7 +886,7 @@ async def test_verify_batch_contracts_checks_single_user_hidden_peer_templates_s
     """CLI проверяет пачку из 1 пользователя, фильтры видимости/объединение шаблонов sub, будущий сид и check_ready()."""
     import asyncio
 
-    from template_runner.protocol import read_frame, read_payload, write_frame
+    from template_runner.core.protocol import read_frame, read_payload, write_frame
 
     runner = TemplateClient(template_runner_socket)
     seed_templates = load_seed_data()["proto_templates"]

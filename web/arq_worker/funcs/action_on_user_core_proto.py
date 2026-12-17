@@ -3,11 +3,12 @@ from typing import Literal
 
 from aiohttp import ClientSession, ClientResponseError
 from arq import ArqRedis
+from yarl import URL
 
+from template_runner import create_vpn_like_user
 from web.arq_worker.config import env
 from web.arq_worker.data.postgres import PgSql
 from web.arq_worker.depends_fabric import aiohttp_dep, arq_dep, pg_sql_dep
-from web.arq_worker.funcs.metrics_collector import create_vpn_like_user
 from web.arq_worker.utils.arq_logger_config import log_event
 from web.arq_worker.utils.anything import CoreProtoActions, NodeUris
 
@@ -93,8 +94,14 @@ async def action_on_core_proto_by_sub_plan(
                 'action': operation,
             }
 
-            # url = f"http://localhost:8200{NodeUris.proto_core_bulk_action}"
-            url = f"http://{node['private_ip']}:{node['api_port']}{NodeUris.proto_core_bulk_action}"
+            url = str(
+                URL.build(
+                    scheme='http',
+                    host=str(node['private_ip']),
+                    port=node['api_port'],
+                    path=NodeUris.proto_core_bulk_action,
+                )
+            )
 
             "3. Отправляем запрос на ноду"
             try:

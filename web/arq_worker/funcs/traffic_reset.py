@@ -11,25 +11,11 @@ from web.arq_worker.utils.arq_logger_config import log_event
 
 @pg_sql_dep
 @arq_dep
-async def reset_day_user_traffic(
-    ctx: dict, outbox_event_ids: list[dict] | None = None, db: PgSql = None, arq: ArqRedis = None
-):
-    """
-    Получилось неожиданно удобно. По-правильному эта функция должна называться `execute_bulk_add_by_users` при указании пользователей
-    1. По-хорошему ресет трафика должен быть 3-уровневым:
-        1. крона тригерится, находит пользователей
-        2. ЭТА функция исполняет бульк вставку + чейнит на саму функцию бульк-вставки
-        3. bulk_add_users_into_single_node
-    А крона должна быть вынесена
-    """
-    log_event(
-        f'\033[35m[ARQ Traffic Reset]\033[0m Обнуление трафика пользователей. \033[34m(Крона, если outbox_event_ids = None)\033[0m | outbox_event_ids: {outbox_event_ids}',
-        level='WARNING',
-    )
-    if outbox_event_ids:
-        unlock_users_by_node = await db.core_proto_bulk.get_meta_for_bulk(outbox_event_ids)
-    else:
-        unlock_users_by_node = await db.traffic_reset.reset_user_traffic_per_day()
+async def reset_day_user_traffic(ctx: dict, db: PgSql | None = None, arq: ArqRedis | None = None):
+    """Крона ежедневного сброса дневного трафика и возврата разблокированных пользователей в ядра."""
+    assert db is not None and arq is not None
+    log_event('\033[35m[ARQ Traffic Reset]\033[0m Крона обнуления дневного трафика пользователей', level='WARNING')
+    unlock_users_by_node = await db.traffic_reset.reset_user_traffic_per_day()
     users_to_add = sum(len(vnode['users']) for vnode in unlock_users_by_node)
     log_event(
         f'\033[32m[ARQ Traffic Reset]\033[0m Крона по возврату пользователей после обнуления трафика | total_adds: \033[31m{users_to_add}\033[0m'
@@ -66,4 +52,4 @@ async def reset_day_user_traffic(
             )
 
     await asyncio.gather(*[enqueue_add(node) for node in unlock_users_by_node if len(node['users']) > 0])
-    return {'success': True, 'message': 'Трафик пользователей обнулён', 'is_definite_users': bool(outbox_event_ids)}
+    return {'success': True, 'message': 'Трафик пользователей обнулён'}

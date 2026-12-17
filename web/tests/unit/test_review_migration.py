@@ -48,7 +48,20 @@ async def test_review_migration(upgrade):
                 # Сверенные идентификаторы известны только в этой фикстуре.
                 await db.execute('UPDATE pay_orders SET sub_plan_id=24, offer_id=42')
             migrate('head')
-            assert await db.fetchval('SELECT version_num FROM alembic_version') == 'cf5410ae9281'
+            assert await db.fetchval('SELECT version_num FROM alembic_version') == 'd4e8f1a2b3c4'
+            jsonb_cols = await db.fetch("""
+                SELECT table_name, column_name, is_nullable, column_default
+                FROM information_schema.columns
+                WHERE (table_name = 'proto_templates' AND column_name IN ('required_user_data_obj', 'constant_user_data_obj'))
+                   OR (table_name = 'nodes_protocols' AND column_name = 'constant_node_data_obj')
+            """)
+            assert {
+                (r['table_name'], r['column_name']): (r['is_nullable'], r['column_default']) for r in jsonb_cols
+            } == {
+                ('proto_templates', 'required_user_data_obj'): ('NO', "'{}'::jsonb"),
+                ('proto_templates', 'constant_user_data_obj'): ('NO', "'{}'::jsonb"),
+                ('nodes_protocols', 'constant_node_data_obj'): ('NO', "'{}'::jsonb"),
+            }
             assert not await db.fetch('SELECT metrics_ack FROM nodes_protocols')
             fields = await db.fetch("""SELECT column_name, is_nullable FROM information_schema.columns
                 WHERE table_name='pay_orders' AND column_name IN ('sub_plan_id','offer_id','payment_token_hash')""")

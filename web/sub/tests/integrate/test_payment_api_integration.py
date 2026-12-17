@@ -112,42 +112,61 @@ def purchase(seed):
     return dict(tg_id=700001, sub_plan_id=seed['plan_id'], offer_id=seed['offer_id'], description='Тест')
 
 
-async def test_bot_link_contract(test_payment_client, payment_seed, monkeypatch):
-    """Клиент бота и реальный ASGI sub. Подменён только сетевой транспорт."""
-    from contextlib import asynccontextmanager
-    from unittest.mock import AsyncMock
+async def test_bot_link_contract(test_payment_client, payment_seed):
+    """Прямой HTTP-контракт маршрута /api/v1/tg-bot/robokassa/get_pay_link без импорта пакета bot."""
+    response = await test_payment_client.post('/api/v1/tg-bot/robokassa/get_pay_link', json=purchase(payment_seed))
+    assert response.status_code == 200
+    body = response.json()
+    assert body['success'] is True
+    assert parse_qs(urlparse(body['payment_url']).query)['Shp_user_id'] == [str(payment_seed['user_id'])]
 
-    for name in (
-        'START',
-        'PROFILE',
-        'HELP',
-        'ABOUT',
-        'SUBSCRIPTIONS_SHOP_INTRO',
-        'SUBSCRIPTIONS_SHOP_EXTENT',
-        'USER_PROFILE_SUBS_INTRO',
-        'SUBSCRIPTIONS_USER_EXTENT',
-        'SUBSCRIPTIONS_OFFERS_INTRO',
-        'SUBSCRIPTIONS_OFFERS_EXTENT',
-        'PAY_WINDOW',
-    ):
-        monkeypatch.setenv('MESSAGE_' + name, 'Тест')
-    for name in ('ADMIN_TG_ID', 'USER_REQ_LIMIT', 'USER_REQ_WINDOW_SECONDS', 'SHOP_SUB_PLANS_TTL'):
-        monkeypatch.setenv(name, '10')
-    monkeypatch.setenv('BOT_TOKEN', '123456:dummy')
-    monkeypatch.setenv('SUB_SERVICE_URL', 'http://test')
-    from bot.core.api.aiohttp_conn import SubServiceConn
 
-    class Transport:
-        @asynccontextmanager
-        async def request(self, method, url, **kwargs):
-            result = await test_payment_client.request(method, url, **kwargs)
-            result.status = result.status_code
-            result.json = AsyncMock(return_value=result.json())
-            yield result
+async def test_expired_sub_revoke_preserves_paid_order_webhook_and_revenue(test_payment_client, payment_seed, db_pool):
+    """После оплаты и отзыва истёкшей подписки pay_orders.status остаётся success, повтор webhook -> 200 OK, дашборд сохраняет выручку."""
+    from web.arq_worker.data.sql_queries.action_core_proto_sql import BulkActionsQueries
 
-    ok, url = await SubServiceConn(Transport()).sub_plans.api_get_payment_link(**purchase(payment_seed))
-    assert ok, type(url).__name__
-    assert parse_qs(urlparse(url).query)['Shp_user_id'] == [str(payment_seed['user_id'])]
+    # 1. Создаём заказ и оплачиваем его подписанным webhook
+    create_resp = await test_payment_client.post('/api/v1/tg-bot/robokassa/get_pay_link', json=purchase(payment_seed))
+    assert create_resp.status_code == 200
+    query_params = parse_qs(urlparse(create_resp.json()['payment_url']).query)
+    order_id = int(query_params['InvId'][0])
+    out_sum = query_params['OutSum'][0]
+    webhook_data = create_valid_webhook_payload_dict(
+        order_id=order_id,
+        user_id=payment_seed['user_id'],
+        sub_plan_id=payment_seed['plan_id'],
+        offer_id=payment_seed['offer_id'],
+        amount=out_sum,
+    )
+
+    first_webhook = await test_payment_client.post('/api/v1/robokassa/webhook', data=webhook_data)
+    assert first_webhook.status_code == 200
+    assert first_webhook.text == f'OK{order_id}'
+
+    # 2. Истекаем подписку и запускаем SQL-отзыв (revoke_sub_plan_by_expire)
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE user_subs SET expire_date = now() - interval '1 hour', infinite_expire = false WHERE order_id = $1",
+            order_id,
+        )
+        await BulkActionsQueries(conn).get_and_lock_expired_subs_grouped_by_node()
+
+        status_after = await conn.fetchval('SELECT status FROM pay_orders WHERE id = $1', order_id)
+        is_active_after = await conn.fetchval('SELECT is_active FROM user_subs WHERE order_id = $1', order_id)
+        revenue_row = await conn.fetchrow(
+            "SELECT count(*) AS paid_24h, coalesce(sum(cost), 0) AS revenue_24h_kopecks "
+            "FROM pay_orders WHERE status = 2 AND timestamp BETWEEN now() - interval '24 hours' AND now()"
+        )
+
+    assert is_active_after is False
+    assert status_after == 2  # PayStatuses.success
+    assert revenue_row['paid_24h'] >= 1
+    assert revenue_row['revenue_24h_kopecks'] >= 500
+
+    # 3. Повтор подписанного webhook возвращает 200 OK{InvId}, а не 409
+    repeat_webhook = await test_payment_client.post('/api/v1/robokassa/webhook', data=webhook_data)
+    assert repeat_webhook.status_code == 200
+    assert repeat_webhook.text == f'OK{order_id}'
 
 
 async def test_untrusted_order(test_payment_app, test_payment_client, payment_seed, db_pool, redis_pool):

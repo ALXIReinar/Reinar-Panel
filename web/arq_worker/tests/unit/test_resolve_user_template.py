@@ -10,11 +10,10 @@ import pytest
 # ВАЖНО: Отключаем db_seed для unit-тестов (они не требуют БД)
 pytestmark = pytest.mark.usefixtures()
 
-from web.arq_worker.funcs.metrics_collector import resolve_user_template  # noqa: E402
+from template_runner import create_vpn_like_user, resolve_user_template  # noqa: E402
 
 
 def test_saved_constants_cannot_override_operation_identity():
-    from web.arq_worker.funcs.metrics_collector import create_vpn_like_user
 
     success, user = create_vpn_like_user(
         "operation-uuid",

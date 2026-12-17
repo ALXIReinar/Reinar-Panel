@@ -9,7 +9,7 @@ Helper функции для тестирования prepare_sub скрипто
 
 import re  # noqa: I001
 from urllib.parse import quote  # noqa: F401
-from template_runner.link import render_link
+from template_runner.core.link import render_link
 from flatten_json import flatten
 from pydantic import IPvAnyAddress  # noqa: F401
 import orjson

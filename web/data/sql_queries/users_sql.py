@@ -66,6 +66,7 @@ class UsersQueries:
                    NOT infinite_traffic AND (
                        (used_mb_limit IS NOT NULL AND COALESCE(used_mb, 0) >= used_mb_limit)
                        OR (traffic_limit_day IS NOT NULL AND traffic_limit_day <= 0)
+                       OR (used_mb_limit IS NULL AND traffic_limit_day IS NULL)
                    ) AS still_limited
             FROM user_subs
             WHERE {selection}
@@ -284,9 +285,9 @@ class UsersQueries:
     async def edit_user_subs(
         self,
         user_id: int,
-        upd_subs: list[UserSubUpdItem],
-        del_sub_ids: list[int],
-        add_subs: list[UserSubAddItem],
+        upd_subs: list[UserSubUpdItem] | None,
+        del_sub_ids: list[int] | None,
+        add_subs: list[UserSubAddItem] | None,
     ):
         deleted_subs, add_sub_ids, upd_sub_ids = [], [], []
 
@@ -361,143 +362,156 @@ class UsersQueries:
         DELETE FROM user_subs WHERE user_id = $3 AND id = ANY($4)
         '''
 
-        "Удаление (выполняется первым, чтобы освободить constraint UNIQUE (user_id, sub_plan_id))"
-        if del_sub_ids:
-            deleted_subs = await self.conn.fetch(
-                query.format(edit_query=del_query),
-                CoreProtoActions.delete,
-                VnodeRegStatuses.success,
-                user_id,
-                del_sub_ids,
-            )
-            log_event(
-                f'Удалили подписки пользователя | user_sub_ids: \033[31m{del_sub_ids}\033[0m; user_id: \033[35m{user_id}\033[0m',
-                level='WARNING',
-            )
+        async with self.conn.transaction():
+            "Удаление (выполняется первым, чтобы освободить constraint UNIQUE (user_id, sub_plan_id))"
+            if del_sub_ids:
+                deleted_subs = await self.conn.fetch(
+                    query.format(edit_query=del_query),
+                    CoreProtoActions.delete,
+                    VnodeRegStatuses.success,
+                    user_id,
+                    del_sub_ids,
+                )
+                log_event(
+                    f'Удалили подписки пользователя | user_sub_ids: \033[31m{del_sub_ids}\033[0m; user_id: \033[35m{user_id}\033[0m',
+                    level='WARNING',
+                )
 
-        "Обновление"
-        if upd_subs:
-            for item in upd_subs:
-                updates, params, param_idx = [], [], 3
+            "Обновление"
+            if upd_subs:
+                for item in upd_subs:
+                    updates: list[str] = []
+                    params: list[object] = []
+                    param_idx = 3
 
-                if item.b64_id is not None:
-                    updates.append(f'b64_id = ${param_idx}')
-                    params.append(item.b64_id)
-                    param_idx += 1
+                    if item.b64_id is not None:
+                        updates.append(f'b64_id = ${param_idx}')
+                        params.append(item.b64_id)
+                        param_idx += 1
 
-                if item.traffic_used_mb is not None:
-                    updates.append(f'used_mb = ${param_idx}')
-                    params.append(item.traffic_used_mb)
-                    param_idx += 1
+                    if item.traffic_used_mb is not None:
+                        updates.append(f'used_mb = ${param_idx}')
+                        params.append(item.traffic_used_mb)
+                        param_idx += 1
 
-                if item.traffic_used_day_mb is not None:
-                    updates.append(f'traffic_used_day_mb = ${param_idx}')
-                    params.append(item.traffic_used_day_mb)
-                    param_idx += 1
+                    if item.traffic_used_day_mb is not None:
+                        updates.append(f'traffic_used_day_mb = ${param_idx}')
+                        params.append(item.traffic_used_day_mb)
+                        param_idx += 1
 
-                if item.traffic_limit_day_mb != 0:
-                    updates.append(f'traffic_limit_day = ${param_idx}')
-                    params.append(item.traffic_limit_day_mb)
-                    param_idx += 1
+                    if item.traffic_limit_day_mb != 0:
+                        updates.append(f'traffic_limit_day = ${param_idx}')
+                        params.append(item.traffic_limit_day_mb)
+                        param_idx += 1
 
-                if item.traffic_limit_mb != 0:
-                    updates.append(f'used_mb_limit = ${param_idx}')
-                    params.append(item.traffic_limit_mb)
-                    param_idx += 1
+                    if item.traffic_limit_mb != 0:
+                        updates.append(f'used_mb_limit = ${param_idx}')
+                        params.append(item.traffic_limit_mb)
+                        param_idx += 1
 
-                if item.infinite_traffic is not None:
-                    updates.append(f'infinite_traffic = ${param_idx}')
-                    params.append(item.infinite_traffic)
-                    param_idx += 1
+                    if item.infinite_traffic is not None:
+                        updates.append(f'infinite_traffic = ${param_idx}')
+                        params.append(item.infinite_traffic)
+                        param_idx += 1
 
-                if item.expire_date is not None:
-                    updates.append(f'expire_date = ${param_idx}')
-                    params.append(item.expire_date)
-                    param_idx += 1
+                    if item.expire_date is not None:
+                        updates.append(f'expire_date = ${param_idx}')
+                        params.append(item.expire_date)
+                        param_idx += 1
 
-                if item.infinite_expire is not None:
-                    updates.append(f'infinite_expire = ${param_idx}')
-                    params.append(item.infinite_expire)
-                    param_idx += 1
+                    if item.infinite_expire is not None:
+                        updates.append(f'infinite_expire = ${param_idx}')
+                        params.append(item.infinite_expire)
+                        param_idx += 1
 
-                if item.order_id != 0:
-                    updates.append(f'order_id = ${param_idx}')
-                    params.append(item.order_id)
-                    param_idx += 1
+                    if item.order_id != 0:
+                        updates.append(f'order_id = ${param_idx}')
+                        params.append(item.order_id)
+                        param_idx += 1
 
-                upd_query = f'''
-                UPDATE user_subs SET {', '.join(updates)}
-                WHERE user_id = $1 AND id = $2
-                RETURNING id
-                '''
-                if params:
-                    sub_upd_id = await self.conn.fetchval(upd_query, user_id, item.user_sub_id, *params)
-                    upd_sub_ids.append(sub_upd_id)
-                    log_event(
-                        f'Обновили параметры подписки пользователя | user_sub_id: \033[33m{item.user_sub_id}\033[0m; upd_params: \033[34m{list(zip(updates, params))}\033[0m'
-                    )
+                    upd_query = f'''
+                    UPDATE user_subs SET {', '.join(updates)}
+                    WHERE user_id = $1 AND id = $2
+                    RETURNING id
+                    '''
+                    if params:
+                        sub_upd_id = await self.conn.fetchval(upd_query, user_id, item.user_sub_id, *params)
+                        upd_sub_ids.append(sub_upd_id)
+                        log_event(
+                            f'Обновили параметры подписки пользователя | user_sub_id: \033[33m{item.user_sub_id}\033[0m; upd_params: \033[34m{list(zip(updates, params))}\033[0m'
+                        )
 
-        "Вставка (выполняется последней, после освобождения constraint через DELETE)"
-        if add_subs:
-            log_event(f'\033[34m{add_subs[0].model_dump()}\033[0m', level='DEBUG')
-            "Явная распаковка полей для соответствия порядку в UNNEST"
-            (
-                order_ids,
-                sub_plan_ids,
-                is_actives,
-                is_limiteds,
-                exp_dates,
-                traf_ud_mb,
-                inf_traf,
-                b64_ids,
-                uuids,
-                inf_exp,
-                traf_ld_mb,
-                traf_u_mb,
-                traf_l_mb,
-            ) = zip(
-                *[
-                    (
-                        item.order_id,
-                        item.sub_plan_id,
-                        item.is_active,
-                        item.is_limited,
-                        item.expire_date,
-                        item.traffic_used_day_mb,
-                        item.infinite_traffic,
-                        item.b64_id,
-                        item.uuid,
-                        item.infinite_expire,
-                        item.traffic_limit_day_mb,
-                        item.traffic_used_mb,
-                        item.traffic_limit_mb,
-                    )
-                    for item in add_subs
-                ]
-            )
-            add_sub_ids = await self.conn.fetch(
-                query.format(edit_query=add_query),
-                CoreProtoActions.add,
-                VnodeRegStatuses.success,
-                order_ids,
-                sub_plan_ids,
-                is_actives,
-                is_limiteds,
-                exp_dates,
-                traf_ud_mb,
-                inf_traf,
-                b64_ids,
-                uuids,
-                inf_exp,
-                traf_ld_mb,
-                traf_u_mb,
-                traf_l_mb,
-                user_id,
-            )
-            # Извлекаем user_sub_id из JSON поля 'users' (массив пользователей на нодах)
-            added_user_sub_ids = set([user['user_sub_id'] for node in add_sub_ids for user in node['users']])
-            log_event(
-                f'Добавили новую подписку пользователю | user_sub_ids: \033[34m{added_user_sub_ids}\033[0m; user_id: \033[32m{user_id}\033[0m'
-            )
+            "Вставка (выполняется последней, после освобождения constraint через DELETE)"
+            if add_subs:
+                requested_plan_ids = sorted({item.sub_plan_id for item in add_subs})
+                available_rows = await self.conn.fetch(
+                    'SELECT id FROM sub_plans WHERE id = ANY($1::integer[]) AND NOT is_deleted ORDER BY id FOR SHARE',
+                    requested_plan_ids,
+                )
+                available_ids = {row['id'] for row in available_rows}
+                missing_ids = [pid for pid in requested_plan_ids if pid not in available_ids]
+                if missing_ids:
+                    raise LookupError(f'Тарифный план не найден или архивирован: {missing_ids}')
+
+                log_event(f'\033[34m{add_subs[0].model_dump()}\033[0m', level='DEBUG')
+                "Явная распаковка полей для соответствия порядку в UNNEST"
+                (
+                    order_ids,
+                    sub_plan_ids,
+                    is_actives,
+                    is_limiteds,
+                    exp_dates,
+                    traf_ud_mb,
+                    inf_traf,
+                    b64_ids,
+                    uuids,
+                    inf_exp,
+                    traf_ld_mb,
+                    traf_u_mb,
+                    traf_l_mb,
+                ) = zip(
+                    *[
+                        (
+                            item.order_id,
+                            item.sub_plan_id,
+                            item.is_active,
+                            item.is_limited,
+                            item.expire_date,
+                            item.traffic_used_day_mb,
+                            item.infinite_traffic,
+                            item.b64_id,
+                            item.uuid,
+                            item.infinite_expire,
+                            item.traffic_limit_day_mb,
+                            item.traffic_used_mb,
+                            item.traffic_limit_mb,
+                        )
+                        for item in add_subs
+                    ]
+                )
+                add_sub_ids = await self.conn.fetch(
+                    query.format(edit_query=add_query),
+                    CoreProtoActions.add,
+                    VnodeRegStatuses.success,
+                    order_ids,
+                    sub_plan_ids,
+                    is_actives,
+                    is_limiteds,
+                    exp_dates,
+                    traf_ud_mb,
+                    inf_traf,
+                    b64_ids,
+                    uuids,
+                    inf_exp,
+                    traf_ld_mb,
+                    traf_u_mb,
+                    traf_l_mb,
+                    user_id,
+                )
+                # Извлекаем user_sub_id из JSON поля 'users' (массив пользователей на нодах)
+                added_user_sub_ids = set([user['user_sub_id'] for node in add_sub_ids for user in node['users']])
+                log_event(
+                    f'Добавили новую подписку пользователю | user_sub_ids: \033[34m{added_user_sub_ids}\033[0m; user_id: \033[32m{user_id}\033[0m'
+                )
 
         return deleted_subs, add_sub_ids, upd_sub_ids

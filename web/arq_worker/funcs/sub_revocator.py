@@ -16,6 +16,11 @@ async def revoke_sub_plan_by_expire(ctx: dict, db: PgSql = None, arq: ArqRedis =
     log_event(
         '\033[31m[ARQ Sub Revoke]\033[0m Срок действия подписки истёк. Крона по удалению пользователей из ядер протоколов'
     )
+    expired_orders_count = await db.core_proto_bulk.expire_stale_pending_orders()
+    if expired_orders_count:
+        log_event(
+            f'\033[31m[ARQ Sub Revoke]\033[0m Просроченные неоплаченные заказы переведены в expired | count: \033[33m{expired_orders_count}\033[0m'
+        )
     expired_users_by_node = await db.core_proto_bulk.get_and_lock_expired_subs_grouped_by_node()
     if not expired_users_by_node:
         log_event('\033[31m[ARQ Sub Revoke]\033[0m Нет истёкших подписок. Idle')

@@ -4,6 +4,7 @@ from aiohttp import ClientResponseError, ClientError
 from fastapi import APIRouter, HTTPException
 from fastapi.params import Query
 from starlette.requests import Request
+from yarl import URL
 
 from web.schemas.node_commander_schema import CommandExecuted, ConfigRead, ConfigWritten, CoreActionQueued
 from web.config_dir.config import NodeExecAiohttpDep, ArqDep
@@ -54,8 +55,7 @@ async def execute_cmd_on_node(
     )
 
     "Отправка команды на ноду"
-    # url = f'http://localhost:18100{NodeUris.exec_cmd}' if env.app_mode == AppMode.LOCAL else f'http://{body.private_ip}:{body.api_port}{NodeUris.exec_cmd}'
-    url = f'http://{body.private_ip}:{body.api_port}{NodeUris.exec_cmd}'
+    url = str(URL.build(scheme='http', host=str(body.private_ip), port=body.api_port, path=NodeUris.exec_cmd))
     try:
         async with aio_http.post(url, json={'command': body.cmd}) as resp:
             resp.raise_for_status()
@@ -135,8 +135,14 @@ async def config_file_read(
 
     "Запрашиваем файл с ноды"
     try:
-        # url = f'http://localhost:18100{NodeUris.get_config_file}' if env.app_mode == AppMode.LOCAL else f'http://{node_info['private_ip']}:{node_info['api_port']}{NodeUris.get_config_file}'
-        url = f'http://{node_info["private_ip"]}:{node_info["api_port"]}{NodeUris.get_config_file}'
+        url = str(
+            URL.build(
+                scheme='http',
+                host=str(node_info['private_ip']),
+                port=node_info['api_port'],
+                path=NodeUris.get_config_file,
+            )
+        )
         json_body = {
             'node_proto_id': q_params.node_proto_id,
             'path': node_info['config_path'],
@@ -211,8 +217,14 @@ async def config_file_write(
 
     "Запись файла на ноде"
     try:
-        # url = f'{node_info['private_ip']}:{node_info['api_port']}{NodeUris.write_config_file}' if env.app_mode != AppMode.LOCAL else f'http://localhost:18100{NodeUris.write_config_file}'
-        url = f'http://{node_info["private_ip"]}:{node_info["api_port"]}{NodeUris.write_config_file}'
+        url = str(
+            URL.build(
+                scheme='http',
+                host=str(node_info['private_ip']),
+                port=node_info['api_port'],
+                path=NodeUris.write_config_file,
+            )
+        )
         json_body = {
             'node_proto_id': body.node_proto_id,
             'tmp_link': node_info['url_tmp'],

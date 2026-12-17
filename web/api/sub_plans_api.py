@@ -47,26 +47,36 @@ async def create_sub_plan(body: SubPlanCreateSchema, request: Request, db: PgSql
     return {'success': True, 'message': 'Группа подписок создана', 'plan': plan_id}
 
 
-def _plan_error(request: Request, status: int, message: str) -> HTTPException:
-    log_event(
-        f'{message} | admin_id: \033[31m{request.state.admin_id}\033[0m',
-        request=request,
-        level='WARNING',
-    )
-    return HTTPException(status_code=status, detail={'success': False, 'message': message})
-
-
 @router.post('/{plan_id}/offers', status_code=201, response_model=OfferCreated)
 async def create_offer(plan_id: int, body: OfferCreate, request: Request, db: PgSqlDep, _: JWTCookieDep):
     """Создание ценового предложения тарифа."""
     try:
         offer_id = await db.sub_plans.create_offer(plan_id, body)
         if offer_id is None:
-            raise _plan_error(request, 404, "Группа подписок не найдена")
+            log_event(
+                f'Группа подписок не найдена | plan_id: \033[31m{plan_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+                request=request,
+                level='WARNING',
+            )
+            raise HTTPException(status_code=404, detail={'success': False, 'message': 'Группа подписок не найдена'})
     except ForeignKeyViolationError as exc:
-        raise _plan_error(request, 404, 'Группа подписок не найдена') from exc
+        log_event(
+            f'Группа подписок не найдена | plan_id: \033[31m{plan_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(
+            status_code=404, detail={'success': False, 'message': 'Группа подписок не найдена'}
+        ) from exc
     except UniqueViolationError as exc:
-        raise _plan_error(request, 409, 'Позиция активного предложения занята') from exc
+        log_event(
+            f'Позиция активного предложения занята | plan_id: \033[31m{plan_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(
+            status_code=409, detail={'success': False, 'message': 'Позиция активного предложения занята'}
+        ) from exc
 
     log_event(
         f'Предложение создано | plan_id: \033[32m{plan_id}\033[0m; offer_id: \033[36m{offer_id}\033[0m',
@@ -81,9 +91,19 @@ async def delete_offer(plan_id: int, offer_id: int, request: Request, db: PgSqlD
     try:
         deleted = await db.sub_plans.delete_offer(plan_id, offer_id)
     except ForeignKeyViolationError as exc:
-        raise _plan_error(request, 409, 'Предложение используется') from exc
+        log_event(
+            f'Предложение используется | plan_id: \033[31m{plan_id}\033[0m; offer_id: \033[31m{offer_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=409, detail={'success': False, 'message': 'Предложение используется'}) from exc
     if not deleted:
-        raise _plan_error(request, 404, 'Предложение не найдено')
+        log_event(
+            f'Предложение не найдено | plan_id: \033[31m{plan_id}\033[0m; offer_id: \033[31m{offer_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Предложение не найдено'})
 
     log_event(
         f'Предложение удалено | plan_id: \033[32m{plan_id}\033[0m; offer_id: \033[36m{offer_id}\033[0m',
@@ -103,11 +123,30 @@ async def update_sub_plan(plan_id: int, body: SubPlanUpdateSchema, request: Requ
     try:
         offers_upd_count = await db.sub_plans.update(plan_id, body)
     except OfferNotFoundError as exc:
-        raise _plan_error(request, 404, 'Предложение не найдено в группе подписок') from exc
+        log_event(
+            f'Предложение не найдено в группе подписок | plan_id: \033[31m{plan_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(
+            status_code=404, detail={'success': False, 'message': 'Предложение не найдено в группе подписок'}
+        ) from exc
     except UniqueViolationError as exc:
-        raise _plan_error(request, 409, 'Название или позиция уже заняты') from exc
+        log_event(
+            f'Название или позиция уже заняты | plan_id: \033[31m{plan_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(
+            status_code=409, detail={'success': False, 'message': 'Название или позиция уже заняты'}
+        ) from exc
     if offers_upd_count is None:
-        raise _plan_error(request, 404, 'Группа подписок не найдена')
+        log_event(
+            f'Группа подписок не найдена | plan_id: \033[31m{plan_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Группа подписок не найдена'})
     log_event(
         f'Группа подписок обновлена | plan_id: \033[32m{plan_id}\033[0m; admin_id: \033[32m{request.state.admin_id}\033[0m',
         request=request,
@@ -184,7 +223,12 @@ async def edit_vnodes_loadout(
     """
     changes = await db.sub_plans.edit_vnodes_set(plan_id, body.add_vnodes, body.remove_vnodes)
     if changes is None:
-        raise _plan_error(request, 404, 'Группа подписок не найдена')
+        log_event(
+            f'Группа подписок не найдена | plan_id: \033[31m{plan_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Группа подписок не найдена'})
     attached, detached = changes
     add_job, del_job = None, None
 

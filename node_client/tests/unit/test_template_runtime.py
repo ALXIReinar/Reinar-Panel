@@ -11,7 +11,7 @@ from node_client.api.proto_core.write_behind_caching_file import ConfigWriteBuff
 from node_client.api.sandbox.core_api import call_core_api
 from node_client.api.sandbox.script_runner import TemplateScript
 from template_runner.client import TemplateClient
-from template_runner.protocol import TemplateError
+from template_runner.core.protocol import TemplateError
 from template_runner.server import TemplateServer
 
 

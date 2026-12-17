@@ -6,8 +6,8 @@ from functools import lru_cache
 from types import CodeType
 from typing import Any
 
-from template_runner.compiler import TemplateCompiler
-from template_runner.protocol import TemplateError, diagnose_json_error
+from template_runner.core.protocol import TemplateError, diagnose_json_error
+from template_runner.runtime.compiler import TemplateCompiler
 
 _COMPILE = lru_cache(maxsize=128)(TemplateCompiler._get_compiled_code)
 _SCOPES: OrderedDict[tuple[str, str, str | None], dict] = OrderedDict()

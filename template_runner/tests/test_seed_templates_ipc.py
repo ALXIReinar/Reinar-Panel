@@ -11,9 +11,9 @@ import pytest
 from flatten_json import flatten
 from jinja2 import Template
 
+from template_runner import create_vpn_like_user
 from template_runner.client import TemplateClient
 from template_runner.server import TemplateServer
-from web.sub.template_inputs import create_vpn_like_user
 from web.sub.tests.utils.prepare_sub_helpers import extract_jinja_placeholders, generate_mock_node_config
 
 SEED_PATH = Path(__file__).resolve().parents[2] / "web" / "db" / "seed_data.json"

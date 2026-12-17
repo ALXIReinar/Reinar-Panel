@@ -14,7 +14,9 @@ FROM python:3.12-slim AS runtime
 WORKDIR /app
 
 COPY --from=builder /opt/venv /opt/venv
-COPY __init__.py ast_validator.py client.py compiler.py execution.py process_limits.py protocol.py relay.py server.py worker.py /app/template_runner/
+COPY __init__.py client.py server.py /app/template_runner/
+COPY core /app/template_runner/core
+COPY runtime /app/template_runner/runtime
 
 RUN install -d -o 10001 -g 10001 -m 0755 /run/reinar-template
 

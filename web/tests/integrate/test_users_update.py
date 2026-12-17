@@ -431,3 +431,58 @@ class TestUpdateUserSubs:
             )
             # Должна быть хотя бы одна активная (первая) + новая
             assert active_subs >= 1
+
+    @pytest.mark.asyncio
+    async def test_add_archived_plan_rejected_and_existing_sub_works(self, client, user_with_subs, mock_arq, db_pool):
+        """Архивный план нельзя назначить вручную; существующая подписка на нём продолжает обновляться."""
+        user_id = user_with_subs["user_id"]
+        user_sub_id = user_with_subs["user_sub_id"]
+        plan_id_1 = user_with_subs["plan_id"]
+        plan_id_2 = user_with_subs["plan_id_2"]
+
+        # Архивируем оба плана: на plan_id_1 уже есть подписка, на plan_id_2 пытаемся добавить новую
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE sub_plans SET is_deleted = true WHERE id = ANY($1::int[])", [plan_id_1, plan_id_2]
+            )
+
+        # Попытка добавить подписку на архивный план отклоняется
+        response = await client.put(
+            f"/api/v1/private/users/subs/{user_id}",
+            json={
+                "user_subs_to_add": [
+                    {
+                        "b64_id": "archived_plan_token",
+                        "uuid": "eeeeeeee-ffff-0000-1111-222222222222",
+                        "sub_plan_id": plan_id_2,
+                        "expire_date": "2026-12-31T23:59:59Z",
+                        "infinite_traffic": False,
+                        "infinite_expire": False,
+                    }
+                ]
+            },
+        )
+        assert response.status_code in (404, 409)
+        async with db_pool.acquire() as conn:
+            assert (
+                await conn.fetchval(
+                    "SELECT COUNT(*) FROM user_subs WHERE user_id = $1 AND sub_plan_id = $2", user_id, plan_id_2
+                )
+                == 0
+            )
+            assert await conn.fetchval("SELECT COUNT(*) FROM sub_nodes_outbox") == 0
+
+        # Существующая подписка на архивном plan_id_1 продолжает обновляться
+        upd_response = await client.put(
+            f"/api/v1/private/users/subs/{user_id}",
+            json={
+                "user_subs_to_update": [
+                    {
+                        "user_sub_id": user_sub_id,
+                        "expire_date": "2027-01-01T00:00:00Z",
+                    }
+                ]
+            },
+        )
+        assert upd_response.status_code == 200
+        assert upd_response.json()["updated_subs_ids"] == [user_sub_id]

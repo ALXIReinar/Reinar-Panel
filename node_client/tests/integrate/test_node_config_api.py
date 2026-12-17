@@ -503,3 +503,35 @@ async def test_config_change_waits_for_inflight_flush(client, tmp_path, monkeypa
         assert result.json()["registered"] == [41]
         await buffer._write_node_to_disk(41)
         assert replaced_paths == [config_path, str(new_path)]
+
+
+@pytest.mark.asyncio
+async def test_write_config_empty_rendered_link_returns_422_and_preserves_file(client, tmp_path):
+    """Пустой результат рендера URL-шаблона ({{missing}}) возвращает 422 и не перезаписывает конфиг на диске."""
+    from node_client.tests.utils.test_data_factory import create_vnode_item_with_config
+
+    item = create_vnode_item_with_config(tmp_path, 41)
+    path = item['filepath']
+    original = {'inbounds': [{'settings': {'clients': [{'id': 'keep-me'}]}}]}
+    _write_json(path, original)
+    await client.app.state.core_buffer.register_node(item)
+
+    response = await client.post(
+        WRITE_URL,
+        json={'node_proto_id': 41, 'path': path, 'content': '{"inbounds": []}', 'tmp_link': '{{missing}}'},
+    )
+    assert response.status_code == 422
+    assert _read_json(path) == original
+
+    # Допустимое отсутствие отдельных ключей при непустом итоговом результате сохраняется
+    ok_response = await client.post(
+        WRITE_URL,
+        json={
+            'node_proto_id': 41,
+            'path': path,
+            'content': '{"inbounds": []}',
+            'tmp_link': 'scheme://{custom}@{n_address}:{{missing}}',
+        },
+    )
+    assert ok_response.status_code == 200
+    assert ok_response.json()['config_link'] == 'scheme://{custom}@{n_address}:'

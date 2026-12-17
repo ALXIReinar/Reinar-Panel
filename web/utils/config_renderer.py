@@ -1,8 +1,8 @@
 import orjson
 from flatten_json import flatten
 
-from template_runner.client import TemplateClient
-from template_runner.link import render_link
+from template_runner.core.client import TemplateClient
+from template_runner.core.link import render_link
 
 
 async def generate_config_link_from_raw_content(

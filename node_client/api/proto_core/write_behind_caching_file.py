@@ -17,6 +17,7 @@ import orjson
 from fastapi.params import Depends
 from pydantic import ValidationError
 from starlette.requests import Request
+from yarl import URL
 
 from node_client.api.sandbox.hot_reload_executor import HotReloadExecutor
 from node_client.api.sandbox.script_runner import TemplateScript, invoke_script
@@ -24,8 +25,8 @@ from node_client.config import TMP_DIR, AdminPanelUris, AuditModes, env
 from node_client.exceptions import AdminPanelError, NodeInitError, NodeNotRegisteredError
 from node_client.schemas.node_startup_schema import VnodeServiceDataSchema
 from node_client.utils.logger_config import log_event
-from template_runner.client import TemplateClient
-from template_runner.protocol import TemplateError
+from template_runner.core.client import TemplateClient
+from template_runner.core.protocol import TemplateError
 
 
 async def _transform_users(script, users: list[dict]) -> list:
@@ -107,7 +108,15 @@ class ConfigWriteBuffer:
 
         # quote: «#», «?», «/» в имени ноды иначе обрезают или ломают путь
         uri = AdminPanelUris.startup.format(node_title=quote(env.node_title, safe=''))
-        url = f"http://{env.admin_panel_private_ip}:{env.admin_panel_port}{uri}"
+        url = str(
+            URL.build(
+                scheme='http',
+                host=str(env.admin_panel_private_ip),
+                port=env.admin_panel_port,
+                path=uri,
+                encoded=True,
+            )
+        )
         payload = {"node_proto_ids": node_proto_ids}
         if len(node_proto_ids) == 0:
             log_event(

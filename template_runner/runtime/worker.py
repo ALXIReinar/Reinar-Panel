@@ -7,11 +7,11 @@ from typing import Any
 
 import orjson
 
-from template_runner import protocol
-from template_runner.execution import execute
-from template_runner.process_limits import restrict_process_creation
-from template_runner.protocol import TemplateError, encode, read_frame, read_payload, write_frame, write_payload
-from template_runner.relay import loopback_relay
+from template_runner.core import protocol
+from template_runner.core.protocol import TemplateError, encode, read_frame, read_payload, write_frame, write_payload
+from template_runner.runtime.execution import execute
+from template_runner.runtime.process_limits import restrict_process_creation
+from template_runner.runtime.relay import loopback_relay
 
 _CORE_HOST_POSITION = {"bulk_add_users": 1, "bulk_delete_users": 1, "get_metrics": 0}
 _BATCH_PREFIX = b'{"result":['

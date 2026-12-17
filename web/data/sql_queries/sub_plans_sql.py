@@ -171,17 +171,6 @@ class SubPlansQueries:
 
     async def edit_vnodes_set(self, sub_plan_id: int, add_vnodes, remove_vnodes) -> tuple[list[int], list[int]] | None:
         """Блокируем доступный план на время обеих операций со связями."""
-        async with self.conn.transaction():
-            if not await self.conn.fetchval(
-                'SELECT id FROM sub_plans WHERE id=$1 AND NOT is_deleted FOR UPDATE', sub_plan_id
-            ):
-                return None
-            return await self._edit_vnodes(sub_plan_id, add_vnodes, remove_vnodes)
-
-    async def _edit_vnodes(self, sub_plan_id: int, add_vnodes, remove_vnodes) -> tuple[list[int], list[int]]:
-        """
-        Сначала обновление связей, затем оутбокс для удаления
-        """
         query = """
         WITH locations_edit AS (
             {edit_query}
@@ -204,32 +193,38 @@ class SubPlansQueries:
         DELETE FROM vnodes_sub_plans WHERE sub_plan_id = $1 AND node_proto_id = ANY($2)
         """
 
-        "Прикрепляем локации"
-        add_outbox_ids = []
-        if add_vnodes:
-            add_outbox_ids = await self.conn.fetch(
-                query.format(edit_query=query_add),
-                sub_plan_id,
-                add_vnodes,
-                CoreProtoActions.add,
-                VnodeRegStatuses.success,
-            )
-            log_event(
-                f'К тарифному плану добавлены ноды | sub_plan_id: \033[34m{sub_plan_id}\033[0m; node_proto_ids: \033[33m{add_vnodes}\033[0m; total_adds: \033[32m{len(add_outbox_ids)}\033[0m'
-            )
+        async with self.conn.transaction():
+            if not await self.conn.fetchval(
+                'SELECT id FROM sub_plans WHERE id=$1 AND NOT is_deleted FOR UPDATE', sub_plan_id
+            ):
+                return None
 
-        "Открепляем локации"
-        remove_outbox_ids = []
-        if remove_vnodes:
-            remove_outbox_ids = await self.conn.fetch(
-                query.format(edit_query=query_remove),
-                sub_plan_id,
-                remove_vnodes,
-                CoreProtoActions.delete,
-                VnodeRegStatuses.success,
-            )
-            log_event(
-                f'Из тарифного плана удалены ноды | sub_plan_id: \033[35m{sub_plan_id}\033[0m; node_proto_ids: \033[32m{remove_vnodes}\033[0m; total_dels: \033[31m{len(remove_outbox_ids)}\033[0m'
-            )
+            "Прикрепляем локации"
+            add_outbox_ids = []
+            if add_vnodes:
+                add_outbox_ids = await self.conn.fetch(
+                    query.format(edit_query=query_add),
+                    sub_plan_id,
+                    add_vnodes,
+                    CoreProtoActions.add,
+                    VnodeRegStatuses.success,
+                )
+                log_event(
+                    f'К тарифному плану добавлены ноды | sub_plan_id: \033[34m{sub_plan_id}\033[0m; node_proto_ids: \033[33m{add_vnodes}\033[0m; total_adds: \033[32m{len(add_outbox_ids)}\033[0m'
+                )
 
-        return [rec['id'] for rec in add_outbox_ids], [rec['id'] for rec in remove_outbox_ids]
+            "Открепляем локации"
+            remove_outbox_ids = []
+            if remove_vnodes:
+                remove_outbox_ids = await self.conn.fetch(
+                    query.format(edit_query=query_remove),
+                    sub_plan_id,
+                    remove_vnodes,
+                    CoreProtoActions.delete,
+                    VnodeRegStatuses.success,
+                )
+                log_event(
+                    f'Из тарифного плана удалены ноды | sub_plan_id: \033[35m{sub_plan_id}\033[0m; node_proto_ids: \033[32m{remove_vnodes}\033[0m; total_dels: \033[31m{len(remove_outbox_ids)}\033[0m'
+                )
+
+            return [rec['id'] for rec in add_outbox_ids], [rec['id'] for rec in remove_outbox_ids]

@@ -158,6 +158,35 @@ async def test_meta_matches_download_limits(test_client, sub_api_seed, db_pool):
     assert data["status"] == "active" and data["expire_date"] is None and data["traffic"]["infinite"]
 
 
+async def test_meta_validates_uri_formats_with_normalize_url(test_client, sub_api_seed, db_pool):
+    """/meta исключает URI-форматы, не прошедшие normalize_url, оставляя валидный conf и валидный IPv6 URI."""
+    b64_id = sub_api_seed["active_user"]["b64_id"]
+    vnode_ids = [sub_api_seed["vnode_id_10"], sub_api_seed["vnode_id_11"]]
+
+    # 1. Битая URI-ссылка (незакрытая скобка IPv6) + валидный conf -> только conf
+    broken_source = """
+def prepare_sub(rows):
+    return [{"config_link": {"default": "vless://uuid@[2001:db8::1:443#bad"}, "conf": "[Interface]\\nPrivateKey=x"} for _ in rows]
+"""
+    async with use_subscription_template(db_pool, vnode_ids, broken_source):
+        meta = await test_client.get(f"/api/v1/public/sub/{b64_id}/meta")
+    assert meta.status_code == 200
+    assert meta.json()["available_formats"] == ["conf"]
+
+    # 2. Валидный IPv6 URI -> happ, hiddify, karing включаются
+    valid_ipv6_source = """
+def prepare_sub(rows):
+    return [{"config_link": {"default": "vless://uuid@2001:db8::1:443?security=reality#ok"}} for _ in rows]
+"""
+    async with use_subscription_template(db_pool, vnode_ids, valid_ipv6_source) as conn:
+        await conn.execute(
+            "UPDATE nodes_protocols SET sub_node_address = '2001:db8::1' WHERE id = ANY($1::int[])", vnode_ids
+        )
+        meta_ok = await test_client.get(f"/api/v1/public/sub/{b64_id}/meta")
+    assert meta_ok.status_code == 200
+    assert meta_ok.json()["available_formats"] == ["happ", "hiddify", "karing"]
+
+
 class TestGetSubEndpoint:
     """Integration тесты для GET /sub/{b64_id}"""
 

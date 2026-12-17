@@ -458,10 +458,10 @@ async def proto_template_seed(db_pool, db_seed):
             "vless",  # proto_python_lib
             "python /opt/add_user.py",  # api_bulk_add_user_script
             "python /opt/delete_user.py",  # api_bulk_delete_user_script
-            '{}',  # bulk_add_script_custom_params
-            '{}',  # bulk_delete_script_custom_params
-            '{}',  # required_user_data_obj
-            '{}',  # constant_user_data_obj
+            {},  # bulk_add_script_custom_params
+            {},  # bulk_delete_script_custom_params
+            {},  # required_user_data_obj
+            {},  # constant_user_data_obj
         )
 
         # Создаём второй шаблон для разнообразия (минимальный набор полей)

@@ -4,7 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
 from starlette.requests import Request
 
-from template_runner.link import LinkTemplateError
+from template_runner.core.link import LinkTemplateError
 from web.api.nodes.handlers import push_reinit
 from web.config_dir.config import NodeExecAiohttpDep, TemplateClientDep, env
 from web.data.postgres import PgSqlDep

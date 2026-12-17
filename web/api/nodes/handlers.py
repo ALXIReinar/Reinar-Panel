@@ -3,6 +3,7 @@
 """
 
 from aiohttp import ClientSession
+from yarl import URL
 
 from web.utils.anything import NodeUris
 
@@ -33,6 +34,6 @@ async def push_reinit(
     Raises:
         aiohttp.ClientError, TimeoutError: нод-клиент недоступен или ответил не JSON
     """
-    url = f'http://{private_ip}:{api_port}{NodeUris.reinit}'
+    url = str(URL.build(scheme='http', host=str(private_ip), port=api_port, path=NodeUris.reinit))
     async with aio_http.post(url, json={'node_proto_ids': node_proto_ids}) as resp:
         return resp.status, await resp.json()

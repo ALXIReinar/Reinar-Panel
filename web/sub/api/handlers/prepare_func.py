@@ -1,9 +1,17 @@
-import base64  # noqa: I001
-from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse, quote
+import asyncio
+import base64
+from collections import defaultdict
+from typing import Any
+from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
-from web.sub.template_inputs import create_vpn_like_user as create_vpn_like_user
-from web.sub.template_inputs import resolve_user_template as resolve_user_template
-from web.sub.template_inputs import urlsafe_address as urlsafe_address
+from starlette.requests import Request
+
+from template_runner import create_vpn_like_user
+from web.sub.api.handlers.sub_batch import prepare_location_batch
+from web.sub.config_dir.config import TemplateClientDep
+from web.sub.config_dir.logger_config import log_event
+from web.sub.schemas.subscription_schema import PreparedLocation, SupportedVPNClients
+from web.sub.template_inputs import bracket_uri_host, urlsafe_address
 
 
 def error_messages_for_client(*messages: str):
@@ -27,3 +35,86 @@ def normalize_url(url: str) -> str:
     normalized_query = urlencode(query_params, quote_via=quote)
 
     return urlunparse(parsed._replace(query=normalized_query))
+
+
+def _has_valid_format(prepared: list[tuple[Any, PreparedLocation]], name: str) -> bool:
+    for row, location in prepared:
+        config = location.for_client(name)
+        if not config:
+            continue
+        if name == SupportedVPNClients.conf:
+            return True
+        try:
+            normalize_url(bracket_uri_host(config, row['node_address']))
+            return True
+        except ValueError:
+            continue
+    return False
+
+
+async def _prepare_locations(sub_meta, config_data, template_client: TemplateClientDep, request: Request):
+    batches: dict[tuple[str, str | None], list[tuple[int, dict]]] = defaultdict(list)
+    for index, proto_user_conf in enumerate(config_data):
+        source = proto_user_conf['sub_prepare_script']
+        if source is None:
+            continue
+        ok, user_super_obj = create_vpn_like_user(
+            user_uuid=sub_meta['user_uuid'],
+            user_sub_id=sub_meta['user_sub_id'],
+            required_user_data_obj=proto_user_conf['required_user_data_obj'],
+            constant_user_data_obj=proto_user_conf['constant_user_data_obj'],
+            constant_node_data_obj=proto_user_conf['constant_node_data_obj'],
+        )
+        if not ok:
+            log_event(
+                f'Не удалось сформировать суперобъект | node_proto_id: \033[35m{proto_user_conf["node_proto_id"]}\033[0m',
+                request=request,
+                level='WARNING',
+            )
+            continue
+
+        key = (source, proto_user_conf['required_libs'])
+        row = {
+            'user_obj': user_super_obj,
+            'config_link': proto_user_conf['config_link'],
+            'n_address': urlsafe_address(proto_user_conf['node_address']),
+            'n_title': quote(proto_user_conf['title']),
+        }
+        batches[key].append((index, row))
+
+    results: dict[int, Any] = {}
+    batch_tasks: list[asyncio.Task[dict[int, Any]]] = []
+    async with asyncio.TaskGroup() as group:
+        for (source, libraries), batch in batches.items():
+            batch_tasks.append(
+                group.create_task(prepare_location_batch(template_client, source, libraries, batch, request))
+            )
+    for task in batch_tasks:
+        results.update(task.result())
+
+    prepared = []
+    errors: list[int] = []
+    for index, proto_user_conf in enumerate(config_data):
+        res = results.get(index)
+        if res is None:
+            errors.append(proto_user_conf['sub_node_id'])
+            continue
+
+        try:
+            prepared.append((proto_user_conf, PreparedLocation.model_validate(res)))
+        except ValueError:
+            log_event(
+                f'Некорректный результат скрипта выдачи | sub_node_id: \033[35m{proto_user_conf["sub_node_id"]}\033[0m',
+                request=request,
+                level='ERROR',
+            )
+            errors.append(proto_user_conf['sub_node_id'])
+
+    if errors:
+        log_event(
+            f'Не все конфиги удалось обработать | sub_node_ids: {errors}',
+            request=request,
+            level='WARNING',
+        )
+
+    return prepared, bool(errors)

@@ -1,6 +1,6 @@
 from flatten_json import flatten
 
-from template_runner.link import render_link
+from template_runner.core.link import render_link
 
 
 def generate_link_from_json(tmp_link: str, node_config_json: dict):

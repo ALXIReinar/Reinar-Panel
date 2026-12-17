@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from template_runner.ast_validator import SecurityError
 from template_runner.client import TemplateClient
-from template_runner.compiler import TemplateCompiler
-from template_runner.execution import execute
-from template_runner.protocol import TemplateError, diagnose_json_error, encode
+from template_runner.core.protocol import TemplateError, diagnose_json_error, encode
+from template_runner.runtime.ast_validator import SecurityError
+from template_runner.runtime.compiler import TemplateCompiler
+from template_runner.runtime.execution import execute
 from template_runner.server import TemplateServer
 
 SEED_PATH = Path(__file__).resolve().parents[2] / "web" / "db" / "seed_data.json"
@@ -58,7 +58,7 @@ def config2json(raw):
 def test_compiler_checks_syntax_before_import(monkeypatch):
     """Синтаксически битый скрипт отклоняется до импорта объявленных библиотек."""
     imported: list[str] = []
-    monkeypatch.setattr("template_runner.compiler.importlib.import_module", imported.append)
+    monkeypatch.setattr("template_runner.runtime.compiler.importlib.import_module", imported.append)
 
     with pytest.raises(SyntaxError):
         TemplateCompiler.get_compiled_func("def config2json(", "config2json", "decimal")
@@ -536,7 +536,7 @@ async def test_client_check_ready_passes_on_new_runner_and_rejects_legacy_server
     import subprocess
     import sys
 
-    from template_runner.protocol import read_frame, read_payload, write_frame
+    from template_runner.core.protocol import read_frame, read_payload, write_frame
 
     # 1. Новый исполнитель проходит проверку готовности и через API, и через CLI-команду для install.sh.
     new_sock = tmp_path / "new.sock"
@@ -677,9 +677,10 @@ async def test_server_aborts_stalled_response_writer_on_timeout(tmp_path, monkey
     import hashlib
     import time
 
-    from template_runner.protocol import read_frame, write_frame, write_payload
+    from template_runner.core.protocol import read_frame, write_frame, write_payload
+    from template_runner.runtime import server as runner_server
 
-    monkeypatch.setattr("template_runner.server._RESPONSE_WRITE_TIMEOUT", 0.2)
+    monkeypatch.setattr(runner_server, "_RESPONSE_WRITE_TIMEOUT", 0.2)
     source = "def config2json(size):\n    return 'x' * size\n"
     script_id = hashlib.sha256(source.encode()).hexdigest()
     sock_path = tmp_path / "stalled.sock"
@@ -989,8 +990,8 @@ async def test_hysteria_metrics_parser_cold_start_does_not_double_charge(tmp_pat
 
 def test_prepare_sub_isolates_oversized_location_exceeding_frame_limit(monkeypatch):
     """Локация prepare_sub, превышающая MAX_FRAME_SIZE, заменяется на None, не ломая соседей."""
-    from template_runner import protocol
-    from template_runner.worker import _encode_result
+    from template_runner.core import protocol
+    from template_runner.runtime.worker import _encode_result
 
     monkeypatch.setattr(protocol, "MAX_FRAME_SIZE", 512)
     oversized = {"conf": "x" * 1024}
@@ -1015,7 +1016,7 @@ def test_prepare_sub_isolates_oversized_location_exceeding_frame_limit(monkeypat
     assert json.loads(packed_second) == {"result": [None, valid]}
 
     # Для prepare_sub не должен строиться полный промежуточный буфер всего списка сразу — только поэлементно.
-    from template_runner import worker
+    from template_runner.runtime import worker
 
     orig_encode = worker.encode
     max_batch_encoded = 0

@@ -27,6 +27,7 @@ class MetricsSchema(BaseModel):
         default=None, pattern='^[a-f0-9]{32}$', description='Последняя порция, зафиксированная в PostgreSQL'
     )
     metrics_port: int = Field(gt=0, le=65535, description='Порт для сбора статистики трафика ядра')
+    dry_run: bool = Field(default=False, description='Диагностический опрос без изменения состояния буфера')
 
 
 class SubscriptionTrafficDelta(BaseModel):

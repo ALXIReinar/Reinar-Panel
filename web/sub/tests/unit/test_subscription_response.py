@@ -6,8 +6,9 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import pytest
 
-from template_runner.execution import execute
-from web.sub.api.handlers.prepare_func import create_vpn_like_user, normalize_url
+from template_runner import create_vpn_like_user
+from template_runner.runtime.execution import execute
+from web.sub.api.handlers.prepare_func import normalize_url
 from web.sub.tests.utils.prepare_sub_helpers import render_config_link_for_test
 
 SUB_PERMITTED = frozenset({"base64", "urllib", "cryptography", "hashlib", "uuid", "ipaddress", "ast", "random"})

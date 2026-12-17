@@ -12,7 +12,7 @@ from httpx import AsyncClient
 
 
 def test_templates_api_import_does_not_load_sub_service():
-    script = "import sys; import web.api.templates_api; assert 'web.sub.config_dir.config' not in sys.modules"
+    script = "import sys; import web.api.templates.templates_api; assert 'web.sub.config_dir.config' not in sys.modules"
     subprocess.run([sys.executable, "-c", script], check=True)
 
 
@@ -705,7 +705,7 @@ async def test_update_user_injectors_node_only_libs_and_init_error_and_layer_pri
     async with db_pool.acquire() as conn:
         await conn.execute(
             "UPDATE proto_templates SET constant_user_data_obj = $1::jsonb WHERE id = $2",
-            '{"node_sni": "real.example.org"}',
+            {"node_sni": "real.example.org"},
             tmp_id,
         )
         await conn.execute(
@@ -896,13 +896,13 @@ _NONE_ON_KEY_ERROR_SCRIPT = (
 )
 
 
-async def _register_location(db_pool, vnode_id: int, constant_node_data_obj: str = '{}') -> None:
+async def _register_location(db_pool, vnode_id: int, constant_node_data_obj: dict | None = None) -> None:
     async with db_pool.acquire() as conn:
         await conn.execute(
             "UPDATE nodes_protocols SET config_link = 'vless://u@vnode1.example.com:443?type=tcp', "
             "constant_node_data_obj = $2::jsonb WHERE id = $1",
             vnode_id,
-            constant_node_data_obj,
+            {} if constant_node_data_obj is None else constant_node_data_obj,
         )
 
 
@@ -982,7 +982,7 @@ async def test_update_user_data_revalidates_saved_prepare_sub(
     assert after == before
 
     # То же изменение принимается, если константа ноды продолжает давать скрипту flow.
-    await _register_location(db_pool, virtual_node_seed["vnode_id_1"], '{"flow": "xtls-rprx-vision"}')
+    await _register_location(db_pool, virtual_node_seed["vnode_id_1"], {"flow": "xtls-rprx-vision"})
     response = await client.put(f"/api/v1/private/templates/{tmp_id}", json=changes)
     assert response.status_code == 200, response.text
 
@@ -1368,20 +1368,31 @@ async def test_update_template_uses_effective_sub_library_policy(
 
 
 @pytest.mark.asyncio
-async def test_update_template_rejects_null_required_user_data_on_registered_location(
+async def test_template_and_vnode_jsonb_columns_enforce_not_null_and_empty_dict_default(
     client, virtual_node_seed, db_pool
 ):
-    """При SQL NULL в required_user_data_obj зарегистрированной локации PUT отклоняет скрипт так же, как sub."""
-    tmp_id = virtual_node_seed["tmp_id"]
-    await _register_location(db_pool, virtual_node_seed["vnode_id_1"])
-    async with db_pool.acquire() as conn:
-        await conn.execute("UPDATE proto_templates SET required_user_data_obj = NULL WHERE id = $1", tmp_id)
+    """JSONB-поля суперобъекта и констант ноды имеют NOT NULL DEFAULT '{}'::jsonb в БД."""
+    import asyncpg
 
-    response = await client.put(
-        f"/api/v1/private/templates/{tmp_id}",
-        json={"sub_prepare_script": "def prepare_sub(rows):\n    return [{'conf': 'ok'} for _ in rows]\n"},
-    )
-    assert response.status_code == 422, response.text
+    create_resp = await client.post("/api/v1/private/templates/create", json={"title": "test-jsonb-defaults"})
+    assert create_resp.status_code == 200
+    created_id = create_resp.json()["template_id"]
+
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT required_user_data_obj, constant_user_data_obj FROM proto_templates WHERE id = $1",
+            created_id,
+        )
+        assert row["required_user_data_obj"] == {}
+        assert row["constant_user_data_obj"] == {}
+
+        for table, column, rec_id in (
+            ("proto_templates", "required_user_data_obj", created_id),
+            ("proto_templates", "constant_user_data_obj", created_id),
+            ("nodes_protocols", "constant_node_data_obj", virtual_node_seed["vnode_id_1"]),
+        ):
+            with pytest.raises(asyncpg.NotNullViolationError):
+                await conn.execute(f"UPDATE {table} SET {column} = NULL WHERE id = $1", rec_id)
 
 
 @pytest.mark.asyncio
@@ -1515,12 +1526,9 @@ async def test_update_injectors_rejects_extractor_failing_on_empty_batch(client,
 
 
 @pytest.mark.asyncio
-async def test_update_injectors_rejects_null_required_user_data_on_registered_node(client, virtual_node_seed, db_pool):
-    """PUT /user_injectors для зарегистрированной ноды не подменяет SQL NULL в required_user_data_obj на {}."""
+async def test_update_injectors_accepts_default_empty_required_user_data_on_registered_node(client, virtual_node_seed):
+    """Для нового шаблона с дефолтным required_user_data_obj={} на зарегистрированной ноде валидный экстрактор проходит."""
     tmp_id = virtual_node_seed["tmp_id"]
-    async with db_pool.acquire() as conn:
-        await conn.execute("UPDATE proto_templates SET required_user_data_obj = NULL WHERE id = $1", tmp_id)
-
     resp = await client.put(
         f"/api/v1/private/templates/{tmp_id}/user_injectors",
         json={
@@ -1532,7 +1540,7 @@ async def test_update_injectors_rejects_null_required_user_data_on_registered_no
             ]
         },
     )
-    assert resp.status_code == 422, resp.text
+    assert resp.status_code == 200, resp.text
 
 
 @pytest.mark.asyncio

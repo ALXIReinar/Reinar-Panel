@@ -23,7 +23,7 @@ from urllib.parse import quote
 import orjson
 from asyncpg import Connection, create_pool
 
-from web.sub.template_inputs import create_vpn_like_user, urlsafe_address
+from web.sub.template_inputs import urlsafe_address
 
 if TYPE_CHECKING:
     from template_runner import TemplateClient
@@ -456,7 +456,7 @@ async def check_template_contracts(
     sub_policy_libs: frozenset[str] = frozenset()
     node_policy_libs: frozenset[str] = frozenset()
     if effective_sub_runner is not None or effective_node_runner is not None:
-        from template_runner import BASE_ALLOWED_PACKAGES, TemplateError
+        from template_runner import BASE_ALLOWED_PACKAGES, TemplateError, create_vpn_like_user
 
         sub_env_libs = os.getenv("SUB_TEMPLATE_ALLOWED_LIBS")
         sub_policy_libs = BASE_ALLOWED_PACKAGES | (

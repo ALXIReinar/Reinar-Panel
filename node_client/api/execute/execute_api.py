@@ -71,15 +71,31 @@ async def get_metrics(
     async with buffer.metrics_locks.setdefault(body.node_proto_id, asyncio.Lock()):
         node_id = body.node_proto_id
         meta = buffer.get_metadata(node_id)
+        if body.dry_run:
+            state = copy.deepcopy(buffer.local_state.get(node_id, {}))
+            result = await _collect_metrics(body, buffer, request, state, meta)
+            result['batch_id'] = uuid4().hex
+            result['previous_ack'] = body.ack
+            return MetricsBatch.model_validate(result).model_dump()
+
         saved = buffer.metrics_pending.get(node_id)
+        saved_generation = saved[0] if saved else None
         if saved and body.ack != saved[1]['batch_id']:
-            return saved[1]
+            # Пустую базовую порцию первого запуска после рестарта перепривязываем на ack воркера.
+            if saved[1]['previous_ack'] is None and not saved[1]['users_traffic'] and body.ack is not None:
+                saved = None
+            else:
+                return saved[1]
 
         parser = meta.get('metrics_parser_code')
         source = parser.source if isinstance(parser, TemplateScript) else ''
         generation = sha256(f'{body.metrics_port}:{source}'.encode()).hexdigest()
         # Изменения парсера публикуются только после успешной проверки всей порции.
-        state = {} if saved and saved[0] != generation else copy.deepcopy(buffer.local_state.get(node_id, {}))
+        state = (
+            {}
+            if saved_generation is not None and saved_generation != generation
+            else copy.deepcopy(buffer.local_state.get(node_id, {}))
+        )
         result = await _collect_metrics(body, buffer, request, state, meta)
         result['batch_id'] = uuid4().hex
         result['previous_ack'] = body.ack

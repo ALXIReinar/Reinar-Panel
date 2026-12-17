@@ -7,7 +7,13 @@ from pydantic import ValidationError
 from starlette.requests import Request
 from yarl import URL
 
-from template_runner import BASE_ALLOWED_PACKAGES, TemplateClient, TemplateError
+from template_runner import (
+    BASE_ALLOWED_PACKAGES,
+    TemplateClient,
+    TemplateError,
+    create_vpn_like_user,
+    resolve_user_template,
+)
 from web.api.templates.anything import (
     _DEFAULT_SUB_RUNNER_ALLOWED_LIBS,
     _EXTRACTOR_PROBE_NODE_DEFAULTS,
@@ -18,40 +24,18 @@ from web.api.templates.anything import (
 from web.config_dir.config import env
 from web.schemas.templates_schema import UserInjector
 from web.sub.schemas.subscription_schema import PreparedLocation
-from web.sub.template_inputs import create_vpn_like_user, urlsafe_address
+from web.sub.template_inputs import urlsafe_address
 from web.utils.anything import NodeUris
 from web.utils.logger_config import log_event
 
 
-def _decode_jsonb_mapping(raw: object) -> dict | None:
-    if raw is None:
-        return None
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, str):
-        try:
-            parsed = orjson.loads(raw)
-        except orjson.JSONDecodeError:
-            return None
-        return parsed if isinstance(parsed, dict) else None
-    return None
-
-
-def _as_dict(raw: object) -> dict:
-    decoded = _decode_jsonb_mapping(raw)
-    return decoded if decoded is not None else {}
-
-
 def _build_extractor_probe_batch(template: dict) -> list[dict]:
     """Собирает синтетическую пробу экстрактора для шаблона без зарегистрированных нод."""
-    required_tpl = _as_dict(template.get('required_user_data_obj'))
-    constant_user = _as_dict(template.get('constant_user_data_obj'))
+    required_tpl = template['required_user_data_obj']
+    constant_user = template['constant_user_data_obj']
     batch: list[dict] = []
     for user_uuid, user_sub_id in _EXTRACTOR_PROBE_USERS:
-        resolved = {
-            key: (user_uuid if val == '{USER_UUID}' else user_sub_id if val == '{USER_SUB_ID}' else val)
-            for key, val in required_tpl.items()
-        }
+        resolved = resolve_user_template(required_tpl, user_uuid, user_sub_id)
         # Синтетические значения только как самый нижний слой: не перекрывают константы шаблона.
         row = {
             **_EXTRACTOR_PROBE_NODE_DEFAULTS,
@@ -106,11 +90,10 @@ def _deduplicate_constant_sets(constant_sets: list[dict]) -> list[dict]:
     unique: list[dict] = []
     seen: set[bytes] = set()
     for item in constant_sets:
-        normalized = _as_dict(item)
-        digest = orjson.dumps(normalized, option=orjson.OPT_SORT_KEYS)
+        digest = orjson.dumps(item, option=orjson.OPT_SORT_KEYS)
         if digest not in seen:
             seen.add(digest)
-            unique.append(normalized)
+            unique.append(item)
     return unique
 
 
@@ -167,10 +150,9 @@ async def _validate_user_injectors(
     real_constant_sets = _deduplicate_constant_sets(raw_real_sets)
     strict_keys = bool(real_constant_sets)
     if real_constant_sets:
-        # Для реальных нод и явно переданных констант собираем вход по правилам ARQ (bulk_action_users_by_node):
-        # required_user_data_obj проверяется строго (SQL NULL не подменяется), константы при NULL -> {}.
-        required_tpl = _decode_jsonb_mapping(template.get('required_user_data_obj'))
-        constant_user = _decode_jsonb_mapping(template.get('constant_user_data_obj')) or {}
+        # Для реальных нод и явно переданных констант собираем вход по правилам ARQ (bulk_action_users_by_node).
+        required_tpl = template['required_user_data_obj']
+        constant_user = template['constant_user_data_obj']
         probe_batches = []
         for node_constants in real_constant_sets:
             batch = []
@@ -230,12 +212,13 @@ async def _validate_user_injectors(
                 validate='static',
             )
             if not uses_node_only_lib:
+                normalized_libs = ','.join(injector.libs) if isinstance(injector.libs, list) else injector.libs
                 # Проверяем пустую пачку [] (например, при удалении последнего пользователя с ноды).
                 await runner.run(
                     injector.extractor_script,
                     'transform',
                     [[]],
-                    libraries=injector.libs,
+                    libraries=normalized_libs,
                     deadline_seconds=env.template_runner_deadline_seconds,
                     batch=True,
                 )
@@ -247,7 +230,7 @@ async def _validate_user_injectors(
                             injector.extractor_script,
                             'transform',
                             [sample_batch],
-                            libraries=injector.libs,
+                            libraries=normalized_libs,
                             deadline_seconds=env.template_runner_deadline_seconds,
                             batch=True,
                         )
@@ -363,31 +346,23 @@ async def _validate_sub_prepare_script(
                 validate=True,
             )
             if locations:
-                # Сохраняем SQL NULL как None и формируем пачки по правилам рабочего sub (видимость + ключ группировки).
-                own_required_tpl = _decode_jsonb_mapping(template.get('required_user_data_obj'))
-                own_constant_user = _decode_jsonb_mapping(template.get('constant_user_data_obj'))
+                # Формируем пачки по правилам рабочего sub (видимость + ключ группировки).
+                own_required_tpl = template['required_user_data_obj']
+                own_constant_user = template['constant_user_data_obj']
                 for group in _group_locations_by_plan(locations, peer_locations):
                     probe_batches = []
                     for user_uuid, user_sub_id in _EXTRACTOR_PROBE_USERS:
                         rows = []
                         for location in group:
                             is_peer = location.get('tmp_id') not in (None, tmp_id)
-                            req_tpl = (
-                                _decode_jsonb_mapping(location.get('required_user_data_obj'))
-                                if is_peer
-                                else own_required_tpl
-                            )
-                            const_user = (
-                                _decode_jsonb_mapping(location.get('constant_user_data_obj'))
-                                if is_peer
-                                else own_constant_user
-                            )
+                            req_tpl = location['required_user_data_obj'] if is_peer else own_required_tpl
+                            const_user = location['constant_user_data_obj'] if is_peer else own_constant_user
                             ok, user_obj = create_vpn_like_user(
                                 user_uuid,
                                 user_sub_id,
                                 req_tpl,
                                 const_user,
-                                _decode_jsonb_mapping(location['constant_node_data_obj']),
+                                location['constant_node_data_obj'],
                             )
                             if not ok:
                                 if is_peer:
@@ -437,8 +412,8 @@ async def _validate_sub_prepare_script(
                         )
             if test_config_link is not None:
                 # Явная проба собирает user_obj строго по правилам sub без фиктивных констант.
-                required_tpl = _decode_jsonb_mapping(template.get('required_user_data_obj'))
-                constant_user = _decode_jsonb_mapping(template.get('constant_user_data_obj'))
+                required_tpl = template['required_user_data_obj']
+                constant_user = template['constant_user_data_obj']
                 node_constants = test_constant_node_data_obj if test_constant_node_data_obj is not None else {}
                 any_confirmed = False
                 for user_uuid, user_sub_id in _EXTRACTOR_PROBE_USERS:
