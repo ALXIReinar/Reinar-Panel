@@ -1,40 +1,35 @@
 import ast
-import asyncio
 import importlib
-import json
-import math
-import re
 from collections import defaultdict
 from collections.abc import Callable
 from typing import Any
 
-import flatten_json
-import jmespath
-import orjson
-
-from template_runner.core.protocol import BASE_ALLOWED_PACKAGES
+from template_runner.core.library_policy import ensure_packages_installed, load_library_policy
 from template_runner.runtime.ast_validator import CodeSandboxValidator
 
 # Принудительная очистка кэша - для библиотек из шаблонов-скриптов
 importlib.invalidate_caches()
 
 
+def _build_base_globals() -> tuple[set[str], dict[str, Any]]:
+    """Загружает базовые библиотеки из YAML-политики и гарантирует их наличие в окружении."""
+    policy = load_library_policy()
+    ensure_packages_installed(policy.base, context=f"base ({policy.path})")
+    base_globals: dict[str, Any] = {"defaultdict": defaultdict}
+    for pkg in sorted(policy.base):
+        base_globals[pkg] = importlib.import_module(pkg)
+    return set(policy.base), base_globals
+
+
+_INITIAL_ALLOWED_PACKAGES, _INITIAL_BASE_GLOBALS = _build_base_globals()
+
+
 class TemplateCompiler:
     """Компиляция функций шаблона в изолированном окружении."""
 
-    allowed_packages = set(BASE_ALLOWED_PACKAGES)
+    allowed_packages = _INITIAL_ALLOWED_PACKAGES
 
-    base_globals = {
-        # Доступные модули по умолчанию
-        "json": json,
-        "asyncio": asyncio,
-        "orjson": orjson,
-        "re": re,
-        "math": math,
-        "defaultdict": defaultdict,
-        "jmespath": jmespath,
-        "flatten_json": flatten_json,
-    }
+    base_globals = _INITIAL_BASE_GLOBALS
 
     safe_builtins = {
         "int": int,

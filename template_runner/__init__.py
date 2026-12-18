@@ -1,15 +1,31 @@
 from template_runner.core import (
     BASE_ALLOWED_PACKAGES,
+    DEFAULT_POLICY_PATH,
+    POLICY_ENV_VAR,
+    LibraryPolicy,
+    MissingPolicyPackagesError,
     TemplateClient,
     TemplateError,
+    clear_library_policy_cache,
     create_vpn_like_user,
+    ensure_packages_installed,
+    find_missing_packages,
+    load_library_policy,
     resolve_user_template,
 )
 
 __all__ = [
     "BASE_ALLOWED_PACKAGES",
+    "DEFAULT_POLICY_PATH",
+    "POLICY_ENV_VAR",
+    "LibraryPolicy",
+    "MissingPolicyPackagesError",
     "TemplateClient",
     "TemplateError",
+    "clear_library_policy_cache",
     "create_vpn_like_user",
+    "ensure_packages_installed",
+    "find_missing_packages",
+    "load_library_policy",
     "resolve_user_template",
 ]

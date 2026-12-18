@@ -523,9 +523,9 @@ async def test_socket_runs_batch_and_reuses_source(tmp_path):
 
 @pytest.mark.asyncio
 async def test_socket_reports_configured_library_policy(tmp_path):
-    async with runtime(tmp_path / "runner.sock", permitted=frozenset({"operator_package"})) as (_, client):
+    async with runtime(tmp_path / "runner.sock", permitted=frozenset({"decimal"})) as (_, client):
         policy = await client.allowed_packages(deadline_seconds=2)
-        assert "operator_package" in policy
+        assert "decimal" in policy
         assert "json" in policy
         assert "requests" not in policy
 
@@ -1038,3 +1038,119 @@ def test_prepare_sub_isolates_oversized_location_exceeding_frame_limit(monkeypat
     with pytest.raises(TemplateError) as exc_info:
         _encode_result("transform", True, [oversized, valid])
     assert exc_info.value.code == "frame_too_large"
+
+
+def test_library_policy_loads_yaml_and_caches_with_lru():
+    """Политика библиотек читается из YAML, кэшируется через lru_cache и валидирует имена ролей."""
+    from template_runner import clear_library_policy_cache, load_library_policy
+
+    clear_library_policy_cache()
+    first = load_library_policy()
+    second = load_library_policy()
+    assert first is second
+    assert {"json", "orjson", "flatten_json", "jmespath"} <= first.base
+    assert "urllib" in first.role_extra("sub")
+    assert "grpc" in first.role_extra("node")
+    assert "time" in first.role_extra("admin")
+    assert first.role_allowed("sub") == first.base | first.role_extra("sub")
+
+    with pytest.raises(ValueError, match="Неизвестная роль"):
+        first.role_extra("nonexistent_role")
+
+
+@pytest.mark.asyncio
+async def test_template_server_fails_fast_with_clear_diff_on_missing_packages(tmp_path):
+    """Старт исполнителя падает с чётким диффом, если пакеты из YAML/--allow отсутствуют в Python-окружении."""
+    import sys
+
+    from template_runner import MissingPolicyPackagesError
+
+    # 1. Прямая инициализация TemplateServer с несуществующими пакетами -> MissingPolicyPackagesError с диффом.
+    with pytest.raises(MissingPolicyPackagesError) as exc_info:
+        TemplateServer(
+            workers=1,
+            queue_limit=2,
+            permitted=frozenset({"decimal", "reinar_missing_pkg_b", "reinar_missing_pkg_a"}),
+            max_deadline=3,
+        )
+    assert exc_info.value.missing == ("reinar_missing_pkg_a", "reinar_missing_pkg_b")
+    message = str(exc_info.value)
+    assert "  - reinar_missing_pkg_a" in message
+    assert "  - reinar_missing_pkg_b" in message
+    assert "  - decimal" not in message
+    assert "  - json" not in message
+
+    # 2. CLI-старт с YAML, где указаны отсутствующие пакеты -> код 1, сокет не создаётся, в stderr — чёткий дифф.
+    bad_policy = tmp_path / "bad_policy.yaml"
+    bad_policy.write_text(
+        "base:\n  - json\n  - orjson\nroles:\n  broken:\n    - decimal\n    - ghost_lib_one\n    - ghost_lib_two\n",
+        encoding="utf-8",
+    )
+    bad_sock = tmp_path / "bad.sock"
+    bad_proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "template_runner.server",
+        "--socket",
+        str(bad_sock),
+        "--policy",
+        str(bad_policy),
+        "--role",
+        "broken",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, stderr_bytes = await asyncio.wait_for(bad_proc.communicate(), timeout=10)
+    stderr_text = stderr_bytes.decode("utf-8")
+    assert bad_proc.returncode == 1
+    assert not bad_sock.exists()
+    assert "  - ghost_lib_one" in stderr_text
+    assert "  - ghost_lib_two" in stderr_text
+    assert "  - decimal" not in stderr_text
+    assert "role=broken" in stderr_text
+
+    # 3. CLI-старт с валидным YAML и --role поднимает сокет и отдаёт политику base | role + --allow.
+    good_policy = tmp_path / "good_policy.yaml"
+    good_policy.write_text(
+        "base:\n  - json\n  - orjson\nroles:\n  custom:\n    - decimal\n",
+        encoding="utf-8",
+    )
+    good_sock = tmp_path / "good.sock"
+    server_proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "template_runner.server",
+        "--socket",
+        str(good_sock),
+        "--policy",
+        str(good_policy),
+        "--role",
+        "custom",
+        "--allow",
+        "fractions",
+        "--workers",
+        "1",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    client = TemplateClient(good_sock)
+    try:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5.0
+        while loop.time() < deadline:
+            if good_sock.is_socket():
+                break
+            assert server_proc.returncode is None
+            await asyncio.sleep(0.05)
+        assert good_sock.is_socket()
+        allowed = await client.allowed_packages(deadline_seconds=2)
+        assert set(allowed) == {"json", "orjson", "decimal", "fractions"}
+    finally:
+        await client.aclose()
+        if server_proc.returncode is None:
+            server_proc.terminate()
+            try:
+                await asyncio.wait_for(server_proc.wait(), timeout=5)
+            except TimeoutError:
+                server_proc.kill()
+                await server_proc.wait()

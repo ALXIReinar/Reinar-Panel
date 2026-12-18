@@ -8,17 +8,13 @@ from starlette.requests import Request
 from yarl import URL
 
 from template_runner import (
-    BASE_ALLOWED_PACKAGES,
     TemplateClient,
     TemplateError,
     create_vpn_like_user,
-    resolve_user_template,
+    load_library_policy,
 )
 from web.api.templates.anything import (
-    _DEFAULT_SUB_RUNNER_ALLOWED_LIBS,
-    _EXTRACTOR_PROBE_NODE_DEFAULTS,
     _EXTRACTOR_PROBE_USERS,
-    _NODE_RUNNER_ALLOWED_LIBS,
     TemplateStatuses,
 )
 from web.config_dir.config import env
@@ -29,23 +25,66 @@ from web.utils.anything import NodeUris
 from web.utils.logger_config import log_event
 
 
-def _build_extractor_probe_batch(template: dict) -> list[dict]:
-    """Собирает синтетическую пробу экстрактора для шаблона без зарегистрированных нод."""
+def _extract_probe_data(template: dict) -> tuple[dict | None, str | None]:
+    """Извлекает (constant_node_data_obj, config_link) из proto_templates.probe_data."""
+    raw = template['probe_data']
+    node_constants = raw.get('constant_node_data_obj')
+    config_link = raw.get('config_link')
+    return (
+        node_constants if isinstance(node_constants, dict) else None,
+        config_link if isinstance(config_link, str) else None,
+    )
+
+
+async def _run_single_link_prepare_probe(
+    exec_runner: TemplateClient,
+    script: str,
+    normalized_libs: str | None,
+    template: dict,
+    config_link: str,
+    node_constants: dict,
+) -> None:
+    """Прогоняет prepare_sub по одной тестовой заготовке (test_config_link или probe_data)."""
     required_tpl = template['required_user_data_obj']
     constant_user = template['constant_user_data_obj']
-    batch: list[dict] = []
+    any_confirmed = False
     for user_uuid, user_sub_id in _EXTRACTOR_PROBE_USERS:
-        resolved = resolve_user_template(required_tpl, user_uuid, user_sub_id)
-        # Синтетические значения только как самый нижний слой: не перекрывают константы шаблона.
-        row = {
-            **_EXTRACTOR_PROBE_NODE_DEFAULTS,
-            **resolved,
-            **constant_user,
-            'user_uuid': user_uuid,
-            'user_sub_id': user_sub_id,
+        ok, user_obj = create_vpn_like_user(
+            user_uuid,
+            user_sub_id,
+            required_tpl,
+            constant_user,
+            node_constants,
+        )
+        if not ok:
+            raise TemplateError('invalid_value')
+        # В рабочем sub один вызов получает локации одного подписчика, а не смешанных пользователей.
+        probe_row = {
+            'user_obj': user_obj,
+            'config_link': config_link,
+            'n_address': 'vpn.example.test',
+            'n_title': 'Test',
         }
-        batch.append(row)
-    return batch
+        results = await exec_runner.run(
+            script,
+            'prepare_sub',
+            [[probe_row]],
+            libraries=normalized_libs,
+            deadline_seconds=env.template_runner_deadline_seconds,
+            batch=True,
+        )
+        item = results[0]
+        if item is not None:
+            try:
+                PreparedLocation.model_validate(item)
+            except ValidationError:
+                raise TemplateError('invalid_batch_result', detail='элемент #0') from None
+            any_confirmed = True
+    if not any_confirmed:
+        raise TemplateError(
+            'invalid_batch_result',
+            detail='тестовая заготовка вернула None во всех пробах',
+        )
 
 
 def _group_locations_by_plan(
@@ -138,23 +177,102 @@ async def _validate_user_injectors(
     *,
     explicit_node_constants: dict | None = None,
     registered_node_constants: list[dict] | None = None,
-    node_allowed_libs: frozenset[str] = _NODE_RUNNER_ALLOWED_LIBS,
+    node_allowed_libs: frozenset[str] | None = None,
+    run_probe: bool | None = None,
 ) -> None:
     if not injectors:
         return
-    raw_real_sets: list[dict] = []
-    if explicit_node_constants is not None:
-        raw_real_sets.append(explicit_node_constants)
+    effective_node_allowed_libs = (
+        node_allowed_libs if node_allowed_libs is not None else load_library_policy().role_allowed('node')
+    )
+    probe_node_constants, _ = _extract_probe_data(template)
+    # Приоритет источников: зарегистрированные ноды -> явные test_constant_node_data_obj -> probe_data.
+    raw_constant_sets: list[dict] = []
     if registered_node_constants:
-        raw_real_sets.extend(registered_node_constants)
-    real_constant_sets = _deduplicate_constant_sets(raw_real_sets)
-    strict_keys = bool(real_constant_sets)
-    if real_constant_sets:
-        # Для реальных нод и явно переданных констант собираем вход по правилам ARQ (bulk_action_users_by_node).
+        raw_constant_sets.extend(registered_node_constants)
+    if explicit_node_constants is not None:
+        raw_constant_sets.append(explicit_node_constants)
+    if not raw_constant_sets and probe_node_constants is not None:
+        raw_constant_sets.append(probe_node_constants)
+    constant_sets = _deduplicate_constant_sets(raw_constant_sets)
+
+    admin_allowed_libs = await _fetch_runner_allowed_packages(
+        runner, unavailable_message='Исполнитель шаблонов недоступен'
+    )
+
+    # Статическая проверка и политика библиотек выполняются всегда (даже при run_probe=False).
+    for index, injector in enumerate(injectors):
+        declared = _declared_libraries(injector.libs)
+        if not declared <= effective_node_allowed_libs:
+            log_event(
+                f'Экстрактор запросил недопустимую политикой ноды библиотеку | tmp_id: \033[35m{tmp_id}\033[0m; '
+                f'index: \033[33m{index}\033[0m; code: \033[31mdependency_denied\033[0m',
+                request=request,
+                level='WARNING',
+            )
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    'success': False,
+                    'message': f'Инжектор #{index} не прошёл проверку пакетного контракта transform(users): dependency_denied',
+                },
+            )
+        try:
+            await runner.run(
+                injector.extractor_script,
+                'transform',
+                [],
+                libraries=None,
+                deadline_seconds=env.template_runner_deadline_seconds,
+                batch=True,
+                validate='static',
+            )
+        except TemplateError as error:
+            if error.code in {'unavailable', 'overloaded'}:
+                raise HTTPException(
+                    status_code=503,
+                    detail={'success': False, 'message': f'Исполнитель шаблонов недоступен ({error.code})'},
+                ) from None
+            detail = f' ({error.detail})' if error.detail else ''
+            log_event(
+                f'Экстрактор не прошёл статическую проверку пакетного контракта | tmp_id: \033[35m{tmp_id}\033[0m; '
+                f'index: \033[33m{index}\033[0m; code: \033[31m{error.code}\033[0m{detail}',
+                request=request,
+                level='WARNING',
+            )
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    'success': False,
+                    'message': f'Инжектор #{index} не прошёл проверку пакетного контракта transform(users): {error.code}{detail}',
+                },
+            ) from None
+
+    if run_probe is False:
+        return
+
+    if run_probe is True and not constant_sets:
+        log_event(
+            f'Динамическая проверка экстракторов невозможна: нет данных пробинга | tmp_id: \033[35m{tmp_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(
+            status_code=422,
+            detail={
+                'success': False,
+                'message': (
+                    'Динамическая проверка экстракторов невозможна: задайте probe_data, '
+                    'test_constant_node_data_obj или зарегистрируйте виртуальную ноду'
+                ),
+            },
+        )
+
+    probe_batches: list[list[dict]] = []
+    if constant_sets:
         required_tpl = template['required_user_data_obj']
         constant_user = template['constant_user_data_obj']
-        probe_batches = []
-        for node_constants in real_constant_sets:
+        for node_constants in constant_sets:
             batch = []
             for user_uuid, user_sub_id in _EXTRACTOR_PROBE_USERS:
                 ok, user_obj = create_vpn_like_user(
@@ -177,67 +295,35 @@ async def _validate_user_injectors(
                     )
                 batch.append(user_obj)
             probe_batches.append(batch)
-    else:
-        probe_batches = [_build_extractor_probe_batch(template)]
-    admin_allowed_libs = await _fetch_runner_allowed_packages(
-        runner, unavailable_message='Исполнитель шаблонов недоступен'
-    )
+
     for index, injector in enumerate(injectors):
         declared = _declared_libraries(injector.libs)
-        if not declared <= node_allowed_libs:
-            log_event(
-                f'Экстрактор запросил недопустимую политикой ноды библиотеку | tmp_id: \033[35m{tmp_id}\033[0m; '
-                f'index: \033[33m{index}\033[0m; code: \033[31mdependency_denied\033[0m',
-                request=request,
-                level='WARNING',
-            )
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    'success': False,
-                    'message': f'Инжектор #{index} не прошёл проверку пакетного контракта transform(users): dependency_denied',
-                },
-            )
         uses_node_only_lib = not declared <= admin_allowed_libs
-        empty_batch_checked = False
+        if uses_node_only_lib:
+            continue
+        normalized_libs = ','.join(injector.libs) if isinstance(injector.libs, list) else injector.libs
         try:
-            # Статическая проверка выполняется всегда, чтобы правила сохранения совпадали с сидом и нодой.
+            # Проверяем инициализацию и пустую пачку [] (например, при удалении последнего пользователя с ноды).
             await runner.run(
                 injector.extractor_script,
                 'transform',
-                [],
-                libraries=None,
+                [[]],
+                libraries=normalized_libs,
                 deadline_seconds=env.template_runner_deadline_seconds,
                 batch=True,
-                validate='static',
             )
-            if not uses_node_only_lib:
-                normalized_libs = ','.join(injector.libs) if isinstance(injector.libs, list) else injector.libs
-                # Проверяем пустую пачку [] (например, при удалении последнего пользователя с ноды).
-                await runner.run(
-                    injector.extractor_script,
-                    'transform',
-                    [[]],
-                    libraries=normalized_libs,
-                    deadline_seconds=env.template_runner_deadline_seconds,
-                    batch=True,
-                )
-                empty_batch_checked = True
-                for probe_batch in probe_batches:
-                    # Проверяем и одноэлементную пачку (когда в буфере ноды один пользователь), и полную пачку.
-                    for sample_batch in (probe_batch[:1], probe_batch):
-                        await runner.run(
-                            injector.extractor_script,
-                            'transform',
-                            [sample_batch],
-                            libraries=normalized_libs,
-                            deadline_seconds=env.template_runner_deadline_seconds,
-                            batch=True,
-                        )
+            for probe_batch in probe_batches:
+                # Проверяем и одноэлементную пачку (когда в буфере ноды один пользователь), и полную пачку.
+                for sample_batch in (probe_batch[:1], probe_batch):
+                    await runner.run(
+                        injector.extractor_script,
+                        'transform',
+                        [sample_batch],
+                        libraries=normalized_libs,
+                        deadline_seconds=env.template_runner_deadline_seconds,
+                        batch=True,
+                    )
         except TemplateError as error:
-            if error.code == 'missing_input_key' and not strict_keys and empty_batch_checked:
-                # Допускается только на непустой синтетической пробе при отсутствии реальных нод и test_constant_node_data_obj.
-                continue
             if error.code in {'unavailable', 'overloaded'}:
                 raise HTTPException(
                     status_code=503,
@@ -271,6 +357,7 @@ async def _validate_sub_prepare_script(
     peer_locations: list[dict] | None = None,
     test_config_link: str | None = None,
     test_constant_node_data_obj: dict | None = None,
+    run_probe: bool | None = None,
 ) -> None:
     sub_runner: TemplateClient | None = None
     try:
@@ -285,10 +372,11 @@ async def _validate_sub_prepare_script(
             exec_allowed_libs = await _fetch_runner_allowed_packages(
                 runner, unavailable_message='Исполнитель шаблонов недоступен'
             )
+            policy = load_library_policy()
             if env.sub_template_allowed_libs is not None:
-                sub_allowed_libs = BASE_ALLOWED_PACKAGES | frozenset(_declared_libraries(env.sub_template_allowed_libs))
+                sub_allowed_libs = policy.base | frozenset(_declared_libraries(env.sub_template_allowed_libs))
             else:
-                sub_allowed_libs = _DEFAULT_SUB_RUNNER_ALLOWED_LIBS
+                sub_allowed_libs = policy.role_allowed('sub')
             exec_runner = runner
 
         declared = _declared_libraries(libs)
@@ -306,7 +394,7 @@ async def _validate_sub_prepare_script(
                     'message': 'Скрипт подготовки подписки не прошёл проверку пакетного контракта prepare_sub(rows): dependency_denied',
                 },
             )
-        if not declared <= exec_allowed_libs:
+        if run_probe is not False and not declared <= exec_allowed_libs:
             log_event(
                 f'Невозможно проверить скрипт подписки: зависимости политики sub отсутствуют у исполнителя админки | '
                 f'tmp_id: \033[35m{tmp_id}\033[0m',
@@ -325,8 +413,9 @@ async def _validate_sub_prepare_script(
                 },
             )
         normalized_libs = ','.join(libs) if isinstance(libs, list) else libs
+        probe_node_constants, probe_config_link = _extract_probe_data(template)
         try:
-            # Статическая и инициализационная проверки выполняются всегда, включая новые шаблоны без локаций.
+            # Статическая AST-проверка выполняется всегда (даже при run_probe=False).
             await exec_runner.run(
                 script,
                 'prepare_sub',
@@ -336,6 +425,8 @@ async def _validate_sub_prepare_script(
                 batch=True,
                 validate='static',
             )
+            if run_probe is False:
+                return
             await exec_runner.run(
                 script,
                 'prepare_sub',
@@ -345,6 +436,23 @@ async def _validate_sub_prepare_script(
                 batch=True,
                 validate=True,
             )
+            has_dynamic_source = bool(locations) or (test_config_link is not None) or (probe_config_link is not None)
+            if run_probe is True and not has_dynamic_source:
+                log_event(
+                    f'Динамическая проверка prepare_sub невозможна: нет данных пробинга | tmp_id: \033[35m{tmp_id}\033[0m',
+                    request=request,
+                    level='WARNING',
+                )
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        'success': False,
+                        'message': (
+                            'Динамическая проверка prepare_sub невозможна: задайте probe_data, '
+                            'test_config_link или зарегистрируйте локацию'
+                        ),
+                    },
+                )
             if locations:
                 # Формируем пачки по правилам рабочего sub (видимость + ключ группировки).
                 own_required_tpl = template['required_user_data_obj']
@@ -411,48 +519,23 @@ async def _validate_sub_prepare_script(
                             detail=f'локации #{", #".join(failed_locations)} вернули None во всех пробах',
                         )
             if test_config_link is not None:
-                # Явная проба собирает user_obj строго по правилам sub без фиктивных констант.
-                required_tpl = template['required_user_data_obj']
-                constant_user = template['constant_user_data_obj']
-                node_constants = test_constant_node_data_obj if test_constant_node_data_obj is not None else {}
-                any_confirmed = False
-                for user_uuid, user_sub_id in _EXTRACTOR_PROBE_USERS:
-                    ok, user_obj = create_vpn_like_user(
-                        user_uuid,
-                        user_sub_id,
-                        required_tpl,
-                        constant_user,
-                        node_constants,
-                    )
-                    if not ok:
-                        raise TemplateError('invalid_value')
-                    # В рабочем sub один вызов получает локации одного подписчика, а не смешанных пользователей.
-                    probe_row = {
-                        'user_obj': user_obj,
-                        'config_link': test_config_link,
-                        'n_address': 'vpn.example.test',
-                        'n_title': 'Test',
-                    }
-                    results = await exec_runner.run(
-                        script,
-                        'prepare_sub',
-                        [[probe_row]],
-                        libraries=normalized_libs,
-                        deadline_seconds=env.template_runner_deadline_seconds,
-                        batch=True,
-                    )
-                    item = results[0]
-                    if item is not None:
-                        try:
-                            PreparedLocation.model_validate(item)
-                        except ValidationError:
-                            raise TemplateError('invalid_batch_result', detail='элемент #0') from None
-                        any_confirmed = True
-                if not any_confirmed:
-                    raise TemplateError(
-                        'invalid_batch_result',
-                        detail='тестовая заготовка вернула None во всех пробах',
-                    )
+                node_constants = (
+                    test_constant_node_data_obj
+                    if test_constant_node_data_obj is not None
+                    else (probe_node_constants if probe_node_constants is not None else {})
+                )
+                await _run_single_link_prepare_probe(
+                    exec_runner, script, normalized_libs, template, test_config_link, node_constants
+                )
+            elif not locations and probe_config_link is not None:
+                node_constants = (
+                    test_constant_node_data_obj
+                    if test_constant_node_data_obj is not None
+                    else (probe_node_constants if probe_node_constants is not None else {})
+                )
+                await _run_single_link_prepare_probe(
+                    exec_runner, script, normalized_libs, template, probe_config_link, node_constants
+                )
         except TemplateError as error:
             if error.code in {'unavailable', 'overloaded'}:
                 raise HTTPException(

@@ -173,10 +173,16 @@ def prepare_sub(rows):
     assert meta.status_code == 200
     assert meta.json()["available_formats"] == ["conf"]
 
-    # 2. Валидный IPv6 URI -> happ, hiddify, karing включаются
+    # 2. Валидный IPv6 URI (скобки добавляет сам sub_prepare_script) -> happ, hiddify, karing включаются
     valid_ipv6_source = """
 def prepare_sub(rows):
-    return [{"config_link": {"default": "vless://uuid@2001:db8::1:443?security=reality#ok"}} for _ in rows]
+    out = []
+    for row in rows:
+        addr = row["n_address"]
+        if ":" in addr and not addr.startswith("["):
+            addr = f"[{addr}]"
+        out.append({"config_link": {"default": f"vless://uuid@{addr}:443?security=reality#ok"}})
+    return out
 """
     async with use_subscription_template(db_pool, vnode_ids, valid_ipv6_source) as conn:
         await conn.execute(

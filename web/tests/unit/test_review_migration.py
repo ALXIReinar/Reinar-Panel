@@ -48,11 +48,11 @@ async def test_review_migration(upgrade):
                 # Сверенные идентификаторы известны только в этой фикстуре.
                 await db.execute('UPDATE pay_orders SET sub_plan_id=24, offer_id=42')
             migrate('head')
-            assert await db.fetchval('SELECT version_num FROM alembic_version') == 'd4e8f1a2b3c4'
+            assert await db.fetchval('SELECT version_num FROM alembic_version') == 'a7c9e2f1b4d8'
             jsonb_cols = await db.fetch("""
                 SELECT table_name, column_name, is_nullable, column_default
                 FROM information_schema.columns
-                WHERE (table_name = 'proto_templates' AND column_name IN ('required_user_data_obj', 'constant_user_data_obj'))
+                WHERE (table_name = 'proto_templates' AND column_name IN ('required_user_data_obj', 'constant_user_data_obj', 'probe_data'))
                    OR (table_name = 'nodes_protocols' AND column_name = 'constant_node_data_obj')
             """)
             assert {
@@ -60,6 +60,7 @@ async def test_review_migration(upgrade):
             } == {
                 ('proto_templates', 'required_user_data_obj'): ('NO', "'{}'::jsonb"),
                 ('proto_templates', 'constant_user_data_obj'): ('NO', "'{}'::jsonb"),
+                ('proto_templates', 'probe_data'): ('NO', "'{}'::jsonb"),
                 ('nodes_protocols', 'constant_node_data_obj'): ('NO', "'{}'::jsonb"),
             }
             assert not await db.fetch('SELECT metrics_ack FROM nodes_protocols')

@@ -513,19 +513,19 @@ async def test_update_user_injectors_nonexistent_template(client: AsyncClient, d
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "bad_script",
+    ("bad_script", "test_node_constants"),
     [
-        "def transform(user_obj):\n    return {'id': user_obj['user_uuid']}",
-        "def transform(users):\n    return {'static': 1}",
-        "def transform(users):\n    return []",
+        ("def transform(user_obj):\n    return {'id': user_obj['user_uuid']}", None),
+        ("def transform(users):\n    return {'static': 1}", None),
+        ("def transform(users):\n    return []", {}),
     ],
 )
 async def test_update_user_injectors_rejects_non_batch_extractor(
-    client: AsyncClient, proto_template_seed, db_pool, bad_script
+    client: AsyncClient, proto_template_seed, db_pool, bad_script, test_node_constants
 ):
     """Несовместимый с пакетным контрактом экстрактор отклоняется с 422 до записи в БД."""
     tmp_id = proto_template_seed["tmp_id"]
-    payload = {
+    payload: dict[str, object] = {
         "user_injectors": [
             {
                 "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -534,6 +534,8 @@ async def test_update_user_injectors_rejects_non_batch_extractor(
             }
         ]
     }
+    if test_node_constants is not None:
+        payload["test_constant_node_data_obj"] = test_node_constants
 
     response = await client.put(f"/api/v1/private/templates/{tmp_id}/user_injectors", json=payload)
 
@@ -1380,15 +1382,17 @@ async def test_template_and_vnode_jsonb_columns_enforce_not_null_and_empty_dict_
 
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT required_user_data_obj, constant_user_data_obj FROM proto_templates WHERE id = $1",
+            "SELECT required_user_data_obj, constant_user_data_obj, probe_data FROM proto_templates WHERE id = $1",
             created_id,
         )
         assert row["required_user_data_obj"] == {}
         assert row["constant_user_data_obj"] == {}
+        assert row["probe_data"] == {}
 
         for table, column, rec_id in (
             ("proto_templates", "required_user_data_obj", created_id),
             ("proto_templates", "constant_user_data_obj", created_id),
+            ("proto_templates", "probe_data", created_id),
             ("nodes_protocols", "constant_node_data_obj", virtual_node_seed["vnode_id_1"]),
         ):
             with pytest.raises(asyncpg.NotNullViolationError):
@@ -1501,26 +1505,37 @@ async def test_update_template_accepts_json_prepare_sub_before_first_location_an
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "extractor_script",
+    ("extractor_script", "test_node_constants"),
     [
-        "def transform(users):\n    _ = users[0]\n    return [{'id': u['user_uuid']} for u in users]\n",
-        "def transform(users):\n    if not users:\n        raise KeyError('missing')\n    return [{'id': u['user_uuid']} for u in users]\n",
-        "def transform(users):\n    if not users:\n        return []\n    _ = users[1]\n    return [{'id': u['user_uuid']} for u in users]\n",
+        ("def transform(users):\n    _ = users[0]\n    return [{'id': u['user_uuid']} for u in users]\n", None),
+        (
+            "def transform(users):\n    if not users:\n        raise KeyError('missing')\n    return [{'id': u['user_uuid']} for u in users]\n",
+            None,
+        ),
+        (
+            "def transform(users):\n    if not users:\n        return []\n    _ = users[1]\n    return [{'id': u['user_uuid']} for u in users]\n",
+            {},
+        ),
     ],
 )
-async def test_update_injectors_rejects_extractor_failing_on_empty_batch(client, proto_template_seed, extractor_script):
-    """PUT /user_injectors отклоняет экстрактор, падающий на пустой пачке [] (включая KeyError без нод)."""
+async def test_update_injectors_rejects_extractor_failing_on_empty_batch(
+    client, proto_template_seed, extractor_script, test_node_constants
+):
+    """PUT /user_injectors отклоняет экстрактор, падающий на пустой пачке [] или на 1 пользователе."""
     tmp_id = proto_template_seed["tmp_id"]
+    payload: dict[str, object] = {
+        "user_injectors": [
+            {
+                "flatten_array_cursor": "clients",
+                "extractor_script": extractor_script,
+            }
+        ]
+    }
+    if test_node_constants is not None:
+        payload["test_constant_node_data_obj"] = test_node_constants
     resp = await client.put(
         f"/api/v1/private/templates/{tmp_id}/user_injectors",
-        json={
-            "user_injectors": [
-                {
-                    "flatten_array_cursor": "clients",
-                    "extractor_script": extractor_script,
-                }
-            ]
-        },
+        json=payload,
     )
     assert resp.status_code == 422, resp.text
 
@@ -1687,3 +1702,222 @@ async def test_update_prepare_sub_validates_per_plan_location_batches(
         json={"sub_prepare_script": single_row_only_script},
     )
     assert resp_merged_templates.status_code == 422, resp_merged_templates.text
+
+
+@pytest.mark.asyncio
+async def test_template_probe_data_save_update_clear_and_validation(client: AsyncClient, proto_template_seed):
+    """Сохранение, обновление и очистка probe_data через PUT /private/templates/{tmp_id}, плюс 422 на лишние поля."""
+    tmp_id = proto_template_seed["tmp_id"]
+    url = f"/api/v1/private/templates/{tmp_id}"
+
+    # Сначала ставим валидный скрипт, чтобы probe_data можно было менять без конфликта с фикстурой bash-скрипта.
+    prepare_script = (
+        "def prepare_sub(rows):\n"
+        "    return [{'config_link': {'default': r['config_link'] + '?k=' + r['user_obj']['node_key']}} for r in rows]\n"
+    )
+    probe_v1 = {
+        "constant_node_data_obj": {"node_key": "alpha"},
+        "config_link": "vless://u@vpn.example.test:443",
+    }
+    resp_save = await client.put(
+        url,
+        json={"sub_prepare_script": prepare_script, "probe_data": probe_v1},
+    )
+    assert resp_save.status_code == 200, resp_save.text
+    assert (await client.get(url)).json()["template"]["probe_data"] == probe_v1
+
+    # Обновляем probe_data: при нехватке ключа для действующего prepare_sub — 422, при валидном — 200.
+    resp_bad_probe = await client.put(
+        url,
+        json={"probe_data": {"constant_node_data_obj": {}, "config_link": "vless://u@vpn.example.test:443"}},
+    )
+    assert resp_bad_probe.status_code == 422, resp_bad_probe.text
+    assert (await client.get(url)).json()["template"]["probe_data"] == probe_v1
+
+    probe_v2 = {
+        "constant_node_data_obj": {"node_key": "beta"},
+        "config_link": "vless://u@vpn2.example.test:443",
+    }
+    resp_update = await client.put(url, json={"probe_data": probe_v2})
+    assert resp_update.status_code == 200, resp_update.text
+    assert (await client.get(url)).json()["template"]["probe_data"] == probe_v2
+
+    # Пропуск probe_data в PUT не затирает сохранённое значение.
+    resp_omit = await client.put(url, json={"description": "keep probe"})
+    assert resp_omit.status_code == 200, resp_omit.text
+    assert (await client.get(url)).json()["template"]["probe_data"] == probe_v2
+
+    # Очистка probe_data через {} (run_probe=None -> динамика пропускается).
+    resp_clear = await client.put(url, json={"probe_data": {}})
+    assert resp_clear.status_code == 200, resp_clear.text
+    assert (await client.get(url)).json()["template"]["probe_data"] == {}
+
+    # Лишнее поле в probe_data отклоняется схемой с 422.
+    resp_extra = await client.put(url, json={"probe_data": {"unknown_field": 1}})
+    assert resp_extra.status_code == 422, resp_extra.text
+
+
+@pytest.mark.asyncio
+async def test_update_template_run_probe_modes(client: AsyncClient, proto_template_seed):
+    """Режимы run_probe (True, False, None) в PUT /private/templates/{tmp_id}."""
+    tmp_id = proto_template_seed["tmp_id"]
+    url = f"/api/v1/private/templates/{tmp_id}"
+    valid_script = (
+        "def prepare_sub(rows):\n"
+        "    return [{'config_link': {'default': r['config_link'] + '?k=' + r['user_obj']['node_k']}} for r in rows]\n"
+    )
+    runtime_broken_script = "def prepare_sub(rows):\n    return ['not-a-dict' for _ in rows]\n"
+    probe_data = {
+        "constant_node_data_obj": {"node_k": "ok"},
+        "config_link": "vless://u@vpn.example.test:443",
+    }
+
+    # 1. run_probe=True при пустом probe_data (и без локаций / test_config_link) -> 422.
+    resp_true_empty = await client.put(url, json={"sub_prepare_script": valid_script, "run_probe": True})
+    assert resp_true_empty.status_code == 422, resp_true_empty.text
+
+    # 2. run_probe=None при пустом probe_data -> динамика пропущена, сохранение 200.
+    resp_none_empty = await client.put(url, json={"sub_prepare_script": runtime_broken_script})
+    assert resp_none_empty.status_code == 200, resp_none_empty.text
+
+    # 3. run_probe=True с probe_data в том же PUT -> динамический прогон ловит сломанный скрипт (422) и принимает валидный (200).
+    resp_true_broken = await client.put(
+        url,
+        json={"sub_prepare_script": runtime_broken_script, "probe_data": probe_data, "run_probe": True},
+    )
+    assert resp_true_broken.status_code == 422, resp_true_broken.text
+
+    resp_true_ok = await client.put(
+        url,
+        json={"sub_prepare_script": valid_script, "probe_data": probe_data, "run_probe": True},
+    )
+    assert resp_true_ok.status_code == 200, resp_true_ok.text
+
+    # 4. run_probe=False при заполненном probe_data -> динамика пропущена (200), но AST и политика библиотек обязательны (422).
+    resp_false_runtime = await client.put(
+        url,
+        json={"sub_prepare_script": runtime_broken_script, "run_probe": False},
+    )
+    assert resp_false_runtime.status_code == 200, resp_false_runtime.text
+
+    resp_false_bad_ast = await client.put(
+        url,
+        json={
+            "sub_prepare_script": "def prepare_sub(user, link, addr, title):\n    return {'conf': link}\n",
+            "run_probe": False,
+        },
+    )
+    assert resp_false_bad_ast.status_code == 422, resp_false_bad_ast.text
+
+    resp_false_bad_lib = await client.put(
+        url,
+        json={
+            "sub_prepare_script": valid_script,
+            "sub_required_libs": "requests",
+            "run_probe": False,
+        },
+    )
+    assert resp_false_bad_lib.status_code == 422, resp_false_bad_lib.text
+
+
+@pytest.mark.asyncio
+async def test_update_user_injectors_run_probe_modes_and_probe_data(client: AsyncClient, proto_template_seed, db_pool):
+    """Режимы run_probe (True, False, None) и строгий пробинг по probe_data в PUT /private/templates/{tmp_id}/user_injectors."""
+    tmp_id = proto_template_seed["tmp_id"]
+    url = f"/api/v1/private/templates/{tmp_id}/user_injectors"
+    needs_key_script = "def transform(users):\n    return [{'v': u['node_secret']} for u in users]\n"
+    empty_return_script = "def transform(users):\n    return []\n"
+
+    # 1. run_probe=True при пустом probe_data (и без нод / test_constant_node_data_obj) -> 422.
+    resp_true_empty = await client.put(
+        url,
+        json={
+            "user_injectors": [{"flatten_array_cursor": "clients", "extractor_script": needs_key_script}],
+            "run_probe": True,
+        },
+    )
+    assert resp_true_empty.status_code == 422, resp_true_empty.text
+
+    # 2. run_probe=None при пустом probe_data -> динамика на пользователях пропущена, сохранение 200.
+    resp_none_empty = await client.put(
+        url,
+        json={"user_injectors": [{"flatten_array_cursor": "clients", "extractor_script": needs_key_script}]},
+    )
+    assert resp_none_empty.status_code == 200, resp_none_empty.text
+
+    # 3. Заполняем probe_data на шаблоне: run_probe=True/None проверяют строго без глотания missing_input_key.
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE proto_templates SET probe_data = $2::jsonb WHERE id = $1",
+            tmp_id,
+            {"constant_node_data_obj": {"other_key": "x"}, "config_link": "vless://u@h:443"},
+        )
+    resp_missing_key = await client.put(
+        url,
+        json={
+            "user_injectors": [{"flatten_array_cursor": "clients", "extractor_script": needs_key_script}],
+            "run_probe": True,
+        },
+    )
+    assert resp_missing_key.status_code == 422, resp_missing_key.text
+    assert "missing_input_key" in resp_missing_key.json()["detail"]["message"]
+
+    # С подходящим probe_data — 200 для валидного и 422 для сломанного скрипта (return []).
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE proto_templates SET probe_data = $2::jsonb WHERE id = $1",
+            tmp_id,
+            {"constant_node_data_obj": {"node_secret": "s3cr3t"}, "config_link": "vless://u@h:443"},
+        )
+    resp_true_ok = await client.put(
+        url,
+        json={
+            "user_injectors": [{"flatten_array_cursor": "clients", "extractor_script": needs_key_script}],
+            "run_probe": True,
+        },
+    )
+    assert resp_true_ok.status_code == 200, resp_true_ok.text
+
+    resp_true_bad = await client.put(
+        url,
+        json={
+            "user_injectors": [{"flatten_array_cursor": "clients", "extractor_script": empty_return_script}],
+            "run_probe": True,
+        },
+    )
+    assert resp_true_bad.status_code == 422, resp_true_bad.text
+
+    # 4. run_probe=False -> динамика пропущена (return [] проходит 200), но AST и политика библиотек обязательны (422).
+    resp_false_runtime = await client.put(
+        url,
+        json={
+            "user_injectors": [{"flatten_array_cursor": "clients", "extractor_script": empty_return_script}],
+            "run_probe": False,
+        },
+    )
+    assert resp_false_runtime.status_code == 200, resp_false_runtime.text
+
+    resp_false_bad_ast = await client.put(
+        url,
+        json={
+            "user_injectors": [
+                {
+                    "flatten_array_cursor": "clients",
+                    "extractor_script": "def transform(u):\n    return {'id': u['user_uuid']}\n",
+                }
+            ],
+            "run_probe": False,
+        },
+    )
+    assert resp_false_bad_ast.status_code == 422, resp_false_bad_ast.text
+
+    resp_false_bad_lib = await client.put(
+        url,
+        json={
+            "user_injectors": [
+                {"flatten_array_cursor": "clients", "extractor_script": needs_key_script, "libs": "requests"}
+            ],
+            "run_probe": False,
+        },
+    )
+    assert resp_false_bad_lib.status_code == 422, resp_false_bad_lib.text

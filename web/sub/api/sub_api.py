@@ -15,7 +15,6 @@ from web.sub.schemas.subscription_schema import (
     SubscriptionMeta,
     SupportedVPNClients,
 )
-from web.sub.template_inputs import bracket_uri_host
 
 router = APIRouter(prefix='/api/v1/public', tags=['Subscriptions Service'])
 
@@ -63,8 +62,6 @@ async def sub(
     for row, location in prepared:
         config = location.for_client(subscription_client)
         if config:
-            if SupportedVPNClients.formats[subscription_client] != SupportedVPNClients.conf:
-                config = bracket_uri_host(config, row['node_address'])
             locations.append({'sub_node_id': row['sub_node_id'], 'title': row['title'], 'config': config})
 
     return SubMetaFormats.transform_to_client_format(

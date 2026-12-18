@@ -1,0 +1,48 @@
+# Единая политика библиотек исполнителей шаблонов (template_runner).
+# base — базовые пакеты, доступные всем исполнителям и пробрасываемые в base_globals.
+# roles — дополнительные пакеты по ролям исполнителей поверх base.
+base:
+  - json
+  - asyncio
+  - orjson
+  - re
+  - math
+  - jmespath
+  - flatten_json
+
+roles:
+  sub:
+    - base64
+    - urllib
+    - cryptography
+    - hashlib
+    - uuid
+    - ipaddress
+    - ast
+    - random
+
+  admin:
+    - yaml
+    - secrets
+    - base64
+    - urllib
+    - cryptography
+    - hashlib
+    - ipaddress
+    - uuid
+    - ast
+    - random
+    - time
+
+  node:
+    - yaml
+    - secrets
+    - hashlib
+    - uuid
+    - base64
+    - ipaddress
+    - cryptography
+    - grpc
+    - xtlsapi
+    - google
+    - time

@@ -12,8 +12,13 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
+from template_runner.core.library_policy import (
+    POLICY_ENV_VAR,
+    MissingPolicyPackagesError,
+    ensure_packages_installed,
+    load_library_policy,
+)
 from template_runner.core.protocol import (
-    BASE_ALLOWED_PACKAGES,
     TemplateError,
     read_frame,
     read_payload,
@@ -26,12 +31,16 @@ _RESPONSE_WRITE_TIMEOUT = 5.0
 
 
 class Worker:
-    def __init__(self, permitted: frozenset[str]):
+    def __init__(self, permitted: frozenset[str], *, policy_path: Path | None = None):
         self.permitted = permitted
+        self.policy_path = policy_path
         self.process: asyncio.subprocess.Process | None = None
 
     async def start(self) -> None:
         parent, child = socket.socketpair()
+        worker_env = {name: os.environ[name] for name in ("PATH", "PYTHONPATH", POLICY_ENV_VAR) if name in os.environ}
+        if self.policy_path is not None:
+            worker_env[POLICY_ENV_VAR] = str(self.policy_path)
         try:
             self.process = await asyncio.create_subprocess_exec(
                 sys.executable,
@@ -43,7 +52,7 @@ class Worker:
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,
                 start_new_session=True,
-                env={name: os.environ[name] for name in ("PATH", "PYTHONPATH") if name in os.environ},
+                env=worker_env,
             )
             child.close()
             self.reader, self.writer = await asyncio.open_connection(sock=parent)
@@ -76,11 +85,26 @@ class Worker:
 
 
 class TemplateServer:
-    def __init__(self, *, workers: int, queue_limit: int, permitted: frozenset[str], max_deadline: float):
+    def __init__(
+        self,
+        *,
+        workers: int,
+        queue_limit: int,
+        permitted: frozenset[str],
+        max_deadline: float,
+        base_packages: frozenset[str] | None = None,
+        policy_path: Path | None = None,
+        check_installed: bool = True,
+        policy_context: str | None = None,
+    ):
         if workers < 1 or queue_limit < 0 or max_deadline <= 0 or not math.isfinite(max_deadline):
             raise ValueError("Некорректные лимиты исполнителя")
-        self.workers = [Worker(permitted) for _ in range(workers)]
-        self.allowed_packages = sorted(BASE_ALLOWED_PACKAGES | permitted)
+        effective_base = base_packages if base_packages is not None else load_library_policy(policy_path).base
+        effective_allowed = effective_base | permitted
+        if check_installed:
+            ensure_packages_installed(effective_allowed, context=policy_context)
+        self.workers = [Worker(permitted, policy_path=policy_path) for _ in range(workers)]
+        self.allowed_packages = sorted(effective_allowed)
         self.max_pending = workers + queue_limit
         self.max_deadline = max_deadline
         self.pending = 0
@@ -241,12 +265,47 @@ class TemplateServer:
                     self.connections.discard(task)
 
 
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Локальный исполнитель скриптов шаблонов")
+    parser.add_argument("--socket", type=Path, required=True)
+    parser.add_argument("--socket-mode", type=lambda mode: int(mode, 8), default=0o770)
+    parser.add_argument("--role", default=None, help="Роль политики библиотек из YAML (например: admin, sub, node)")
+    parser.add_argument("--policy", type=Path, default=None, help="Путь к YAML-файлу политики библиотек")
+    parser.add_argument("--allow", action="append", default=[])
+    parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--queue-limit", type=int, default=16)
+    parser.add_argument("--max-deadline", type=float, default=30)
+    return parser
+
+
+def resolve_server_policy(
+    *,
+    role: str | None,
+    policy_path: Path | None,
+    extra_allow: list[str],
+) -> tuple[frozenset[str], frozenset[str], Path, str]:
+    policy = load_library_policy(policy_path)
+    role_extra = policy.role_extra(role) if role is not None else frozenset()
+    permitted = role_extra | frozenset(extra_allow)
+    context = f"role={role}, policy={policy.path}" if role is not None else f"policy={policy.path}"
+    return policy.base, permitted, policy.path, context
+
+
 async def serve(args: argparse.Namespace) -> None:
+    base_packages, permitted, resolved_policy_path, policy_context = resolve_server_policy(
+        role=getattr(args, "role", None),
+        policy_path=getattr(args, "policy", None),
+        extra_allow=list(args.allow),
+    )
     server = TemplateServer(
         workers=args.workers,
         queue_limit=args.queue_limit,
-        permitted=frozenset(args.allow),
+        permitted=permitted,
         max_deadline=args.max_deadline,
+        base_packages=base_packages,
+        policy_path=resolved_policy_path,
+        check_installed=True,
+        policy_context=policy_context,
     )
     exited = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -275,12 +334,14 @@ async def serve(args: argparse.Namespace) -> None:
             args.socket.unlink()
 
 
+def run_cli(argv: list[str] | None = None) -> None:
+    args = build_arg_parser().parse_args(argv)
+    try:
+        asyncio.run(serve(args))
+    except (MissingPolicyPackagesError, FileNotFoundError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1) from None
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Локальный исполнитель скриптов шаблонов")
-    parser.add_argument("--socket", type=Path, required=True)
-    parser.add_argument("--socket-mode", type=lambda mode: int(mode, 8), default=0o770)
-    parser.add_argument("--allow", action="append", default=[])
-    parser.add_argument("--workers", type=int, default=2)
-    parser.add_argument("--queue-limit", type=int, default=16)
-    parser.add_argument("--max-deadline", type=float, default=30)
-    asyncio.run(serve(parser.parse_args()))
+    run_cli()

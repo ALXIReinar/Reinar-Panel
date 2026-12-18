@@ -65,6 +65,7 @@ class ProtoTemplatesQueries:
                pt.proto_python_lib, pt.sub_prepare_script, pt.sub_required_libs, pt.api_bulk_delete_user_script, pt.metrics_parser_code, pt.metrics_command,
                pt.bulk_delete_script_custom_params, pt.api_metrics_script, pt.api_bulk_add_user_script, pt.bulk_add_script_custom_params, pt.description,
                pt.json2config_script, pt.config2json_script, pt.conf_converter_libs, pt.cli_cmds, pt.check_status,
+               pt.probe_data,
                COALESCE(ui.user_injectors, '[]'::json) AS user_injectors
         FROM proto_templates pt
         LEFT JOIN user_injectors ui ON ui.tmp_id = pt.id
@@ -120,6 +121,7 @@ class ProtoTemplatesQueries:
         cli_cmds: list | None,
         description: str | None = None,
         is_accepted: bool | None = None,
+        probe_data: dict | None = None,
     ) -> tuple[int, str]:
         """
         Обновить шаблон (универсальный метод для всех полей)
@@ -237,6 +239,11 @@ class ProtoTemplatesQueries:
         if cli_cmds is not None:
             updates.append(f"cli_cmds = ${param_idx}")
             params.append({"commands": cli_cmds})  # По дефолту в столбце лежит {"commands": []}
+            param_idx += 1
+
+        if probe_data is not None:
+            updates.append(f"probe_data = ${param_idx}")
+            params.append(probe_data)
             param_idx += 1
 
         if not updates:

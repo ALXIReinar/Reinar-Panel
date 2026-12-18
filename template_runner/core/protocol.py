@@ -5,18 +5,10 @@ from typing import Any
 
 import orjson
 
+from template_runner.core.library_policy import load_library_policy
+
 MAX_FRAME_SIZE = 32 * 1024 * 1024
-BASE_ALLOWED_PACKAGES = frozenset(
-    {
-        "json",
-        "asyncio",
-        "orjson",
-        "re",
-        "math",
-        "jmespath",
-        "flatten_json",
-    }
-)
+BASE_ALLOWED_PACKAGES = load_library_policy().base
 _LENGTH = Struct("!I")
 _INT64_MIN = -(1 << 63)
 _UINT64_MAX = (1 << 64) - 1

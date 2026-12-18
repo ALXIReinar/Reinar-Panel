@@ -1,7 +1,7 @@
 from typing import Annotated, Literal
 
 from fastapi.params import Depends
-from pydantic import BaseModel, Field, JsonValue, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 
 from web.schemas.response_schema import DatabaseRow, MessageResponse
 
@@ -22,6 +22,19 @@ class AddTmpSchema(BaseModel):
 class CommandUpdateItemSchema(BaseModel):
     title: str = Field(..., min_length=1, max_length=256, description="Название команды")
     command: str = Field(..., min_length=1, description="CLI команда для выполнения")
+
+
+class ProbeDataSchema(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+
+    constant_node_data_obj: dict | None = Field(
+        None,
+        description='Мок-константы виртуальной ноды (constant_node_data_obj) для динамического пробинга',
+    )
+    config_link: str | None = Field(
+        None,
+        description='Мок-заготовка config_link для динамического пробинга prepare_sub',
+    )
 
 
 class UpdateTmpSchema(BaseModel):
@@ -66,6 +79,14 @@ class UpdateTmpSchema(BaseModel):
     test_constant_node_data_obj: dict | None = Field(
         None,
         description='Тестовые константы виртуальной ноды (constant_node_data_obj) для проверки prepare_sub до регистрации локаций',
+    )
+    probe_data: ProbeDataSchema | None = Field(
+        None,
+        description='Данные виртуальной ноды (constant_node_data_obj, config_link) для динамического пробинга шаблона; {} очищает поле',
+    )
+    run_probe: bool | None = Field(
+        None,
+        description='Управление динамическим пробингом: True — обязательно, False — пропустить, None — при наличии данных',
     )
 
     @field_validator('required_user_data_obj')
@@ -133,6 +154,7 @@ class TemplateDetail(TemplateListItem):
     config2json_script: str | None
     conf_converter_libs: str | None
     cli_cmds: TemplateCommands | None
+    probe_data: JsonValue
     user_injectors: list[TemplateInjector]
 
 
@@ -157,6 +179,10 @@ class EditUserInjectorsSchema(BaseModel):
     test_constant_node_data_obj: dict | None = Field(
         None,
         description='Тестовые параметры виртуальной ноды (constant_node_data_obj) для проверки пакетного контракта экстракторов',
+    )
+    run_probe: bool | None = Field(
+        None,
+        description='Управление динамическим пробингом: True — обязательно, False — пропустить, None — при наличии данных',
     )
 
 

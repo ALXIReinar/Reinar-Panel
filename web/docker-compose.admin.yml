@@ -94,7 +94,7 @@ services:
     build:
       context: ../template_runner
       dockerfile: Dockerfile
-    command: ["--allow", "yaml", "--allow", "secrets", "--allow", "base64", "--allow", "urllib", "--allow", "cryptography", "--allow", "hashlib", "--allow", "ipaddress", "--allow", "uuid", "--allow", "ast", "--allow", "random", "--allow", "time"]
+    command: ["--role", "admin"]
     network_mode: none
     read_only: true
     cap_drop: [ALL]

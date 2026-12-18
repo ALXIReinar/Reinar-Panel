@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import ast
 import asyncio
-import base64
 import os
 import sys
 from collections.abc import Iterable, Iterator
@@ -42,21 +41,6 @@ _NON_LIST_LITERAL_RETURNS = (
 _FUNCTION_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 _NESTED_SCOPES = (*_FUNCTION_SCOPES, ast.ClassDef, *_COMPREHENSIONS)
-_PROBE_NODE_DEFAULTS = {
-    "node_public_key": base64.b64encode(bytes(range(32))).decode("ascii"),
-    "node_hash_salt": "batch-contract-check",
-    "node_psk_salt": "batch-contract-psk",
-    "node_ipv4_subnet": "172.31.0.0/16",
-    "node_ipv6_subnet": "fd42:7265:696e::/64",
-    "node_hop_start": 10000,
-    "node_hop_end": 10002,
-    "node_proto_port": 443,
-    "node_sni": "example.com",
-    "node_method": "2022-blake3-aes-256-gcm",
-    "node_ss_method": "2022-blake3-aes-256-gcm",
-    "sub_link_fp": "chrome",
-    "sub_link_grpc_mode": "multi",
-}
 _PROBE_USERS = (
     ("00000000-0000-4000-8000-000000000001", "1"),
     ("00000000-0000-4000-8000-000000000002", "2"),
@@ -88,12 +72,6 @@ class ContractCheckReport:
 
 _CONTRACT_VIOLATION_CODES = frozenset(
     {"invalid_batch_result", "invalid_signature", "entrypoint_missing", "invalid_batch", "invalid_value"}
-)
-_SUB_DEFAULT_EXTRA_LIBS = frozenset(
-    {"base64", "urllib", "cryptography", "hashlib", "uuid", "ipaddress", "ast", "random"}
-)
-_NODE_DEFAULT_EXTRA_LIBS = frozenset(
-    {"yaml", "secrets", "hashlib", "uuid", "base64", "ipaddress", "cryptography", "grpc", "xtlsapi", "google", "time"}
 )
 
 
@@ -388,11 +366,6 @@ def _decode_jsonb_mapping(raw: object) -> dict | None:
     return None
 
 
-def _as_dict(raw: object) -> dict:
-    decoded = _decode_jsonb_mapping(raw)
-    return decoded if decoded is not None else {}
-
-
 def _deduplicate_constant_sets(constant_sets: Iterable[dict]) -> list[dict]:
     unique: list[dict] = []
     seen: set[bytes] = set()
@@ -404,29 +377,17 @@ def _deduplicate_constant_sets(constant_sets: Iterable[dict]) -> list[dict]:
     return unique
 
 
-def _build_probe_users(
-    required_raw: object, constant_raw: object, *, sample_node_constants: object = None
-) -> list[dict]:
-    required_tpl = _as_dict(required_raw)
-    constant_user = _as_dict(constant_raw)
-    node_constants = _as_dict(sample_node_constants)
-    users: list[dict] = []
-    for user_uuid, user_sub_id in _PROBE_USERS:
-        resolved = {
-            key: (user_uuid if val == "{USER_UUID}" else user_sub_id if val == "{USER_SUB_ID}" else val)
-            for key, val in required_tpl.items()
-        }
-        users.append(
-            {
-                **_PROBE_NODE_DEFAULTS,
-                **resolved,
-                **constant_user,
-                **node_constants,
-                "user_uuid": user_uuid,
-                "user_sub_id": user_sub_id,
-            }
-        )
-    return users
+def _extract_probe_data(raw: object) -> tuple[dict | None, str | None]:
+    """Извлекает (constant_node_data_obj, config_link) из proto_templates.probe_data."""
+    decoded = _decode_jsonb_mapping(raw)
+    if decoded is None:
+        return None, None
+    node_constants = decoded.get("constant_node_data_obj")
+    config_link = decoded.get("config_link")
+    return (
+        node_constants if isinstance(node_constants, dict) else None,
+        config_link if isinstance(config_link, str) else None,
+    )
 
 
 async def check_template_contracts(
@@ -456,15 +417,20 @@ async def check_template_contracts(
     sub_policy_libs: frozenset[str] = frozenset()
     node_policy_libs: frozenset[str] = frozenset()
     if effective_sub_runner is not None or effective_node_runner is not None:
-        from template_runner import BASE_ALLOWED_PACKAGES, TemplateError, create_vpn_like_user
+        from template_runner import TemplateError, create_vpn_like_user, load_library_policy
 
+        policy = load_library_policy()
         sub_env_libs = os.getenv("SUB_TEMPLATE_ALLOWED_LIBS")
-        sub_policy_libs = BASE_ALLOWED_PACKAGES | (
-            frozenset(_declared_libraries(sub_env_libs)) if sub_env_libs is not None else _SUB_DEFAULT_EXTRA_LIBS
+        sub_policy_libs = (
+            policy.base | frozenset(_declared_libraries(sub_env_libs))
+            if sub_env_libs is not None
+            else policy.role_allowed("sub")
         )
         node_env_libs = os.getenv("NODE_TEMPLATE_ALLOWED_LIBS")
-        node_policy_libs = BASE_ALLOWED_PACKAGES | (
-            frozenset(_declared_libraries(node_env_libs)) if node_env_libs is not None else _NODE_DEFAULT_EXTRA_LIBS
+        node_policy_libs = (
+            policy.base | frozenset(_declared_libraries(node_env_libs))
+            if node_env_libs is not None
+            else policy.role_allowed("node")
         )
     if effective_sub_runner is not None:
         saved_locations = await conn.fetch(
@@ -517,7 +483,7 @@ async def check_template_contracts(
 
     templates = await conn.fetch(
         """
-        SELECT id, title, sub_prepare_script, sub_required_libs, required_user_data_obj, constant_user_data_obj
+        SELECT id, title, sub_prepare_script, sub_required_libs, required_user_data_obj, constant_user_data_obj, probe_data
         FROM proto_templates
         WHERE sub_prepare_script IS NOT NULL
         ORDER BY id
@@ -690,17 +656,103 @@ async def check_template_contracts(
             continue
 
         seed_tpl = seed_by_title.get(row["title"])
-        probe_users = _build_probe_users(
-            _effective_template_field(seed_tpl, "required_user_data_obj", row["required_user_data_obj"]),
-            _effective_template_field(seed_tpl, "constant_user_data_obj", row["constant_user_data_obj"]),
+        probe_node_constants, probe_config_link = _extract_probe_data(
+            _effective_template_field(seed_tpl, "probe_data", row["probe_data"])
         )
-        synthetic_results: list[Any] = []
+        if probe_config_link is None:
+            try:
+                await effective_sub_runner.run(
+                    row["sub_prepare_script"],
+                    "prepare_sub",
+                    [],
+                    libraries=row["sub_required_libs"],
+                    deadline_seconds=deadline_seconds,
+                    batch=True,
+                    validate=True,
+                )
+            except TemplateError as error:
+                if (
+                    error.code in _CONTRACT_VIOLATION_CODES
+                    or error.code == "script_failed"
+                    or (error.code == "dependency_denied" and dedicated_sub_runner)
+                ):
+                    violations.append(
+                        ContractViolation(
+                            table="proto_templates",
+                            record_id=row["id"],
+                            template_id=row["id"],
+                            template_title=row["title"],
+                            cursor=None,
+                            reason=f"IPC-проверка пакетного вызова prepare_sub(rows) отклонила скрипт ({error.code})",
+                        )
+                    )
+                else:
+                    unverified.append(
+                        ContractViolation(
+                            table="proto_templates",
+                            record_id=row["id"],
+                            template_id=row["id"],
+                            template_title=row["title"],
+                            cursor=None,
+                            reason=f"IPC-проверка пакетного вызова prepare_sub(rows) не завершена ({error.code})",
+                        )
+                    )
+            else:
+                if unconfirmed_sub_libs:
+                    unverified.append(
+                        ContractViolation(
+                            table="proto_templates",
+                            record_id=row["id"],
+                            template_id=row["id"],
+                            template_title=row["title"],
+                            cursor=None,
+                            reason=(
+                                "проверка выполнена через нецелевой сокет (не --sub-socket): "
+                                f"политика sub для {', '.join(unconfirmed_sub_libs)} не подтверждена"
+                            ),
+                        )
+                    )
+                else:
+                    missing_probe_data.append(
+                        ContractViolation(
+                            table="proto_templates",
+                            record_id=row["id"],
+                            template_id=row["id"],
+                            template_title=row["title"],
+                            cursor=None,
+                            reason=(
+                                "нет зарегистрированных локаций в nodes_protocols и не задан probe_data "
+                                "для prepare_sub(rows)"
+                            ),
+                        )
+                    )
+            continue
+
+        required_tpl = _decode_jsonb_mapping(
+            _effective_template_field(seed_tpl, "required_user_data_obj", row["required_user_data_obj"])
+        )
+        constant_user = (
+            _decode_jsonb_mapping(
+                _effective_template_field(seed_tpl, "constant_user_data_obj", row["constant_user_data_obj"])
+            )
+            or {}
+        )
+        probe_results: list[Any] = []
         try:
-            for user in probe_users:
+            for user_uuid, user_sub_id in _PROBE_USERS:
+                ok, user = create_vpn_like_user(
+                    user_uuid,
+                    user_sub_id,
+                    required_tpl,
+                    constant_user,
+                    probe_node_constants or {},
+                )
+                if not ok:
+                    raise TemplateError("invalid_value")
                 # В рабочем sub один вызов получает локации одного подписчика, а не разных пользователей.
                 probe_row = {
                     "user_obj": user,
-                    "config_link": "vless://00000000-0000-4000-8000-000000000001@vpn.example.test:443#Test",
+                    "config_link": probe_config_link,
                     "n_address": "vpn.example.test",
                     "n_title": "Test",
                 }
@@ -712,9 +764,13 @@ async def check_template_contracts(
                     deadline_seconds=deadline_seconds,
                     batch=True,
                 )
-                synthetic_results.extend(batch_results)
+                probe_results.extend(batch_results)
         except TemplateError as error:
-            if error.code in _CONTRACT_VIOLATION_CODES or (error.code == "dependency_denied" and dedicated_sub_runner):
+            if (
+                error.code in _CONTRACT_VIOLATION_CODES
+                or error.code in {"missing_input_key", "script_failed"}
+                or (error.code == "dependency_denied" and dedicated_sub_runner)
+            ):
                 violations.append(
                     ContractViolation(
                         table="proto_templates",
@@ -723,20 +779,6 @@ async def check_template_contracts(
                         template_title=row["title"],
                         cursor=None,
                         reason=f"IPC-проверка пакетного вызова prepare_sub(rows) отклонила скрипт ({error.code})",
-                    )
-                )
-            elif error.code == "missing_input_key":
-                missing_probe_data.append(
-                    ContractViolation(
-                        table="proto_templates",
-                        record_id=row["id"],
-                        template_id=row["id"],
-                        template_title=row["title"],
-                        cursor=None,
-                        reason=(
-                            "нет зарегистрированных локаций в nodes_protocols: "
-                            "синтетической пробе prepare_sub(rows) не хватило ключа (missing_input_key)"
-                        ),
                     )
                 )
             else:
@@ -751,7 +793,7 @@ async def check_template_contracts(
                     )
                 )
         else:
-            if (bad_index := _first_invalid_prepare_sub_item(synthetic_results)) is not None:
+            if (bad_index := _first_invalid_prepare_sub_item(probe_results)) is not None:
                 violations.append(
                     ContractViolation(
                         table="proto_templates",
@@ -762,6 +804,20 @@ async def check_template_contracts(
                         reason=(
                             f"IPC-проверка пакетного вызова prepare_sub(rows) отклонила скрипт "
                             f"(invalid_batch_result: элемент #{bad_index} не соответствует PreparedLocation)"
+                        ),
+                    )
+                )
+            elif all(item is None for item in probe_results):
+                violations.append(
+                    ContractViolation(
+                        table="proto_templates",
+                        record_id=row["id"],
+                        template_id=row["id"],
+                        template_title=row["title"],
+                        cursor=None,
+                        reason=(
+                            "IPC-проверка пакетного вызова prepare_sub(rows) отклонила скрипт "
+                            "(invalid_batch_result: проба по probe_data вернула None во всех пробах)"
                         ),
                     )
                 )
@@ -779,27 +835,13 @@ async def check_template_contracts(
                         ),
                     )
                 )
-            elif all(item is None for item in synthetic_results):
-                missing_probe_data.append(
-                    ContractViolation(
-                        table="proto_templates",
-                        record_id=row["id"],
-                        template_id=row["id"],
-                        template_title=row["title"],
-                        cursor=None,
-                        reason=(
-                            "нет зарегистрированных локаций в nodes_protocols: "
-                            "синтетическая проба prepare_sub(rows) вернула только None, форма элемента не подтверждена"
-                        ),
-                    )
-                )
             else:
                 verified_count += 1
 
     extractors = await conn.fetch(
         """
         SELECT tue.id, tue.tmp_id, pt.title, tue.flatten_array_cursor, tue.extractor_script, tue.libs,
-               pt.required_user_data_obj, pt.constant_user_data_obj
+               pt.required_user_data_obj, pt.constant_user_data_obj, pt.probe_data
         FROM templates_users_extractors tue
         JOIN proto_templates pt ON pt.id = tue.tmp_id
         WHERE tue.extractor_script IS NOT NULL
@@ -837,7 +879,11 @@ async def check_template_contracts(
             sorted(_declared_libraries(row["libs"]) - node_policy_libs) if not dedicated_node_runner else []
         )
         registered_constants = node_constants_by_tmp.get(row["tmp_id"], [])
-        empty_batch_checked = False
+        seed_tpl = seed_by_title.get(row["title"])
+        probe_node_constants, _ = _extract_probe_data(
+            _effective_template_field(seed_tpl, "probe_data", row["probe_data"])
+        )
+        has_user_probe_data = bool(registered_constants) or (probe_node_constants is not None)
         try:
             # Пустая пачка [] проверяется всегда: сбой на [] — нарушение пакетного контракта экстрактора.
             await effective_node_runner.run(
@@ -848,23 +894,24 @@ async def check_template_contracts(
                 deadline_seconds=deadline_seconds,
                 batch=True,
             )
-            empty_batch_checked = True
             # В --pre-seed подставляем поля, которые перезапишет входящий сид, сохраняя реальные константы нод.
-            seed_tpl = seed_by_title.get(row["title"])
             effective_required_raw = _effective_template_field(
                 seed_tpl, "required_user_data_obj", row["required_user_data_obj"]
             )
             effective_constant_user_raw = _effective_template_field(
                 seed_tpl, "constant_user_data_obj", row["constant_user_data_obj"]
             )
-            if registered_constants:
+            if has_user_probe_data:
                 required_tpl = _decode_jsonb_mapping(effective_required_raw)
                 # Как в ARQ (bulk_action_users_by_node): константы при SQL NULL подставляются как {},
                 # а required_user_data_obj проверяется строго.
                 constant_user = _decode_jsonb_mapping(effective_constant_user_raw) or {}
-                normalized_node_constants = [item or {} for item in registered_constants]
-                # Проверяем все уникальные реальные наборы констант зарегистрированных нод без синтетических подмен.
-                for node_constants in _deduplicate_constant_sets(normalized_node_constants):
+                if registered_constants:
+                    constant_sets = _deduplicate_constant_sets([item or {} for item in registered_constants])
+                else:
+                    assert probe_node_constants is not None
+                    constant_sets = [probe_node_constants]
+                for node_constants in constant_sets:
                     probe_users = []
                     for user_uuid, user_sub_id in _PROBE_USERS:
                         ok, user_obj = create_vpn_like_user(
@@ -887,24 +934,10 @@ async def check_template_contracts(
                             deadline_seconds=deadline_seconds,
                             batch=True,
                         )
-            else:
-                probe_users = _build_probe_users(effective_required_raw, effective_constant_user_raw)
-                for sample_users in (probe_users[:1], probe_users):
-                    await effective_node_runner.run(
-                        row["extractor_script"],
-                        "transform",
-                        [sample_users],
-                        libraries=row["libs"],
-                        deadline_seconds=deadline_seconds,
-                        batch=True,
-                    )
         except TemplateError as error:
             if (
                 error.code in _CONTRACT_VIOLATION_CODES
-                or (
-                    error.code in {"script_failed", "missing_input_key"}
-                    and (not empty_batch_checked or registered_constants)
-                )
+                or error.code in {"script_failed", "missing_input_key"}
                 or (error.code == "dependency_denied" and dedicated_node_runner)
             ):
                 violations.append(
@@ -915,20 +948,6 @@ async def check_template_contracts(
                         template_title=row["title"],
                         cursor=row["flatten_array_cursor"],
                         reason=f"IPC-проверка пакетного вызова transform(users) отклонила скрипт ({error.code})",
-                    )
-                )
-            elif error.code == "missing_input_key":
-                missing_probe_data.append(
-                    ContractViolation(
-                        table="templates_users_extractors",
-                        record_id=row["id"],
-                        template_id=row["tmp_id"],
-                        template_title=row["title"],
-                        cursor=row["flatten_array_cursor"],
-                        reason=(
-                            "нет зарегистрированных локаций в nodes_protocols: "
-                            "синтетической пробе transform(users) не хватило ключа (missing_input_key)"
-                        ),
                     )
                 )
             else:
@@ -954,6 +973,20 @@ async def check_template_contracts(
                         reason=(
                             "проверка выполнена через нецелевой сокет (не --node-socket): "
                             f"политика ноды для {', '.join(unconfirmed_node_libs)} не подтверждена"
+                        ),
+                    )
+                )
+            elif not has_user_probe_data:
+                missing_probe_data.append(
+                    ContractViolation(
+                        table="templates_users_extractors",
+                        record_id=row["id"],
+                        template_id=row["tmp_id"],
+                        template_title=row["title"],
+                        cursor=row["flatten_array_cursor"],
+                        reason=(
+                            "нет зарегистрированных локаций в nodes_protocols и не задан probe_data "
+                            "для transform(users)"
                         ),
                     )
                 )

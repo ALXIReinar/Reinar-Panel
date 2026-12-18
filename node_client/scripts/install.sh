@@ -359,7 +359,7 @@ WorkingDirectory=$INSTALL_DIR
 Environment="PYTHONPATH=$INSTALL_DIR"
 Environment="PYTHONDONTWRITEBYTECODE=1"
 EnvironmentFile=-/etc/reinar-template-runner
-ExecStart=$INSTALL_DIR/venv/bin/python -m template_runner.server --allow yaml --allow secrets --allow hashlib --allow uuid --allow base64 --allow ipaddress --allow cryptography --allow grpc --allow xtlsapi --allow google --allow time \$TEMPLATE_RUNNER_EXTRA_ARGS --socket "$TEMPLATE_RUNNER_SOCKET"
+ExecStart=$INSTALL_DIR/venv/bin/python -m template_runner.server --role node \$TEMPLATE_RUNNER_EXTRA_ARGS --socket "$TEMPLATE_RUNNER_SOCKET"
 PrivateNetwork=true
 PrivateTmp=true
 PrivateDevices=true

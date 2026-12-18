@@ -38,7 +38,7 @@ services:
     build:
       context: ../../template_runner
       dockerfile: Dockerfile
-    command: ["--allow", "base64", "--allow", "urllib", "--allow", "cryptography", "--allow", "hashlib", "--allow", "uuid", "--allow", "ipaddress", "--allow", "ast", "--allow", "random"]
+    command: ["--role", "sub"]
     network_mode: none
     read_only: true
     cap_drop: [ALL]

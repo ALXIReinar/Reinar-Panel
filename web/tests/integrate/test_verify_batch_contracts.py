@@ -79,14 +79,15 @@ async def test_verify_batch_contracts_ipc_catches_non_list_runtime_return(db_poo
             """
             INSERT INTO proto_templates (
                 title, url_tmp, status, is_accepted, sub_prepare_script,
-                required_user_data_obj, constant_user_data_obj
+                required_user_data_obj, constant_user_data_obj, probe_data
             )
-            VALUES ($1, $2, 1, true, $3, '{}'::jsonb, '{}'::jsonb)
+            VALUES ($1, $2, 1, true, $3, '{}'::jsonb, '{}'::jsonb, $4::jsonb)
             RETURNING id
             """,
             "test-custom-dict-var-prepare",
             "vless://{{node___address}}#{{node___title}}",
             "def prepare_sub(rows):\n    res = {'config_link': {'default': 'vless://x'}}\n    return res\n",
+            {"constant_node_data_obj": {}, "config_link": "vless://u@vpn.example.test:443#Test"},
         )
         runner = TemplateClient(template_runner_socket)
         try:
@@ -323,24 +324,27 @@ async def test_static_checks_resolve_nested_scopes_same_as_runner(source, accept
         assert accepted
 
 
-async def _insert_custom_prepare_template(conn, title: str, script: str) -> int:
+async def _insert_custom_prepare_template(conn, title: str, script: str, *, probe_data: dict | None = None) -> int:
     return await conn.fetchval(
         """
         INSERT INTO proto_templates (
-            title, url_tmp, status, is_accepted, sub_prepare_script, required_user_data_obj, constant_user_data_obj
+            title, url_tmp, status, is_accepted, sub_prepare_script,
+            required_user_data_obj, constant_user_data_obj, probe_data
         )
-        VALUES ($1, 'vless://{{node___address}}#{{node___title}}', 1, true, $2, '{}'::jsonb, '{}'::jsonb)
+        VALUES ($1, 'vless://{{node___address}}#{{node___title}}', 1, true, $2, '{}'::jsonb, '{}'::jsonb, $3::jsonb)
         RETURNING id
         """,
         title,
         script,
+        probe_data or {},
     )
 
 
 @pytest.mark.asyncio
 async def test_check_template_contracts_validates_prepare_sub_items(db_pool, db_seed, template_runner_socket):
-    """Элементы результата проходят PreparedLocation; без сохранённых локаций проба из None попадает в missing_probe_data."""
+    """Элементы результата по probe_data проходят PreparedLocation; шаблон без локаций и без probe_data попадает в missing_probe_data."""
     runner = TemplateClient(template_runner_socket)
+    sample_probe = {"constant_node_data_obj": {}, "config_link": "vless://u@vpn.example.test:443#Test"}
     async with db_pool.acquire() as conn:
         transaction = conn.transaction()
         await transaction.start()
@@ -349,9 +353,18 @@ async def test_check_template_contracts_validates_prepare_sub_items(db_pool, db_
                 conn,
                 "test-strings-prepare",
                 "def prepare_sub(rows):\n    return [row['config_link'] for row in rows]\n",
+                probe_data=sample_probe,
             )
-            none_id = await _insert_custom_prepare_template(
-                conn, "test-none-prepare", "def prepare_sub(rows):\n    return [None for row in rows]\n"
+            none_with_probe_id = await _insert_custom_prepare_template(
+                conn,
+                "test-none-with-probe-prepare",
+                "def prepare_sub(rows):\n    return [None for row in rows]\n",
+                probe_data=sample_probe,
+            )
+            no_probe_id = await _insert_custom_prepare_template(
+                conn,
+                "test-no-probe-prepare",
+                "def prepare_sub(rows):\n    return [{'config_link': {'default': row['config_link']}} for row in rows]\n",
             )
             valid_id = await _insert_custom_prepare_template(
                 conn,
@@ -363,21 +376,23 @@ async def test_check_template_contracts_validates_prepare_sub_items(db_pool, db_
                     "        for r in rows\n"
                     "    ]\n"
                 ),
+                probe_data=sample_probe,
             )
             report = await check_template_contracts(conn, runner=runner)
         finally:
             await transaction.rollback()
             await runner.aclose()
 
-    custom_ids = {strings_id, none_id, valid_id}
+    custom_ids = {strings_id, none_with_probe_id, no_probe_id, valid_id}
     violations = [item for item in report.violations if item.record_id in custom_ids]
     unverified = [item for item in report.unverified if item.record_id in custom_ids]
     missing_data = [item for item in report.missing_probe_data if item.record_id in custom_ids]
-    assert [item.record_id for item in violations] == [strings_id]
-    assert "PreparedLocation" in violations[0].reason
+    assert {item.record_id for item in violations} == {strings_id, none_with_probe_id}
+    assert any(item.record_id == strings_id and "PreparedLocation" in item.reason for item in violations)
+    assert any(item.record_id == none_with_probe_id and "probe_data" in item.reason for item in violations)
     assert unverified == []
-    assert [item.record_id for item in missing_data] == [none_id]
-    assert "нет зарегистрированных локаций" in missing_data[0].reason
+    assert [item.record_id for item in missing_data] == [no_probe_id]
+    assert "probe_data" in missing_data[0].reason
 
 
 @pytest.mark.asyncio
@@ -479,24 +494,33 @@ async def test_check_template_contracts_uses_saved_locations_for_amneziawg_and_c
     assert report.unverified == []
     assert [item.record_id for item in report.violations] == [custom_none_id]
     assert "Сломанная локация" in report.violations[0].reason
-    missing_titles = {item.template_title for item in report.missing_probe_data}
-    assert "amneziawg-awg-ipv4" not in missing_titles
-    assert "test-saved-loc-ok" not in missing_titles
-    # Незарегистрированный AWG-шаблон без сохранённых локаций попадает в missing_probe_data, а не в unverified.
-    assert "amneziawg-awg-ipv6" in missing_titles
+    assert report.missing_probe_data == []
 
 
 @pytest.mark.asyncio
 async def test_verify_batch_contracts_cli_exits_zero_on_seeded_db_with_working_ipc(
-    db_seed, template_runner_socket, capsys
+    db_pool, db_seed, template_runner_socket, capsys
 ):
-    """При исправном IPC на штатной БД без нарушений CLI возвращает код 0 и отдельно отмечает шаблоны без локаций."""
+    """Все 63 системных шаблона с probe_data проходят IPC-проверку с 0 нарушений и 0 missing_probe_data."""
+    runner = TemplateClient(template_runner_socket)
+    try:
+        async with db_pool.acquire() as conn:
+            report = await check_template_contracts(conn, runner=runner)
+    finally:
+        await runner.aclose()
+
+    assert report.violations == []
+    assert report.unverified == []
+    assert report.missing_probe_data == []
+    assert report.verified_count == 160
+
     exit_code = await _main(str(template_runner_socket))
     output = capsys.readouterr().out
 
     assert exit_code == 0, output
     assert "Проверка пакетного контракта завершена" in output
-    assert "amneziawg-awg-ipv4" in output
+    assert "Проверено: 160" in output
+    assert "Без подходящих сохранённых данных локаций" not in output
 
 
 @pytest.mark.asyncio
@@ -508,6 +532,7 @@ async def test_verify_batch_contracts_cli_rejects_prepare_sub_returning_strings(
             conn,
             "test-cli-strings-prepare",
             "def prepare_sub(rows):\n    return [row['config_link'] for row in rows]\n",
+            probe_data={"constant_node_data_obj": {}, "config_link": "vless://u@vpn.example.test:443#Test"},
         )
     try:
         exit_code = await _main(str(template_runner_socket))
@@ -684,7 +709,7 @@ async def test_check_template_contracts_checks_extractors_on_all_registered_node
                 tmp_ws_id,
             )
 
-            # 7. Синтетическая проба prepare_sub без локаций вызывает скрипт отдельно для каждого подписчика (1 строка).
+            # 7. Проба prepare_sub по probe_data вызывает скрипт отдельно для каждого подписчика (1 строка).
             tmp_single_sub_id = await _insert_custom_prepare_template(
                 conn,
                 "test-cli-single-sub-per-call",
@@ -694,6 +719,7 @@ async def test_check_template_contracts_checks_extractors_on_all_registered_node
                     "        raise ValueError('bad batch shape')\n"
                     "    return [{'conf': rows[0]['user_obj']['user_uuid']}]\n"
                 ),
+                probe_data={"constant_node_data_obj": {}, "config_link": "vless://u@vpn.example.test:443#Test"},
             )
 
             report = await check_template_contracts(conn, runner=runner)
@@ -1028,3 +1054,75 @@ async def test_verify_batch_contracts_checks_single_user_hidden_peer_templates_s
         legacy_server.close()
         await legacy_server.wait_closed()
     assert exit_code == 2
+
+
+@pytest.mark.asyncio
+async def test_check_template_contracts_extractor_probe_data_and_missing_probe_data(
+    db_pool, db_seed, template_runner_socket
+):
+    """Экстрактор без нод проверяется строго по probe_data (missing_input_key -> violations), а без probe_data -> missing_probe_data."""
+    runner = TemplateClient(template_runner_socket)
+    async with db_pool.acquire() as conn:
+        transaction = conn.transaction()
+        await transaction.start()
+        try:
+            # 1. Без нод и без probe_data -> missing_probe_data (не violations).
+            tmp_empty_id = await _insert_custom_prepare_template(
+                conn,
+                "test-cli-ext-no-probe",
+                "def prepare_sub(rows):\n    return [{'conf': 'ok'} for _ in rows]\n",
+            )
+            ext_no_probe_id = await conn.fetchval(
+                "INSERT INTO templates_users_extractors (tmp_id, flatten_array_cursor, extractor_script) "
+                "VALUES ($1, 'clients_no_probe', $2) RETURNING id",
+                tmp_empty_id,
+                "def transform(users):\n    return [{'k': u['custom_node_k']} for u in users]\n",
+            )
+
+            # 2. С probe_data без нужного ключа -> violations (missing_input_key не глотается).
+            tmp_bad_probe_id = await _insert_custom_prepare_template(
+                conn,
+                "test-cli-ext-bad-probe",
+                "def prepare_sub(rows):\n    return [{'conf': 'ok'} for _ in rows]\n",
+                probe_data={"constant_node_data_obj": {}, "config_link": "vless://u@h:443"},
+            )
+            ext_bad_probe_id = await conn.fetchval(
+                "INSERT INTO templates_users_extractors (tmp_id, flatten_array_cursor, extractor_script) "
+                "VALUES ($1, 'clients_bad_probe', $2) RETURNING id",
+                tmp_bad_probe_id,
+                "def transform(users):\n    return [{'k': u['custom_node_k']} for u in users]\n",
+            )
+
+            # 3. С валидным probe_data -> verified (нет ни в violations, ни в missing_probe_data).
+            tmp_ok_probe_id = await _insert_custom_prepare_template(
+                conn,
+                "test-cli-ext-ok-probe",
+                "def prepare_sub(rows):\n    return [{'conf': 'ok'} for _ in rows]\n",
+                probe_data={"constant_node_data_obj": {"custom_node_k": "ok"}, "config_link": "vless://u@h:443"},
+            )
+            ext_ok_probe_id = await conn.fetchval(
+                "INSERT INTO templates_users_extractors (tmp_id, flatten_array_cursor, extractor_script) "
+                "VALUES ($1, 'clients_ok_probe', $2) RETURNING id",
+                tmp_ok_probe_id,
+                "def transform(users):\n    return [{'k': u['custom_node_k']} for u in users]\n",
+            )
+
+            report = await check_template_contracts(conn, runner=runner)
+        finally:
+            await transaction.rollback()
+            await runner.aclose()
+
+    assert any(
+        item.table == "templates_users_extractors" and item.record_id == ext_no_probe_id
+        for item in report.missing_probe_data
+    )
+    assert any(
+        item.table == "templates_users_extractors"
+        and item.record_id == ext_bad_probe_id
+        and "missing_input_key" in item.reason
+        for item in report.violations
+    )
+    assert not any(
+        item.table == "templates_users_extractors" and item.record_id == ext_ok_probe_id
+        for item in (*report.violations, *report.unverified, *report.missing_probe_data)
+    )

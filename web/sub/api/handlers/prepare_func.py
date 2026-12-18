@@ -11,7 +11,7 @@ from web.sub.api.handlers.sub_batch import prepare_location_batch
 from web.sub.config_dir.config import TemplateClientDep
 from web.sub.config_dir.logger_config import log_event
 from web.sub.schemas.subscription_schema import PreparedLocation, SupportedVPNClients
-from web.sub.template_inputs import bracket_uri_host, urlsafe_address
+from web.sub.template_inputs import urlsafe_address
 
 
 def error_messages_for_client(*messages: str):
@@ -38,14 +38,14 @@ def normalize_url(url: str) -> str:
 
 
 def _has_valid_format(prepared: list[tuple[Any, PreparedLocation]], name: str) -> bool:
-    for row, location in prepared:
+    for _, location in prepared:
         config = location.for_client(name)
         if not config:
             continue
         if name == SupportedVPNClients.conf:
             return True
         try:
-            normalize_url(bracket_uri_host(config, row['node_address']))
+            normalize_url(config)
             return True
         except ValueError:
             continue

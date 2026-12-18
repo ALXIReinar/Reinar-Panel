@@ -264,6 +264,7 @@ class ProtoTemplates(Base):
     conf_converter_libs: Mapped[str | None] = mapped_column(String(512))
     cli_cmds: Mapped[dict | None] = mapped_column(JSON, server_default=text('\'{"commands": []}\'::json'))
     check_status: Mapped[str | None] = mapped_column(String(20), server_default=text("'n/a'::character varying"))
+    probe_data: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"), nullable=False)
 
     templates_statuses: Mapped['TemplatesStatuses'] = relationship(
         'TemplatesStatuses', back_populates='proto_templates'

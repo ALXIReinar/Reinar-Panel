@@ -3,8 +3,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException
 from starlette.requests import Request
 
-from template_runner import BASE_ALLOWED_PACKAGES
-from web.api.templates.anything import _NODE_RUNNER_ALLOWED_LIBS
+from template_runner import load_library_policy
 from web.api.templates.handlers import (
     _declared_libraries,
     _fetch_node_library_policy,
@@ -92,6 +91,7 @@ async def update_template(
     proposed_libs = body.sub_required_libs
     if isinstance(proposed_libs, list):
         proposed_libs = ','.join(proposed_libs)
+    proposed_probe_data = body.probe_data.model_dump(exclude_none=True) if body.probe_data is not None else None
     async with db.conn.transaction():
         template_data = await db.proto_templates.get_by_id(tmp_id, for_update=True)
         _require_editable_template(template_data)
@@ -99,13 +99,21 @@ async def update_template(
         has_sub_libs_update = proposed_libs != 0
         # Изменение шаблона суперобъекта меняет вход действующего prepare_sub, поэтому тоже требует проверки.
         has_user_data_update = body.required_user_data_obj is not None or body.constant_user_data_obj is not None
-        has_probe_input = body.test_config_link is not None or body.test_constant_node_data_obj is not None
+        has_probe_data_update = proposed_probe_data is not None
+        has_probe_input = (
+            body.test_config_link is not None
+            or body.test_constant_node_data_obj is not None
+            or has_probe_data_update
+            or body.run_probe is True
+        )
         if has_prepare_script_update or has_sub_libs_update or has_user_data_update or has_probe_input:
             effective_template = dict(template_data['template'])
             if body.required_user_data_obj is not None:
                 effective_template['required_user_data_obj'] = body.required_user_data_obj
             if body.constant_user_data_obj is not None:
                 effective_template['constant_user_data_obj'] = body.constant_user_data_obj
+            if proposed_probe_data is not None:
+                effective_template['probe_data'] = proposed_probe_data
             effective_script = (
                 body.sub_prepare_script if has_prepare_script_update else effective_template.get('sub_prepare_script')
             )
@@ -143,6 +151,7 @@ async def update_template(
                     peer_locations=peer_locations,
                     test_config_link=body.test_config_link,
                     test_constant_node_data_obj=body.test_constant_node_data_obj,
+                    run_probe=body.run_probe,
                 )
 
         status_code, message = await db.proto_templates.update(
@@ -167,6 +176,7 @@ async def update_template(
             cli_cmds=[cmd.model_dump() for cmd in body.cli_cmds] if body.cli_cmds is not None else None,
             description=body.description,
             is_accepted=body.is_accepted,
+            probe_data=proposed_probe_data,
         )
     "Шаблон не найден"
     if status_code == 404:
@@ -177,7 +187,7 @@ async def update_template(
         )
         raise HTTPException(status_code=404, detail={'success': False, 'message': message})
 
-    changed_fields = sorted(body.model_fields_set - {'test_config_link', 'test_constant_node_data_obj'})
+    changed_fields = sorted(body.model_fields_set - {'test_config_link', 'test_constant_node_data_obj', 'run_probe'})
     log_event(
         f'Шаблон обновлён | tmp_id: \033[32m{tmp_id}\033[0m; fields: \033[37m{", ".join(changed_fields) or "-"}\033[0m; admin_id: \033[32m{request.state.admin_id}\033[0m',
         request=request,
@@ -213,16 +223,17 @@ async def update_user_injectors(
     registered_node_constants = (
         await db.proto_templates.get_registered_node_constants(tmp_id) if body.user_injectors else []
     )
-    # Статический список штатных пакетов нод применяется только к шаблону без зарегистрированных нод.
+    # Политика из YAML применяется только к шаблону без зарегистрированных нод.
     # Если ноды есть, каждая небазовая зависимость сверяется с пересечением их активных политик.
-    node_allowed_libs = _NODE_RUNNER_ALLOWED_LIBS
-    if any(_declared_libraries(injector.libs) - BASE_ALLOWED_PACKAGES for injector in body.user_injectors):
+    policy = load_library_policy()
+    node_allowed_libs = policy.role_allowed('node')
+    if any(_declared_libraries(injector.libs) - policy.base for injector in body.user_injectors):
         runner_nodes = await db.proto_templates.get_registered_runner_nodes(tmp_id)
         if runner_nodes:
             policies = await asyncio.gather(
                 *(_fetch_node_library_policy(aio_http, node['private_ip'], node['api_port']) for node in runner_nodes)
             )
-            node_allowed_libs = BASE_ALLOWED_PACKAGES | frozenset(set.intersection(*policies))
+            node_allowed_libs = policy.base | frozenset(set.intersection(*policies))
     await _validate_user_injectors(
         runner,
         request,
@@ -232,6 +243,7 @@ async def update_user_injectors(
         explicit_node_constants=body.test_constant_node_data_obj,
         registered_node_constants=registered_node_constants,
         node_allowed_libs=node_allowed_libs,
+        run_probe=body.run_probe,
     )
 
     async with db.conn.transaction():
