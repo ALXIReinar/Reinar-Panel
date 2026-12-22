@@ -6,23 +6,25 @@ from fastapi.params import Query
 from yarl import URL
 
 from web.schemas.response_schema import MessageResponse
-from web.schemas.node_schema import NodeCreated, NodeReinitialized
 from web.config_dir.config import NodeExecAiohttpDep
 from web.data.postgres import PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
 from web.schemas.node_schema import (
     GetNodeProtoSchema,
+    NodeCreated,
     NodeCreateSchema,
     NodeProtocolsResponseSchema,
+    NodeReinitialized,
     NodeReinitSchema,
     NodeResponseSchema,
     NodesGetSchema,
     NodesResponseSchema,
     NodeUpdateSchema,
+    NodeVitalsResponse,
     StartupRequest,
     StartupResponse,
 )
-from web.api.nodes.handlers import push_reinit
+from web.api.nodes.handlers import fetch_node_vitals, push_reinit
 from web.utils.anything import AgentPeerDep, NodeUris
 from web.utils.logger_config import log_event
 
@@ -69,7 +71,13 @@ async def bind_node_api(
 
     "Фиксируем имя в БД"
     node_id = await db.nodes.create_node(
-        body.ip, body.private_ip, body.api_port, resp['service'], body.title, body.is_active
+        str(body.ip),
+        str(body.private_ip),
+        body.api_port,
+        resp['service'],
+        body.title,
+        body.is_active,
+        body.country_code,
     )
     if not node_id:
         log_event(
@@ -127,7 +135,14 @@ async def update_node_api(node_id: int, body: NodeUpdateSchema, db: PgSqlDep, re
         log_event('ID ноды в теле и пути не совпадают', request=request, level='WARNING')
         raise HTTPException(400, detail={'success': False, 'message': 'ID ноды в теле и пути не совпадают'})
     status_code, res_msg = await db.nodes.update_node(
-        node_id, body.ip, body.private_ip, body.api_port, body.title, body.is_active
+        node_id,
+        body.ip,
+        body.private_ip,
+        body.api_port,
+        body.title,
+        body.is_active,
+        body.country_code,
+        update_country_code='country_code' in body.model_fields_set,
     )
     if status_code == 400:
         log_event('Нет полей для обновления ноды', request=request, level='WARNING')
@@ -159,6 +174,56 @@ async def delete_node_api(node_id: int, db: PgSqlDep, request: Request, _: JWTCo
     return {'success': True, 'message': 'Нода удалена'}
 
 
+@router.get(
+    '/{node_id}/vitals',
+    summary="Получить системные показатели(usage metrics) физической ноды",
+    response_model=NodeVitalsResponse,
+)
+async def get_node_vitals_api(
+    node_id: Annotated[int, Path(ge=1, le=2_147_483_647)],
+    request: Request,
+    db: PgSqlDep,
+    aio_http: NodeExecAiohttpDep,
+    _: JWTCookieDep,
+):
+    node = await db.nodes.get_node(node_id)
+    if not node:
+        log_event(
+            f'Физическая нода не найдена для vitals | node_id: \033[31m{node_id}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Физическая нода не найдена'})
+    if not node['private_ip']:
+        raise HTTPException(
+            status_code=409, detail={'success': False, 'message': 'У физической ноды не задан приватный IP'}
+        )
+
+    try:
+        status, data = await fetch_node_vitals(aio_http, node['private_ip'], node['api_port'])
+    except (ClientError, TimeoutError, ValueError) as exc:
+        log_event(
+            f'Нод-клиент недоступен для vitals | node_id: \033[33m{node_id}\033[0m; error: \033[31m{type(exc).__name__}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(
+            status_code=502,
+            detail={'success': False, 'message': 'Нод-клиент недоступен', 'err_message': repr(exc)},
+        ) from exc
+
+    if status != 200:
+        raise HTTPException(
+            status_code=502,
+            detail={'success': False, 'message': 'Нод-клиент вернул ошибку при сборе vitals', 'node_status': status},
+        )
+    log_event(
+        f'Выданы vitals физической ноды | node_id: \033[32m{node_id}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+        request=request,
+    )
+    return data
+
+
 @router.get('/{node_id}/vnodes', summary="Получить все протоколы на ноде", response_model=NodeProtocolsResponseSchema)
 async def get_node_protocols_api(
     node_id: int, q_params: Annotated[GetNodeProtoSchema, Query()], request: Request, db: PgSqlDep, _: JWTCookieDep
@@ -175,7 +240,7 @@ async def get_node_protocols_api(
     '/{node_id}/reinit', summary="Реинициализировать виртуальные ноды на нод-клиенте", response_model=NodeReinitialized
 )
 async def reinit_vnodes_api(
-    node_id: Annotated[int, Path(ge=1, le=32_767)],  # nodes.id — smallint: больший ID дал бы 500 из asyncpg
+    node_id: Annotated[int, Path(ge=1, le=2_147_483_647)],
     body: NodeReinitSchema,
     request: Request,
     db: PgSqlDep,

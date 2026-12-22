@@ -222,7 +222,10 @@ async def test_bulk_insert_commands_flushes_redis(client: AsyncClient, db_seed, 
     # Кэш может быть пустым или содержать пустой список
 
     # Добавляем команды
-    response = await client.post("/api/v1/private/whitelist/bulk/add", json={"commands": ["sed", "awk", "sort"]})
+    response = await client.post(
+        "/api/v1/private/whitelist/bulk/add",
+        json={"commands": [{"command": "sed"}, {"command": "awk"}, {"command": "sort"}]},
+    )
 
     assert response.status_code == 200
     data = response.json()
@@ -246,7 +249,11 @@ async def test_bulk_add_partial_with_duplicates(client: AsyncClient, db_seed, db
     response = await client.post(
         "/api/v1/private/whitelist/bulk/add",
         json={
-            "commands": ["head", "tail", "uniq"]  # head уже существует
+            "commands": [
+                {"command": "head"},
+                {"command": "tail"},
+                {"command": "uniq"},
+            ]  # head уже существует
         },
     )
 
@@ -267,7 +274,10 @@ async def test_bulk_add_first_command_enables_whitelist_mode(client: AsyncClient
     assert len(get_response.json()["commands"]) == 0
 
     # Добавляем первую команду
-    response = await client.post("/api/v1/private/whitelist/bulk/add", json={"commands": ["hostname"]})
+    response = await client.post(
+        "/api/v1/private/whitelist/bulk/add",
+        json={"commands": [{"command": "hostname", "category": "diagnostics"}]},
+    )
 
     assert response.status_code == 200
     data = response.json()

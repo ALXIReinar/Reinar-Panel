@@ -11,7 +11,7 @@ from web.sub.api.handlers.sub_batch import prepare_location_batch
 from web.sub.config_dir.config import TemplateClientDep
 from web.sub.config_dir.logger_config import log_event
 from web.sub.schemas.subscription_schema import PreparedLocation, SupportedVPNClients
-from web.sub.template_inputs import urlsafe_address
+from web.sub.template_inputs import format_location_title, urlsafe_address
 
 
 def error_messages_for_client(*messages: str):
@@ -74,11 +74,14 @@ async def _prepare_locations(sub_meta, config_data, template_client: TemplateCli
             continue
 
         key = (source, proto_user_conf['required_libs'])
+        n_flag, formatted_title = format_location_title(proto_user_conf['title'], proto_user_conf.get('country_code'))
         row = {
             'user_obj': user_super_obj,
             'config_link': proto_user_conf['config_link'],
             'n_address': urlsafe_address(proto_user_conf['node_address']),
-            'n_title': quote(proto_user_conf['title']),
+            'n_title': quote(formatted_title),
+            'n_flag': n_flag,
+            'n_country_code': proto_user_conf.get('country_code'),
         }
         batches[key].append((index, row))
 

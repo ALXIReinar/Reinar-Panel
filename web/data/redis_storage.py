@@ -60,7 +60,13 @@ class CommandWhitelistCache:
         try:
             base_commands = await db.whitelist_cmd.get_all()
             base_list = [
-                {'id': row['id'], 'command': row['command'], 'is_active': row['is_active']} for row in base_commands
+                {
+                    'id': row['id'],
+                    'command': row['command'],
+                    'is_active': row['is_active'],
+                    'category': row['category'],
+                }
+                for row in base_commands
             ]
 
             "On/Off Whitelist"

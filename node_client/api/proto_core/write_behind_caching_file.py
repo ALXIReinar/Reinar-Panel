@@ -7,6 +7,7 @@ import os
 import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote
 from weakref import WeakValueDictionary
@@ -19,13 +20,16 @@ from pydantic import ValidationError
 from starlette.requests import Request
 from yarl import URL
 
+from node_client.api.node_config.handlers import create_backup
 from node_client.api.sandbox.hot_reload_executor import HotReloadExecutor
 from node_client.api.sandbox.script_runner import TemplateScript, invoke_script
 from node_client.config import TMP_DIR, AdminPanelUris, AuditModes, env
 from node_client.exceptions import AdminPanelError, NodeInitError, NodeNotRegisteredError
 from node_client.schemas.node_startup_schema import VnodeServiceDataSchema
 from node_client.utils.logger_config import log_event
+from node_client.utils.tmp_url_render import generate_link_from_json
 from template_runner.core.client import TemplateClient
+from template_runner.core.link import LinkTemplateError
 from template_runner.core.protocol import TemplateError
 
 
@@ -887,6 +891,58 @@ class ConfigWriteBuffer:
                     f"\033[34m[Write]\033[0m КРИТИЧЕСКАЯ ошибка записи | node_proto_id: \033[31m{node_id}\033[0m | error: \033[34m{repr(e)}\033[0m",
                     level='CRITICAL',
                 )
+
+    async def rollback_config_file(
+        self,
+        node_proto_id: int,
+        backup_file: Path,
+        tmp_link: str,
+        *,
+        transfer_users: bool = False,
+    ) -> tuple[int, dict]:
+        """Восстанавливает конфиг из бэкапа под config_lock (с опциональным переносом пользователей и рендером ссылки)."""
+
+        async with self.config_lock(node_proto_id):
+            meta = self.get_metadata(node_proto_id)
+            file_path = Path(meta['filepath'])
+            try:
+                restored_raw = await asyncio.to_thread(backup_file.read_text, encoding='utf-8')
+                restored_json = await self.read_config_json(node_proto_id, restored_raw)
+
+                file_existed = await asyncio.to_thread(file_path.exists)
+                if file_existed and transfer_users:
+                    current_text = await asyncio.to_thread(file_path.read_text, encoding='utf-8')
+                    current_json = await self.read_config_json(node_proto_id, current_text)
+                    for inj in meta.get('injectors', []):
+                        cursor = inj.get('flatten_array_cursor')
+                        if cursor:
+                            users_list = flatten_key2value(current_json, cursor)
+                            flatten_key2value(restored_json, cursor, new_last_obj=users_list, replace_last_obj=True)
+
+                try:
+                    _, config_link = generate_link_from_json(tmp_link, restored_json)
+                except LinkTemplateError as exc:
+                    return 422, {'success': False, 'message': str(exc)}
+
+                if tmp_link and (not config_link or not config_link.strip()):
+                    return 422, {'success': False, 'message': 'URL-шаблон вернул пустую ссылку'}
+
+                if file_existed:
+                    await create_backup(str(file_path), node_proto_id)
+
+                new_content = await self.dump_config(node_proto_id, restored_json)
+                await self._write_config_atomic(str(file_path), new_content)
+                return 200, {
+                    'success': True,
+                    'message': 'Конфиг восстановлен из бэкапа',
+                    'path': str(file_path),
+                    'config_link': config_link,
+                    'restored_version_id': backup_file.name,
+                }
+            except PermissionError:
+                return 403, {'success': False, 'message': 'Нет прав для записи файла', 'path': str(file_path)}
+            except Exception as exc:
+                return 500, {'success': False, 'message': f'Ошибка отката файла: {exc}', 'path': str(file_path)}
 
     async def _reload_core(self, reload_command: str) -> bool:
         """Выполняет команду перезагрузки ядра"""

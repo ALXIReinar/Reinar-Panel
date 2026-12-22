@@ -170,13 +170,18 @@ class TestGlobalNodeProtocols:
             "node_private_ip": "10.0.0.100",
             "api_port": 8100,
             "node_is_active": True,
+            "country_code": None,
             "tmp_id": seed["tmp_id"],
             "template_title": "test-TestProtocol-1",
+            "core_id": 1,
+            "core_title": "Xray",
             "title": "VNode1 With Ports",
             "proto_port": 8443,
             "metrics_port": 9090,
             "reg_status": 2,
             "user_visible": True,
+            "is_verified": False,
+            "verified_at": None,
             "has_config_link": True,
         }
         assert rows[1]["has_config_link"] is False

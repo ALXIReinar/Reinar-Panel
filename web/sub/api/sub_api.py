@@ -92,6 +92,7 @@ async def subscription_meta(
         'status': meta['status'],
         'plan_title': meta['title'],
         'announce': meta['description'],
+        'hide_config_settings': bool(meta['hide_config_settings']),
         'traffic': {
             'used_mb': meta['used_mb'],
             'limit_mb': meta['used_mb_limit'],

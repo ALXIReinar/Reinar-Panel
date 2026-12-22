@@ -6,17 +6,24 @@ from fastapi.params import Query
 from starlette.requests import Request
 from yarl import URL
 
-from web.schemas.node_commander_schema import CommandExecuted, ConfigRead, ConfigWritten, CoreActionQueued
+from web.schemas.node_commander_schema import (
+    CommandExecuted,
+    ConfigBackupReadResponse,
+    ConfigBackupsResponse,
+    ConfigRead,
+    ConfigRollbackRequest,
+    ConfigRollbackResponse,
+    ConfigWritten,
+    CoreActionQueued,
+    ExecCMDNodeSchema,
+    ReadConfigSchema,
+    UserCoreProtoActionSchema,
+    WriteConfigSchema,
+)
 from web.config_dir.config import NodeExecAiohttpDep, ArqDep
 from web.data.postgres import PgSqlDep
 from web.data.redis_storage import RedisDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
-from web.schemas.node_commander_schema import (
-    ExecCMDNodeSchema,
-    ReadConfigSchema,
-    WriteConfigSchema,
-    UserCoreProtoActionSchema,
-)
 from web.utils.anything import NodeUris, ExecHistoryStatuses, CoreProtoActions
 from web.data.redis_storage import CommandWhitelistCache
 from web.utils.logger_config import log_event
@@ -62,20 +69,30 @@ async def execute_cmd_on_node(
             status_code = resp.status
             resp_data = await resp.json()
 
+        timed_out = resp_data['timed_out']
+        history_status = ExecHistoryStatuses.failed_on_node if timed_out else ExecHistoryStatuses.success
         await db.remote_command_history.update_action(
             action_id=action_id,
-            status=ExecHistoryStatuses.success,
+            status=history_status,
             stdout=resp_data['stdout'],
             stderr=resp_data['stderr'],
             exit_code=resp_data['exit_code'],
-            status_code=200,
+            status_code=status_code,
             node_success=resp_data['success'],
+            exception_text=resp_data['message'] if timed_out else None,
         )
         log_event(
-            f'Результат команды на ноде | node_proto_id: \033[32m{body.node_proto_id}\033[0m; cmd_success: \033[33m{resp_data["success"]}\033[0m; status_code: \033[37m{status_code}\033[0m; stdout: {resp_data["stdout"][:30]}; stderr: {resp_data["stderr"][:30]}',
+            f'Результат команды на ноде | node_proto_id: \033[32m{body.node_proto_id}\033[0m; cmd_success: \033[33m{resp_data["success"]}\033[0m; timed_out: \033[35m{timed_out}\033[0m; status_code: \033[37m{status_code}\033[0m; stdout: {resp_data["stdout"][:30]}; stderr: {resp_data["stderr"][:30]}',
             request=request,
+            level='WARNING' if timed_out else 'INFO',
         )
-        return {'success': True, 'stdout': resp_data['stdout'], 'stderr': resp_data['stderr']}
+        return {
+            'success': resp_data['success'],
+            'stdout': resp_data['stdout'],
+            'stderr': resp_data['stderr'],
+            'timed_out': timed_out,
+            'message': resp_data['message'],
+        }
 
     except ClientResponseError as e:
         await db.remote_command_history.update_action(
@@ -158,7 +175,12 @@ async def config_file_read(
             f'Нода прислала конфиг-файл | node_proto_id: \033[32m{q_params.node_proto_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
             request=request,
         )
-        return {'success': True, 'file_content': resp_data['content'], 'message': 'Получен конфиг-файл от ноды'}
+        return {
+            'success': True,
+            'file_content': resp_data['content'],
+            'message': 'Получен конфиг-файл от ноды',
+            'active_subs_count': node_info['active_subs_count'],
+        }
 
     except ClientError as e:
         log_event(
@@ -281,6 +303,204 @@ async def config_file_write(
             level='CRITICAL',
         )
         raise HTTPException(status_code=500, detail="Ошибка исполнения на админке")
+
+
+@router.get('/config_file/backups', response_model=ConfigBackupsResponse, summary='Список бэкапов конфига с ноды')
+async def config_file_backups(
+    node_proto_id: int,
+    request: Request,
+    db: PgSqlDep,
+    aio_http: NodeExecAiohttpDep,
+    _: JWTCookieDep,
+):
+    node_info = await db.nodes_protocols.get_node_for_config_file(node_proto_id)
+    if node_info is None:
+        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Виртуальная нода не найдена'})
+    if node_info['config_path'] is None:
+        raise HTTPException(
+            status_code=400, detail={'success': False, 'message': 'Путь к конфиг-файлу протокола не указан!'}
+        )
+
+    url = str(
+        URL.build(
+            scheme='http',
+            host=str(node_info['private_ip']),
+            port=node_info['api_port'],
+            path=NodeUris.config_backups,
+        )
+    )
+    try:
+        async with aio_http.post(url, json={'node_proto_id': node_proto_id, 'path': node_info['config_path']}) as resp:
+            resp.raise_for_status()
+            resp_data = await resp.json()
+    except ClientError as exc:
+        log_event(
+            f'Ошибка запроса бэкапов с ноды | node_proto_id: \033[31m{node_proto_id}\033[0m; error: \033[33m{repr(exc)}\033[0m',
+            request=request,
+            level='ERROR',
+        )
+        raise HTTPException(
+            status_code=502,
+            detail={'success': False, 'message': 'Не удалось получить список бэкапов с ноды', 'err_message': repr(exc)},
+        ) from exc
+
+    log_event(
+        f'Получен список бэкапов конфига | node_proto_id: \033[32m{node_proto_id}\033[0m; count: \033[36m{len(resp_data["backups"])}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        request=request,
+    )
+    return {
+        'success': True,
+        'node_proto_id': node_proto_id,
+        'path': resp_data['path'],
+        'backups': resp_data['backups'],
+    }
+
+
+@router.get(
+    '/config_file/backups/{version_id}',
+    response_model=ConfigBackupReadResponse,
+    summary='Прочитать содержимое выбранного бэкапа конфига с ноды (для diff на фронте)',
+)
+async def config_file_backup_read(
+    version_id: str,
+    node_proto_id: int,
+    request: Request,
+    db: PgSqlDep,
+    aio_http: NodeExecAiohttpDep,
+    _: JWTCookieDep,
+    exclude_users: bool = True,
+):
+    node_info = await db.nodes_protocols.get_node_for_config_file(node_proto_id)
+    if node_info is None:
+        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Виртуальная нода не найдена'})
+    if node_info['config_path'] is None:
+        raise HTTPException(
+            status_code=400, detail={'success': False, 'message': 'Путь к конфиг-файлу протокола не указан!'}
+        )
+
+    url = str(
+        URL.build(
+            scheme='http',
+            host=str(node_info['private_ip']),
+            port=node_info['api_port'],
+            path=NodeUris.config_backup_read,
+        )
+    )
+    try:
+        async with aio_http.post(
+            url,
+            json={
+                'node_proto_id': node_proto_id,
+                'path': node_info['config_path'],
+                'version_id': version_id,
+                'exclude_users': exclude_users,
+            },
+        ) as resp:
+            if resp.status == 404:
+                raise HTTPException(
+                    status_code=404, detail={'success': False, 'message': 'Выбранная версия бэкапа не найдена на ноде'}
+                )
+            resp.raise_for_status()
+            resp_data = await resp.json()
+    except HTTPException:
+        raise
+    except ClientError as exc:
+        log_event(
+            f'Ошибка чтения бэкапа с ноды | node_proto_id: \033[31m{node_proto_id}\033[0m; version_id: \033[33m{version_id}\033[0m; error: \033[35m{repr(exc)}\033[0m',
+            request=request,
+            level='ERROR',
+        )
+        raise HTTPException(
+            status_code=502,
+            detail={'success': False, 'message': 'Не удалось прочитать бэкап с ноды', 'err_message': repr(exc)},
+        ) from exc
+
+    log_event(
+        f'Прочитан бэкап конфига | node_proto_id: \033[32m{node_proto_id}\033[0m; version_id: \033[36m{version_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        request=request,
+    )
+    return {
+        'success': True,
+        'message': 'Получено содержимое бэкапа',
+        'node_proto_id': node_proto_id,
+        'version_id': resp_data['version_id'],
+        'path': resp_data['path'],
+        'file_content': resp_data['content'],
+    }
+
+
+@router.post('/config_file/rollback', response_model=ConfigRollbackResponse, summary='Откат конфига по бэкапу на ноде')
+async def config_file_rollback(
+    body: ConfigRollbackRequest,
+    request: Request,
+    db: PgSqlDep,
+    aio_http: NodeExecAiohttpDep,
+    _: JWTCookieDep,
+):
+    node_info = await db.nodes_protocols.get_node_for_config_file(body.node_proto_id)
+    if node_info is None:
+        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Виртуальная нода не найдена'})
+    if node_info['config_path'] is None:
+        raise HTTPException(
+            status_code=400, detail={'success': False, 'message': 'Путь к конфиг-файлу протокола не указан!'}
+        )
+
+    url = str(
+        URL.build(
+            scheme='http',
+            host=str(node_info['private_ip']),
+            port=node_info['api_port'],
+            path=NodeUris.config_rollback,
+        )
+    )
+    payload = {
+        'node_proto_id': body.node_proto_id,
+        'path': node_info['config_path'],
+        'version_id': body.version_id,
+        'tmp_link': node_info['url_tmp'] or '',
+        'transfer_users': bool(body.flatten_json_users_key),
+    }
+    try:
+        async with aio_http.post(url, json=payload) as resp:
+            if resp.status == 404:
+                raise HTTPException(
+                    status_code=404, detail={'success': False, 'message': 'Выбранная версия бэкапа не найдена на ноде'}
+                )
+            if resp.status == 422:
+                raise HTTPException(
+                    status_code=422,
+                    detail={'success': False, 'message': 'Нода отклонила URL-шаблон при откате конфига'},
+                )
+            resp.raise_for_status()
+            resp_json = await resp.json()
+    except HTTPException:
+        raise
+    except ClientError as exc:
+        log_event(
+            f'Ошибка отката конфига на ноде | node_proto_id: \033[31m{body.node_proto_id}\033[0m; error: \033[33m{repr(exc)}\033[0m',
+            request=request,
+            level='ERROR',
+        )
+        raise HTTPException(
+            status_code=502,
+            detail={'success': False, 'message': 'Ошибка отката конфига на ноде', 'err_message': repr(exc)},
+        ) from exc
+
+    new_config_link = resp_json['config_link']
+    if new_config_link is not None:
+        await db.nodes_protocols.update_config_link(body.node_proto_id, new_config_link)
+
+    log_event(
+        f'Конфиг откачен к бэкапу | node_proto_id: \033[32m{body.node_proto_id}\033[0m; version_id: \033[36m{body.version_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        request=request,
+    )
+    return {
+        'success': True,
+        'message': resp_json['message'],
+        'tip': 'Перезагрузите ядро, чтобы изменения вступили в силу',
+        'sub_ready_link': new_config_link,
+        'restored_version_id': resp_json['restored_version_id'],
+    }
 
 
 @router.post('/core_protocol/user/action', response_model=CoreActionQueued)

@@ -18,8 +18,10 @@ async def export_seed_data():
         async with pool.acquire() as conn:
             # 1. templates_statuses
             templates_statuses = await conn.fetch("SELECT * FROM templates_statuses ORDER BY id")
-            # 1. templates_statuses
+            # 1.2 vnodes_reg_statuses
             vnodes_reg_statuses = await conn.fetch("SELECT * FROM vnodes_reg_statuses ORDER BY id")
+            # 1.3 системные ядра nodes_cores
+            nodes_cores = await conn.fetch("SELECT * FROM nodes_cores WHERE is_system = true ORDER BY id")
 
             # 2. proto_templates
             proto_templates_rows = await conn.fetch("SELECT * FROM proto_templates ORDER BY id")
@@ -47,6 +49,7 @@ async def export_seed_data():
             result = {
                 "templates_statuses": [dict(row) for row in templates_statuses],
                 "vnodes_reg_statuses": [dict(row) for row in vnodes_reg_statuses],
+                "nodes_cores": [dict(row) for row in nodes_cores],
                 "proto_templates": [],
                 "pay_statuses": [dict(row) for row in pay_statuses],
                 "online_statuses": [dict(row) for row in online_statuses],
@@ -101,7 +104,8 @@ async def main():
         json.dump(seed_data, f, indent=2, ensure_ascii=False, default=datetime_converter)
     print(f"\n✅ Данные экспортированы в {output_path}")
     print(f"   📋 templates_statuses: {len(seed_data['templates_statuses'])} записей")
-    print(f"   📋 templates_statuses: {len(seed_data['vnodes_reg_statuses'])} записей")
+    print(f"   📋 vnodes_reg_statuses: {len(seed_data['vnodes_reg_statuses'])} записей")
+    print(f"   🧩 nodes_cores: {len(seed_data['nodes_cores'])} записей")
     print(f"   🎯 proto_templates: {len(seed_data['proto_templates'])} записей")
     # Показываем сколько вложенных данных
     total_extractors = sum(len(t['templates_users_extractors']) for t in seed_data['proto_templates'])

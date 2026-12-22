@@ -66,6 +66,7 @@ class SubPlanUpdateSchema(BaseModel):
     description: str | None = Field(None, description="Описание группы")
     is_active: bool | None = Field(None, description="Статус активности группы")
     position: int | None = Field(None)
+    hide_config_settings: bool | None = Field(None, description="Скрывать настройки конфига от пользователя")
     offers: list[SubPlanOfferSchema] = Field(default_factory=list)
 
 
@@ -74,12 +75,36 @@ class SubPlanVnodesSetSchema(BaseModel):
     remove_vnodes: list[int] = []
 
 
+class PlanOfferSummary(BaseModel):
+    offer_id: int
+    cost: int
+    ttl_days: int
+    traffic_limit_day_mb: int | None = None
+    traffic_limit_mb: int | None = None
+    infinite_traffic: bool | None = None
+    infinite_expire: bool | None = None
+    is_active: bool | None = None
+    position: int | None = None
+
+
+class PlanLocationSummary(BaseModel):
+    node_proto_id: int
+    title: str
+    country_code: str | None = None
+
+
 class PlanListItem(DatabaseRow):
     id: int
     title: str
+    description: str | None = None
     is_active: bool | None
+    position: int | None = None
+    hide_config_settings: bool = False
     sub_nodes_count: int
     offers_count: int
+    active_subs_count: int = 0
+    offers: list[PlanOfferSummary] = Field(default_factory=list)
+    locations: list[PlanLocationSummary] = Field(default_factory=list)
 
 
 class PlanLocation(BaseModel):
@@ -91,6 +116,7 @@ class PlanLocation(BaseModel):
     config_link: str | None
     node_title: str | None
     node_ip: str
+    country_code: str | None = None
     constant_node_data_obj: JsonValue
 
 
@@ -114,6 +140,7 @@ class PlanDetail(DatabaseRow):
     description: str | None
     is_active: bool | None
     position: int | None
+    hide_config_settings: bool = False
     vnodes: list[PlanLocation]
     offers: list[PlanOffer]
 

@@ -91,8 +91,8 @@ async def test_reinit_unknown_node(client, db_seed):
 
 @pytest.mark.asyncio
 async def test_reinit_node_id_out_of_range(client, db_seed):
-    """nodes.id — smallint: ID вне диапазона → 422 валидации, а не 500 из БД"""
-    response = await client.post(reinit_url(2_000_000_000), json={})
+    """nodes.id — integer (int32): ID вне диапазона → 422 валидации, а не 500 из БД"""
+    response = await client.post(reinit_url(3_000_000_000), json={})
 
     assert response.status_code == 422
 

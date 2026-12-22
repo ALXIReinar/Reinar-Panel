@@ -94,17 +94,76 @@ class SubPlansQueries:
         await self.conn.execute(query, plan_id)
 
     async def all(self, limit: int, offset: int):
-        """Получить список всех групп подписок"""
+        """Получить список всех групп подписок с витринными данными (офферы, локации, активные подписки)."""
         query = """
-        SELECT sp.id, sp.title, sp.is_active,
-               COUNT(DISTINCT vsp.id) AS sub_nodes_count, COUNT(DISTINCT spo.id) AS offers_count
-        FROM sub_plans sp
-        LEFT JOIN vnodes_sub_plans vsp ON vsp.sub_plan_id = sp.id 
-        LEFT JOIN sub_plan_offers spo ON sp.id = spo.sub_plan_id
-        WHERE NOT sp.is_deleted
-        GROUP BY sp.id
-        LIMIT $1 OFFSET $2
-        """  # noqa: W291
+        WITH page_plans AS (
+            SELECT sp.id, sp.title, sp.description, sp.is_active, sp.position, sp.hide_config_settings
+            FROM sub_plans sp
+            WHERE NOT sp.is_deleted
+            ORDER BY sp.position ASC NULLS LAST, sp.id ASC
+            LIMIT $1 OFFSET $2
+        ),
+        plan_offers AS (
+            SELECT spo.sub_plan_id,
+                   COUNT(*)::int AS offers_count,
+                   json_agg(
+                       json_build_object(
+                           'offer_id', spo.id,
+                           'cost', spo.cost,
+                           'ttl_days', spo.ttl_days,
+                           'traffic_limit_day_mb', spo.traffic_limit_day_mb,
+                           'traffic_limit_mb', spo.traffic_limit_mb,
+                           'infinite_traffic', spo.infinite_traffic,
+                           'infinite_expire', spo.infinite_expire,
+                           'is_active', spo.is_active,
+                           'position', spo.position
+                       ) ORDER BY spo.position ASC NULLS LAST, spo.id ASC
+                   ) AS offers_json
+            FROM sub_plan_offers spo
+            JOIN page_plans pp ON pp.id = spo.sub_plan_id
+            GROUP BY spo.sub_plan_id
+        ),
+        plan_locations AS (
+            SELECT vsp.sub_plan_id,
+                   COUNT(*)::int AS sub_nodes_count,
+                   json_agg(
+                       json_build_object(
+                           'node_proto_id', vsp.node_proto_id,
+                           'title', np.title,
+                           'country_code', n.country_code
+                       ) ORDER BY np.id ASC
+                   ) AS locations_json
+            FROM vnodes_sub_plans vsp
+            JOIN page_plans pp ON pp.id = vsp.sub_plan_id
+            JOIN nodes_protocols np ON np.id = vsp.node_proto_id
+            JOIN nodes n ON n.id = np.node_id
+            GROUP BY vsp.sub_plan_id
+        ),
+        plan_active_subs AS (
+            SELECT us.sub_plan_id, COUNT(*)::int AS active_subs_count
+            FROM user_subs us
+            JOIN page_plans pp ON pp.id = us.sub_plan_id
+            JOIN users u ON u.id = us.user_id AND NOT u.is_deleted
+            WHERE us.is_active = true
+            GROUP BY us.sub_plan_id
+        )
+        SELECT pp.id,
+               pp.title,
+               pp.description,
+               pp.is_active,
+               pp.position,
+               pp.hide_config_settings,
+               COALESCE(pl.sub_nodes_count, 0) AS sub_nodes_count,
+               COALESCE(po.offers_count, 0) AS offers_count,
+               COALESCE(pas.active_subs_count, 0) AS active_subs_count,
+               COALESCE(po.offers_json, '[]'::json) AS offers,
+               COALESCE(pl.locations_json, '[]'::json) AS locations
+        FROM page_plans pp
+        LEFT JOIN plan_offers po ON po.sub_plan_id = pp.id
+        LEFT JOIN plan_locations pl ON pl.sub_plan_id = pp.id
+        LEFT JOIN plan_active_subs pas ON pas.sub_plan_id = pp.id
+        ORDER BY pp.position ASC NULLS LAST, pp.id ASC
+        """
         return await self.conn.fetch(query, limit, offset)
 
     async def get_by_id(self, plan_id: int):
@@ -123,6 +182,7 @@ class SubPlansQueries:
                         'config_link', np.config_link,
                         'node_title', n.title,
                         'node_ip', n.ip,
+                        'country_code', n.country_code,
                         'constant_node_data_obj', np.constant_node_data_obj
                     )
                 ) AS vnodes_json
@@ -160,6 +220,7 @@ class SubPlansQueries:
             sp.description, 
             sp.is_active, 
             sp.position,
+            sp.hide_config_settings,
             COALESCE(pv.vnodes_json, '[]'::json) AS vnodes,
             COALESCE(po.offers_json, '[]'::json) AS offers
         FROM sub_plans sp

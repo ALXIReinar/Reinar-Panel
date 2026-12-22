@@ -18,6 +18,7 @@ class SubscriptionMeta(BaseModel):
     status: Literal['active', 'expired', 'traffic_limited', 'inactive']
     plan_title: str
     announce: str
+    hide_config_settings: bool = False
     traffic: SubscriptionTraffic
     expire_date: datetime | None
     infinite_expire: bool

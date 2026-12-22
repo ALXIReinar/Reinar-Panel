@@ -118,15 +118,17 @@ async def test_execute_command_non_zero_exit(client):
 
 @pytest.mark.asyncio
 async def test_execute_command_timeout(client):
-    """408 при превышении timeout"""
-    # Мокируем subprocess.run чтобы выбросить TimeoutExpired
-    with patch('node_client.api.execute.execute_api.subprocess.run') as mock_run:
-        mock_run.side_effect = subprocess.TimeoutExpired(cmd="sleep 100", timeout=30)
+    """200 с timed_out=True и накопленным выводом при превышении timeout"""
+    with patch('node_client.api.execute.execute_api.run_shell_with_pgroup_timeout') as mock_run:
+        mock_run.side_effect = subprocess.TimeoutExpired(cmd="sleep 100", timeout=30, output="partial", stderr="")
         response = await client.post("/api/v1/server/node/execute", json={"command": "sleep 100"})
-        assert response.status_code == 408
+        assert response.status_code == 200
         data = response.json()
-        assert data["detail"]["success"] is False
-        assert "timeout" in data["detail"]["message"].lower()
+        assert data["success"] is False
+        assert data["timed_out"] is True
+        assert data["exit_code"] == -1
+        assert data["stdout"] == "partial"
+        assert "timeout" in data["message"].lower()
 
 
 @pytest.mark.asyncio
@@ -217,7 +219,7 @@ async def test_execute_command_with_special_characters(client):
 @pytest.mark.asyncio
 async def test_execute_command_exception_handling(client):
     """500 при непредвиденной ошибке subprocess"""
-    with patch('node_client.api.execute.execute_api.subprocess.run') as mock_run:
+    with patch('node_client.api.execute.execute_api.run_shell_with_pgroup_timeout') as mock_run:
         # Симулируем непредвиденное исключение
         mock_run.side_effect = RuntimeError("Unexpected subprocess error")
         response = await client.post("/api/v1/server/node/execute", json={"command": "any command"})

@@ -5,9 +5,9 @@ from fastapi import APIRouter, HTTPException, Query
 from starlette.requests import Request
 
 from template_runner.core.link import LinkTemplateError
-from web.api.nodes.handlers import push_reinit
+from web.api.nodes.handlers import push_reinit, run_vnode_verification_checks
 from web.config_dir.config import NodeExecAiohttpDep, TemplateClientDep, env
-from web.data.postgres import PgSqlDep
+from web.data.postgres import PgPoolDep, PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
 from web.schemas.nodes_protocols_schema import (
     GlobalVNodeFilters,
@@ -16,6 +16,7 @@ from web.schemas.nodes_protocols_schema import (
     UpdateNodeProtoSchema,
     VNodeRegisterResultSchema,
     VNodeRegisterSchema,
+    VNodeVerifyResponse,
 )
 from web.schemas.response_schema import MessageResponse
 from web.utils.anything import AgentPeerDep, VnodeRegStatuses
@@ -187,14 +188,18 @@ async def confirm_vnode(
     response_model=GlobalVNodeResponse,
 )
 async def get_all_node_protocols_api(
-    q_params: Annotated[GlobalVNodeFilters, Query()], request: Request, db: PgSqlDep, _: JWTCookieDep
+    q_params: Annotated[GlobalVNodeFilters, Query()],
+    request: Request,
+    db: PgSqlDep,
+    pool: PgPoolDep,
+    _: JWTCookieDep,
 ):
-    protocols = await db.nodes_protocols.get_all_protocols(**q_params.model_dump())
+    protocols, total, summary = await db.nodes_protocols.get_all_protocols(pool, **q_params.model_dump())
     log_event(
-        f'Отдали список виртуальных нод | count: \033[32m{len(protocols)}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        f'Отдали список виртуальных нод | count: \033[32m{len(protocols)}\033[0m; total: \033[36m{total}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
         request=request,
     )
-    return {'protocols': protocols}
+    return {'protocols': protocols, 'total': total, 'summary': summary}
 
 
 @router.get(
@@ -281,6 +286,45 @@ async def update_node_protocol_api(
         request=request,
     )
     return {'success': True, 'message': message}
+
+
+@router.post(
+    '/private/nodes/protocols/{np_id}/verify',
+    summary="Диагностическая проверка виртуальной ноды (информационный блок)",
+    response_model=VNodeVerifyResponse,
+)
+async def verify_vnode_api(
+    np_id: int,
+    db: PgSqlDep,
+    aio_http: NodeExecAiohttpDep,
+    request: Request,
+    _: JWTCookieDep,
+):
+    """Прогоняет проверки ноды (БД, ping, чтение конфига, dry_run метрик) и возвращает диагностику без блокировки user_visible."""
+    vnode = await db.nodes_protocols.get_node_protocol(np_id)
+    if not vnode:
+        log_event(
+            f'Виртуальная нода не найдена для /verify | node_proto_id: \033[31m{np_id}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Виртуальная нода не найдена'})
+
+    all_ok, checks = await run_vnode_verification_checks(aio_http, dict(vnode))
+    saved = await db.nodes_protocols.set_verification_status(np_id, all_ok)
+
+    log_event(
+        f'Диагностика виртуальной ноды завершена | node_proto_id: \033[32m{np_id}\033[0m; ok: \033[35m{all_ok}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+        request=request,
+        level='INFO' if all_ok else 'WARNING',
+    )
+    return {
+        'success': all_ok,
+        'is_verified': bool(saved['is_verified']),
+        'verified_at': saved['verified_at'],
+        'user_visible': saved['user_visible'],
+        'checks': checks,
+    }
 
 
 @router.delete('/private/nodes/protocols/{np_id}', summary="Удалить виртуальную ноду", response_model=MessageResponse)

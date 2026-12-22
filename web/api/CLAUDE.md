@@ -19,6 +19,7 @@
 | `AgentPeerDep` | `web.utils.anything` | Прямой адрес WG без заголовков прокси |
 | `TemplateClientDep` | `web.config_dir.config` | Общий клиент из lifespan, внутри функций передаётся аргументом. Отдельный клиент для SUB_TEMPLATE_RUNNER_SOCKET закрывает создавшая его проверка |
 | `PgSqlDep` | `web.data.postgres` | фасад `PgSql` (соединение из пула на запрос) |
+| `PgPoolDep` | `web.data.postgres` | пул `asyncpg.Pool` для параллельных SQL-запросов через `asyncio.TaskGroup` |
 | `RedisDep` | `web.data.redis_storage` | клиент Redis |
 | `ArqDep` | `web.config_dir.config` | `ArqRedis` — задачи в `arq_worker` |
 | `NodeExecAiohttpDep` | `web.config_dir.config` | `aiohttp.ClientSession` к нод-клиентам |

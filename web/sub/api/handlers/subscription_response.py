@@ -108,4 +108,5 @@ class SubMetaFormats:
             'profile-update-interval': env.subscription_update_interval,
             'profile-web-page-url': env.tg_bot_link,
             'announce': f"base64:{base64.b64encode(sub_meta['description'].encode()).decode()}",
+            'hide-settings': '1' if sub_meta['hide_config_settings'] else '0',
         }

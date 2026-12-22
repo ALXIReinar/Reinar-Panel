@@ -1,5 +1,23 @@
 from ipaddress import ip_address
 
+DEFAULT_COUNTRY_FLAG = '🌐'
+
+
+def country_code_to_flag(country_code: str | None) -> str:
+    """Преобразует ISO 3166-1 alpha-2 код страны в эмодзи-флаг; дефолт 🌐."""
+    if not country_code or len(country_code) != 2:
+        return DEFAULT_COUNTRY_FLAG
+    code = country_code.upper()
+    if not ('A' <= code[0] <= 'Z' and 'A' <= code[1] <= 'Z'):
+        return DEFAULT_COUNTRY_FLAG
+    return chr(0x1F1E6 + ord(code[0]) - ord('A')) + chr(0x1F1E6 + ord(code[1]) - ord('A'))
+
+
+def format_location_title(title: str, country_code: str | None) -> tuple[str, str]:
+    """Возвращает (n_flag, formatted_title) в формате '{n_flag}:{title[:28]}' с учётом лимита Happ (30 символов)."""
+    n_flag = country_code_to_flag(country_code)
+    return n_flag, f'{n_flag}:{title[:28]}'
+
 
 def urlsafe_address(node_ip_or_domain):
     try:

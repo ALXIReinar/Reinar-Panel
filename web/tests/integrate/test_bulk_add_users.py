@@ -15,7 +15,7 @@ class TestBulkAddSuccess:
     """Тесты успешного создания пользователей"""
 
     @pytest.mark.asyncio
-    async def test_bulk_add_creates_users(self, client, db_pool):
+    async def test_bulk_add_creates_users(self, client, db_pool, mock_arq):
         """Успешное создание пользователей"""
         users_data = [{"tg_username": "new_user_1", "tg_id": 3000001}, {"tg_username": "new_user_2", "tg_id": 3000002}]
 
@@ -40,7 +40,7 @@ class TestBulkAddSuccess:
             assert users[1]["tg_id"] == 3000002
 
     @pytest.mark.asyncio
-    async def test_bulk_add_returns_created_users(self, client, db_pool):
+    async def test_bulk_add_returns_created_users(self, client, db_pool, mock_arq):
         """Проверка правильного формата возвращаемых данных"""
         users_data = [{"tg_username": "return_test_user", "tg_id": 3000200}]
 
@@ -68,7 +68,7 @@ class TestBulkAddValidation:
     """Тесты валидации параметров"""
 
     @pytest.mark.asyncio
-    async def test_bulk_add_empty_users_list(self, client):
+    async def test_bulk_add_empty_users_list(self, client, mock_arq):
         """Пустой массив users возвращает успешный ответ с пустым результатом"""
         response = await client.post("/api/v1/private/users/bulk/add", json={"users": []})
 
@@ -78,7 +78,7 @@ class TestBulkAddValidation:
         assert len(data["users"]) == 0
 
     @pytest.mark.asyncio
-    async def test_bulk_add_duplicate_tg_username_in_request(self, client, db_pool):
+    async def test_bulk_add_duplicate_tg_username_in_request(self, client, db_pool, mock_arq):
         """Дубликаты tg_username в одном запросе - игнорируются через ON CONFLICT DO NOTHING"""
         # В запросе 2 пользователя с одинаковым tg_username
         users_data = [

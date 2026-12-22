@@ -197,7 +197,7 @@ async def test_get_template_by_id_not_found(client: AsyncClient, db_seed):
 @pytest.mark.asyncio
 async def test_add_template_success(client: AsyncClient, db_seed):
     """Успешное создание шаблона"""
-    response = await client.post("/api/v1/private/templates/create", json={"title": "New Template"})
+    response = await client.post("/api/v1/private/templates/create", json={"title": "New Template", "core_id": 1})
 
     assert response.status_code == 200
     data = response.json()
@@ -213,7 +213,7 @@ async def test_add_template_duplicate_title(client: AsyncClient, proto_template_
     # Пытаемся создать шаблон с существующим title
     response = await client.post(
         "/api/v1/private/templates/create",
-        json={"title": "test-TestProtocol-1"},  # Исправлено название из фикстуры
+        json={"title": "test-TestProtocol-1", "core_id": 1},  # Исправлено название из фикстуры
     )
 
     assert response.status_code == 409
@@ -306,7 +306,7 @@ async def test_copy_seed_url(client, db_pool, db_seed, title):
     template = (await client.get(f"{base}/{source}")).json()["template"]
     url = template["url_tmp"]
     assert "{n_address}" in url and "{n_title}" in url and "{{" in url
-    created = await client.post(f"{base}/create", json={"title": f"copy-{title}"})
+    created = await client.post(f"{base}/create", json={"title": f"copy-{title}", "core_id": template["core_id"]})
     assert created.status_code == 200
     target = f"{base}/{created.json()['template_id']}"
     assert (await client.put(target, json={"url_tmp": url})).status_code == 200
@@ -1376,7 +1376,9 @@ async def test_template_and_vnode_jsonb_columns_enforce_not_null_and_empty_dict_
     """JSONB-поля суперобъекта и констант ноды имеют NOT NULL DEFAULT '{}'::jsonb в БД."""
     import asyncpg
 
-    create_resp = await client.post("/api/v1/private/templates/create", json={"title": "test-jsonb-defaults"})
+    create_resp = await client.post(
+        "/api/v1/private/templates/create", json={"title": "test-jsonb-defaults", "core_id": 1}
+    )
     assert create_resp.status_code == 200
     created_id = create_resp.json()["template_id"]
 

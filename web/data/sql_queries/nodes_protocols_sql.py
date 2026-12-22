@@ -1,8 +1,9 @@
+import asyncio
 from typing import Literal
 
-from asyncpg import Connection, ForeignKeyViolationError, UniqueViolationError
+from asyncpg import Connection, ForeignKeyViolationError, Pool, UniqueViolationError
 
-from web.utils.anything import CoreProtoActions, VnodeRegStatuses
+from web.utils.anything import CoreProtoActions, VnodeRegStatuses, wildcard_to_ilike
 
 
 class NodesProtocolsQueries:
@@ -13,43 +14,147 @@ class NodesProtocolsQueries:
 
     async def get_all_protocols(
         self,
-        node_id: int | None,
-        tmp_id: int | None,
-        reg_status: int | None,
-        user_visible: bool | None,
-        is_active: bool | None,
+        pool: Pool,
+        node_id: int | None = None,
+        tmp_id: int | None = None,
+        reg_status: int | None = None,
+        user_visible: bool | None = None,
+        is_active: bool | None = None,
+        core_id: int | None = None,
+        search: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
     ):
-        """Вернуть виртуальные ноды всех серверов с признаком наличия конфиг-ссылки."""
-        query = """
+        """Вернуть виртуальные ноды с серверными фильтрами, пагинацией, total и summary (параллельно через пул)."""
+        base_conditions: list[str] = []
+        base_params: list[object] = []
+        param_idx = 1
+
+        if node_id is not None:
+            base_conditions.append(f"np.node_id = ${param_idx}")
+            base_params.append(node_id)
+            param_idx += 1
+        if tmp_id is not None:
+            base_conditions.append(f"np.tmp_id = ${param_idx}")
+            base_params.append(tmp_id)
+            param_idx += 1
+        if is_active is not None:
+            base_conditions.append(f"n.is_active = ${param_idx}")
+            base_params.append(is_active)
+            param_idx += 1
+        if core_id is not None:
+            base_conditions.append(f"pt.core_id = ${param_idx}")
+            base_params.append(core_id)
+            param_idx += 1
+        if search is not None and search.strip():
+            like = wildcard_to_ilike(search.strip())
+            base_conditions.append(
+                f"(np.title ILIKE ${param_idx} ESCAPE '\\' "
+                f"OR n.title ILIKE ${param_idx} ESCAPE '\\' "
+                f"OR n.ip ILIKE ${param_idx} ESCAPE '\\' "
+                f"OR pt.title ILIKE ${param_idx} ESCAPE '\\' "
+                f"OR COALESCE(np.proto_port::text, '') ILIKE ${param_idx} ESCAPE '\\')"
+            )
+            base_params.append(like)
+            param_idx += 1
+
+        base_where = 'WHERE ' + ' AND '.join(base_conditions) if base_conditions else ''
+        summary_query = f"""
+        SELECT COUNT(*)::int AS total,
+               COUNT(*) FILTER (WHERE np.reg_status = 2)::int AS healthy,
+               COUNT(*) FILTER (WHERE np.reg_status = 3)::int AS failed,
+               COUNT(*) FILTER (WHERE np.reg_status = 1)::int AS pending,
+               COUNT(*) FILTER (WHERE np.user_visible IS NOT TRUE)::int AS hidden
+        FROM nodes_protocols np
+        JOIN nodes n ON n.id = np.node_id
+        LEFT JOIN proto_templates pt ON pt.id = np.tmp_id
+        {base_where}
+        """
+
+        filtered_conditions = list(base_conditions)
+        filtered_params = list(base_params)
+        if reg_status is not None:
+            filtered_conditions.append(f"np.reg_status = ${param_idx}")
+            filtered_params.append(reg_status)
+            param_idx += 1
+        if user_visible is not None:
+            filtered_conditions.append(f"np.user_visible = ${param_idx}")
+            filtered_params.append(user_visible)
+            param_idx += 1
+
+        filtered_where = 'WHERE ' + ' AND '.join(filtered_conditions) if filtered_conditions else ''
+        total_query = f"""
+            SELECT COUNT(*)::int
+            FROM nodes_protocols np
+            JOIN nodes n ON n.id = np.node_id
+            LEFT JOIN proto_templates pt ON pt.id = np.tmp_id
+            {filtered_where}
+        """
+
+        limit_idx = param_idx
+        offset_idx = param_idx + 1
+        page_query = f"""
         SELECT np.id AS node_proto_id, np.node_id, n.title AS node_title,
                n.ip AS node_ip, n.private_ip AS node_private_ip, n.api_port,
-               n.is_active AS node_is_active, np.tmp_id, pt.title AS template_title,
+               n.is_active AS node_is_active, n.country_code, np.tmp_id, pt.title AS template_title,
+               pt.core_id, nc.title AS core_title,
                np.title, np.proto_port, np.metrics_port, np.reg_status, np.user_visible,
+               np.is_verified, np.verified_at,
                NULLIF(BTRIM(np.config_link), '') IS NOT NULL AS has_config_link
         FROM nodes_protocols np
         JOIN nodes n ON n.id = np.node_id
         LEFT JOIN proto_templates pt ON pt.id = np.tmp_id
-        WHERE ($1::int IS NULL OR np.node_id = $1)
-          AND ($2::int IS NULL OR np.tmp_id = $2)
-          AND ($3::int IS NULL OR np.reg_status = $3)
-          AND ($4::boolean IS NULL OR np.user_visible = $4)
-          AND ($5::boolean IS NULL OR n.is_active = $5)
+        LEFT JOIN nodes_cores nc ON nc.id = pt.core_id
+        {filtered_where}
         ORDER BY np.node_id, np.id
+        LIMIT ${limit_idx} OFFSET ${offset_idx}
         """
-        return await self.conn.fetch(query, node_id, tmp_id, reg_status, user_visible, is_active)
+
+        async def _fetch_summary():
+            async with pool.acquire() as conn:
+                return await conn.fetchrow(summary_query, *base_params)
+
+        async def _fetch_total():
+            async with pool.acquire() as conn:
+                return await conn.fetchval(total_query, *filtered_params)
+
+        async def _fetch_rows():
+            async with pool.acquire() as conn:
+                return await conn.fetch(page_query, *filtered_params, limit, offset)
+
+        async with asyncio.TaskGroup() as tg:
+            t_summary = tg.create_task(_fetch_summary())
+            t_total = tg.create_task(_fetch_total())
+            t_rows = tg.create_task(_fetch_rows())
+
+        summary_row = t_summary.result()
+        summary = (
+            dict(summary_row) if summary_row else {'total': 0, 'healthy': 0, 'failed': 0, 'pending': 0, 'hidden': 0}
+        )
+        return t_rows.result(), int(t_total.result() or 0), summary
 
     async def get_node_protocol(self, np_id: int):
-        """Получить виртуальную ноду по ID"""
+        """Получить виртуальную ноду по ID с данными шаблона, ядра и радиусом поражения active_subs_count."""
         query = """
         SELECT
-            np.node_id, n.ip, n.private_ip, n.api_port, np.sub_node_address, np.proto_port,
-            np.metrics_port, n.is_active, np.user_visible, np.title, np.config_link, np.config_path, n.title as node_title,
+            np.node_id, n.ip, n.private_ip, n.api_port, n.country_code, np.sub_node_address, np.proto_port,
+            np.metrics_port, n.is_active, np.user_visible, np.is_verified, np.verified_at,
+            np.title, np.config_link, np.config_path, n.title as node_title,
             np.created_at, np.constant_node_data_obj, np.reload_core_command,
-            np.id AS node_proto_id, np.tmp_id, pt.title AS template_title, np.reg_status,
-            np.metrics_command, np.service_name, np.updated_at
+            np.id AS node_proto_id, np.tmp_id, pt.title AS template_title,
+            pt.core_id, nc.title AS core_title, np.reg_status,
+            np.metrics_command, np.service_name, np.updated_at,
+            (
+                SELECT COUNT(DISTINCT us.id)::int
+                FROM vnodes_sub_plans vsp
+                JOIN user_subs us ON us.sub_plan_id = vsp.sub_plan_id AND us.is_active = true
+                JOIN users u ON u.id = us.user_id AND NOT u.is_deleted
+                WHERE vsp.node_proto_id = np.id
+            ) AS active_subs_count
         FROM nodes_protocols np
         JOIN nodes n ON np.node_id = n.id
         LEFT JOIN proto_templates pt ON pt.id = np.tmp_id
+        LEFT JOIN nodes_cores nc ON nc.id = pt.core_id
         WHERE np.id = $1
         """
         return await self.conn.fetchrow(query, np_id)
@@ -68,11 +173,11 @@ class NodesProtocolsQueries:
         metrics_command: str | int | None = 0,
     ) -> tuple[int, str]:
         """
-        Универсальное обновление виртуальной ноды
+        Универсальное обновление виртуальной ноды.
 
         Returns:
             tuple[status_code, message]
-            - 200, 'Нода обновлена' - успех
+            - 200, 'Виртуальная нода обновлена' - успех
             - 409, 'Конфликт портов...' - нарушение уникального индекса
             - 404, 'Виртуальная нода не найдена' - нода не существует
         """
@@ -128,6 +233,10 @@ class NodesProtocolsQueries:
         if not updates:
             return 200, 'Нет полей для обновления'
 
+        if config_path is not None or proto_port is not None:
+            updates.append("is_verified = false")
+            updates.append("verified_at = NULL")
+
         # Всегда обновляем updated_at
         updates.append("updated_at = NOW()")
 
@@ -147,6 +256,21 @@ class NodesProtocolsQueries:
 
         except UniqueViolationError:
             return 409, 'Конфликт портов: какой-то из (metrics_port, proto_port) уже занят на этом сервере'
+
+    async def set_verification_status(self, np_id: int, is_verified: bool):
+        """Фиксирует диагностический результат /verify (не влияет на user_visible)."""
+        return await self.conn.fetchrow(
+            """
+            UPDATE nodes_protocols
+            SET is_verified = $2,
+                verified_at = CASE WHEN $2 THEN NOW() ELSE NULL END,
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING is_verified, verified_at, user_visible
+            """,
+            np_id,
+            is_verified,
+        )
 
     async def delete_node_protocol(self, np_id: int):
         """Удалить протокол с ноды"""
@@ -168,7 +292,14 @@ class NodesProtocolsQueries:
     async def get_node_for_config_file(self, node_proto_id: int):
         query = '''
         SELECT n.node_name, np.title, n.ip, n.private_ip, n.api_port, n.is_active,
-               np.config_path, pt.url_tmp
+               np.config_path, pt.url_tmp,
+               (
+                   SELECT COUNT(DISTINCT us.id)::int
+                   FROM vnodes_sub_plans vsp
+                   JOIN user_subs us ON us.sub_plan_id = vsp.sub_plan_id AND us.is_active = true
+                   JOIN users u ON u.id = us.user_id AND NOT u.is_deleted
+                   WHERE vsp.node_proto_id = np.id
+               ) AS active_subs_count
         FROM nodes_protocols np
         JOIN nodes n ON np.node_id = n.id
         JOIN proto_templates pt ON np.tmp_id = pt.id

@@ -90,10 +90,49 @@ class CommandExecuted(BaseModel):
     success: bool
     stdout: str | None
     stderr: str | None
+    timed_out: bool = False
+    message: str | None = None
 
 
 class ConfigRead(MessageResponse):
     file_content: str
+    active_subs_count: int = 0
+
+
+class ConfigBackupItem(BaseModel):
+    version_id: str
+    filename: str
+    created_at: str
+    size_bytes: int
+
+
+class ConfigBackupsResponse(BaseModel):
+    success: bool = True
+    node_proto_id: int
+    path: str
+    backups: list[ConfigBackupItem]
+
+
+class ConfigBackupReadResponse(MessageResponse):
+    node_proto_id: int
+    version_id: str
+    path: str
+    file_content: str
+
+
+class ConfigRollbackRequest(BaseModel):
+    node_proto_id: int = Field(..., ge=1)
+    version_id: str = Field(..., min_length=1, max_length=255)
+    flatten_json_users_key: list[str] | None = Field(
+        None,
+        description='Если передано, переносит текущих пользователей в восстанавливаемый конфиг',
+    )
+
+
+class ConfigRollbackResponse(MessageResponse):
+    tip: str
+    sub_ready_link: str | None
+    restored_version_id: str
 
 
 class ConfigWritten(MessageResponse):

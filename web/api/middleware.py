@@ -8,7 +8,7 @@ from web.config_dir.config import env
 from web.config_dir.env_modes import AppMode
 from web.data.postgres import PgSql
 from web.utils.anything import get_client_ip_by_scope
-from web.utils.jwt_factory import get_jwt_decode_payload, reissue_aT
+from web.utils.jwt_factory import get_jwt_decode_payload, reissue_aT, reissue_aT_by_rt
 from web.utils.logger_config import log_event
 
 import time
@@ -97,6 +97,36 @@ class AuthUXASGIMiddleware:
 
         request = Request(scope)  # Используем только для cookie
         encoded_access_token = request.cookies.get('access_token')
+
+        # Браузер удаляет 15-минутную куку access_token по Max-Age: перевыпускаем aT по rT
+        if encoded_access_token is None:
+            refresh_token = request.cookies.get('refresh_token')
+            if not refresh_token:
+                log_event("Отсутствуют access_token и refresh_token", request=request, level='WARNING')
+                response = JSONResponse(
+                    status_code=401, content={'success': False, 'message': 'Нужна повторная аутентификация'}
+                )
+                await response(scope, receive, send)
+                return
+
+            app_instance = scope['app']
+            async with app_instance.state.pg_pool.acquire() as conn:
+                db = PgSql(conn)
+                reissued = await reissue_aT_by_rt(refresh_token, db)
+            if reissued == 401:
+                log_event("Отсутствует access_token и невалидный refresh_token", request=request, level='WARNING')
+                response = JSONResponse(
+                    status_code=401, content={'success': False, 'message': 'Нужна повторная аутентификация'}
+                )
+                await response(scope, receive, send)
+                return
+
+            new_token, admin_id, session_id = reissued
+            scope['state']['new_a_t'] = new_token
+            scope['state']['admin_id'] = admin_id
+            scope['state']['session_id'] = session_id
+            await self.app(scope, receive, send)
+            return
 
         "Проверка Access Token"
         if (access_token := get_jwt_decode_payload(encoded_access_token)) == 401:

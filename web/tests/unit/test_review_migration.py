@@ -48,7 +48,21 @@ async def test_review_migration(upgrade):
                 # Сверенные идентификаторы известны только в этой фикстуре.
                 await db.execute('UPDATE pay_orders SET sub_plan_id=24, offer_id=42')
             migrate('head')
-            assert await db.fetchval('SELECT version_num FROM alembic_version') == 'a7c9e2f1b4d8'
+            assert await db.fetchval('SELECT version_num FROM alembic_version') == 'f1a2b3c4d5e6'
+            node_id_types = await db.fetch("""
+                SELECT table_name, data_type
+                FROM information_schema.columns
+                WHERE (table_name = 'nodes' AND column_name = 'id')
+                   OR (table_name = 'nodes_protocols' AND column_name = 'node_id')
+            """)
+            assert dict(node_id_types) == {'nodes': 'integer', 'nodes_protocols': 'integer'}
+            cores = await db.fetch('SELECT slug, is_system FROM nodes_cores ORDER BY id')
+            assert [(r['slug'], r['is_system']) for r in cores] == [
+                ('xray', True),
+                ('singbox', True),
+                ('amneziawg', True),
+                ('hysteria', True),
+            ]
             jsonb_cols = await db.fetch("""
                 SELECT table_name, column_name, is_nullable, column_default
                 FROM information_schema.columns

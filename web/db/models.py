@@ -56,8 +56,8 @@ class Nodes(Base):
     )
 
     id: Mapped[int] = mapped_column(
-        SmallInteger,
-        Identity(always=True, start=1, increment=1, minvalue=1, maxvalue=32767, cycle=False, cache=1),
+        Integer,
+        Identity(always=True, start=1, increment=1, minvalue=1, maxvalue=2147483647, cycle=False, cache=1),
         primary_key=True,
         autoincrement=True,
     )
@@ -69,8 +69,29 @@ class Nodes(Base):
     created_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(True), server_default=text('now()'))
     updated_at: Mapped[datetime.time | None] = mapped_column(Time(True), server_default=text('now()'))
     node_name: Mapped[str | None] = mapped_column(String(64))
+    country_code: Mapped[str | None] = mapped_column(String(2))
 
     nodes_protocols: Mapped[list['NodesProtocols']] = relationship('NodesProtocols', back_populates='node')
+
+
+class NodesCores(Base):
+    __tablename__ = 'nodes_cores'
+    __table_args__ = (
+        PrimaryKeyConstraint('id', name='nodes_cores_pkey'),
+        UniqueConstraint('slug', name='nodes_cores_slug_key'),
+    )
+
+    id: Mapped[int] = mapped_column(
+        SmallInteger,
+        Identity(always=True, start=1, increment=1, minvalue=1, maxvalue=32767, cycle=False, cache=1),
+        primary_key=True,
+        autoincrement=True,
+    )
+    slug: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_system: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text('false'))
+
+    proto_templates: Mapped[list['ProtoTemplates']] = relationship('ProtoTemplates', back_populates='core')
 
 
 class OnlineStatuses(Base):
@@ -169,6 +190,7 @@ class SubPlans(Base):
     is_active: Mapped[bool | None] = mapped_column(Boolean, server_default=text('false'))
     description: Mapped[str | None] = mapped_column(String(200), server_default=text("''::character varying"))
     position: Mapped[int | None] = mapped_column(SmallInteger, server_default=text('0'))
+    hide_config_settings: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text('false'))
 
     sub_plan_offers: Mapped[list['SubPlanOffers']] = relationship('SubPlanOffers', back_populates='sub_plan')
     user_subs: Mapped[list['UserSubs']] = relationship('UserSubs', back_populates='sub_plan')
@@ -224,14 +246,19 @@ class WhitelistCommands(Base):
     )
     command: Mapped[str] = mapped_column(String(1000), nullable=False)
     is_active: Mapped[bool | None] = mapped_column(Boolean, server_default=text('true'))
+    category: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default=text("'general'::character varying")
+    )
 
 
 class ProtoTemplates(Base):
     __tablename__ = 'proto_templates'
     __table_args__ = (
+        ForeignKeyConstraint(['core_id'], ['nodes_cores.id'], ondelete='RESTRICT', name='proto_templates_core_id_fkey'),
         ForeignKeyConstraint(
             ['status'], ['templates_statuses.id'], ondelete='RESTRICT', name='proto_templates_status_fkey'
         ),
+        Index('proto_templates_core_id_idx', 'core_id'),
         PrimaryKeyConstraint('id', name='proto_templates_pkey'),
         UniqueConstraint('title', name='proto_templates_title_key'),
     )
@@ -243,6 +270,7 @@ class ProtoTemplates(Base):
         autoincrement=True,
     )
     title: Mapped[str] = mapped_column(String(64), nullable=False)
+    core_id: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text('1'))
     status: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text('2'))
     url_tmp: Mapped[str | None] = mapped_column(Text)
     is_accepted: Mapped[bool | None] = mapped_column(Boolean, server_default=text('false'))
@@ -266,6 +294,7 @@ class ProtoTemplates(Base):
     check_status: Mapped[str | None] = mapped_column(String(20), server_default=text("'n/a'::character varying"))
     probe_data: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"), nullable=False)
 
+    core: Mapped['NodesCores'] = relationship('NodesCores', back_populates='proto_templates')
     templates_statuses: Mapped['TemplatesStatuses'] = relationship(
         'TemplatesStatuses', back_populates='proto_templates'
     )
@@ -279,6 +308,9 @@ class SessionsAdmins(Base):
     __tablename__ = 'sessions_admins'
     __table_args__ = (
         ForeignKeyConstraint(['admin_id'], ['admins.id'], ondelete='CASCADE', name='sessions_users_user_id_fkey'),
+        Index(
+            'sessions_admins_admin_device_idx', 'admin_id', 'device_id', postgresql_where=text('device_id IS NOT NULL')
+        ),
         PrimaryKeyConstraint('session_id', name='sessions_users_pkey'),
         UniqueConstraint('refresh_token', name='sessions_users_refresh_token_key'),
         UniqueConstraint('session_id', 'admin_id', name='sessions_users_session_id_user_id_key'),
@@ -291,6 +323,8 @@ class SessionsAdmins(Base):
     refresh_token: Mapped[str] = mapped_column(String(97), nullable=False)
     ip: Mapped[str] = mapped_column(String(45), nullable=False)
     user_agent: Mapped[str | None] = mapped_column(String(200))
+    device_id: Mapped[str | None] = mapped_column(String(64))
+    device_label: Mapped[str | None] = mapped_column(String(128))
 
     admin: Mapped['Admins'] = relationship('Admins', back_populates='sessions_admins')
 
@@ -409,7 +443,7 @@ class NodesProtocols(Base):
         primary_key=True,
         autoincrement=True,
     )
-    node_id: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    node_id: Mapped[int] = mapped_column(Integer, nullable=False)
     title: Mapped[str] = mapped_column(String(30), nullable=False, server_default=text("''::character varying"))
     created_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(True), server_default=text('now()'))
     updated_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(True), server_default=text('now()'))
@@ -426,6 +460,8 @@ class NodesProtocols(Base):
     reg_status: Mapped[int | None] = mapped_column(SmallInteger, server_default=text('1'))
     service_name: Mapped[str | None] = mapped_column(String(256))
     tmp_id: Mapped[int | None] = mapped_column(Integer)
+    is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text('false'))
+    verified_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(True))
 
     node: Mapped['Nodes'] = relationship('Nodes', back_populates='nodes_protocols')
     vnodes_reg_statuses: Mapped[Optional['VnodesRegStatuses']] = relationship(
@@ -526,6 +562,7 @@ class UserSubs(Base):
     traffic_limit_day: Mapped[int | None] = mapped_column(BigInteger)
     used_mb_limit: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(True), server_default=text('now()'))
+    note: Mapped[str | None] = mapped_column(String(255))
 
     order: Mapped[Optional['PayOrders']] = relationship('PayOrders', back_populates='user_subs')
     sub_plan: Mapped['SubPlans'] = relationship('SubPlans', back_populates='user_subs')

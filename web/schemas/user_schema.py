@@ -14,9 +14,31 @@ class UserCreateItem(BaseModel):
 
 
 class UserBulkCreateSchema(BaseModel):
-    """Схема для bulk insert пользователей"""
+    """Схема для bulk insert пользователей с опциональной выдачей подписки (F-16)."""
 
     users: list[UserCreateItem]
+    sub_plan_id: int | None = Field(
+        None, ge=1, le=2_147_483_647, description="Опциональный тариф для выдачи новым пользователям"
+    )
+    offer_id: int | None = Field(None, ge=1, le=2_147_483_647, description="Опциональный оффер выбранного тарифа")
+    ttl_days: int | None = Field(None, ge=1, le=32767, description="Срок действия подписки в днях (перекрывает оффер)")
+    note: str | None = Field(None, max_length=255, description="Заметка к выдаваемой подписке")
+
+
+class BulkAssignPlanSchema(BaseModel):
+    """Массовое назначение тарифа существующим пользователям (F-16)."""
+
+    user_ids: list[int] = Field(..., min_length=1)
+    sub_plan_id: int = Field(..., ge=1, le=2_147_483_647)
+    offer_id: int | None = Field(None, ge=1, le=2_147_483_647)
+    ttl_days: int | None = Field(None, ge=1, le=32767)
+    note: str | None = Field(None, max_length=255)
+
+
+class BulkAssignPlanResponse(MessageResponse):
+    assigned_subs_count: int
+    events_count: int
+    arq_job_ids: str | None = None
 
 
 class UserBulkUpdateSchema(BaseModel):
@@ -70,6 +92,7 @@ class UserSubUpdItem(BaseModel):
     infinite_traffic: bool | None = None
     expire_date: datetime | None = None
     infinite_expire: bool | None = None
+    note: str | None = Field(None, max_length=255, description='Заметка к подписке; null очищает поле')
 
 
 class UserSubAddItem(BaseModel):
@@ -90,6 +113,7 @@ class UserSubAddItem(BaseModel):
     # выключается в базе, а пользователь остаётся в ядрах. Явный null в запросе — 422
     is_active: bool = True
     is_limited: bool = False
+    note: str | None = Field(None, max_length=255, description='Заметка о причине выдачи подписки')
 
 
 class UserSubsUpdateSchema(BaseModel):
@@ -108,6 +132,7 @@ class SubscriptionSummary(BaseModel):
     traffic_used_today: int | None
     infinite_traffic: bool
     infinite_expire: bool
+    note: str | None = None
 
 
 class UserSummary(DatabaseRow):
@@ -144,6 +169,7 @@ class UserSubscription(DatabaseRow):
     sub_plan_id: int
     sub_plan_title: str
     sub_plan_active: bool | None
+    note: str | None = None
 
 
 class CreatedUser(DatabaseRow):
@@ -193,3 +219,5 @@ class CreatedUsersResponseSchema(BaseModel):
     success: bool
     message: str
     users: list[CreatedUser]
+    assigned_subs_count: int = 0
+    arq_job_ids: str | None = None

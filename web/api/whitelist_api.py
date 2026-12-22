@@ -41,12 +41,14 @@ async def update_base_whitelist(
         request=request,
     )
 
-    active_count, inactive_count = await db.whitelist_cmd.bulk_update(body.set_as_active, body.set_as_inactive)
+    active_count, inactive_count, category_count = await db.whitelist_cmd.bulk_update(
+        body.set_as_active, body.set_as_inactive, body.set_categories
+    )
 
     "Очищаем кэш команд"
     await CommandWhitelistCache.flush_whitelist(redis)
     log_event(
-        f'Базовые команды обновлены | active_count: {active_count}; inactive_count: {inactive_count}; admin_id: \033[32m{request.state.admin_id}\033[0m',
+        f'Базовые команды обновлены | active_count: {active_count}; inactive_count: {inactive_count}; category_updated_count: {category_count}; admin_id: \033[32m{request.state.admin_id}\033[0m',
         request=request,
     )
     return {
@@ -54,6 +56,7 @@ async def update_base_whitelist(
         'message': 'Статусы команд обновлены',
         'active_count': active_count,
         'inactive_count': inactive_count,
+        'category_updated_count': category_count,
     }
 
 
@@ -64,11 +67,12 @@ async def add_base_whitelist(
     """
     Bulk add базовых команд в whitelist, автоматически инвалидирует кэш Redis
     """
+    items = [(item.command, item.category) for item in body.commands]
     log_event(
-        f'Bulk add Whitelist команд | commands: {body.commands}; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        f'Bulk add Whitelist команд | commands: {[c for c, _ in items]}; admin_id: \033[31m{request.state.admin_id}\033[0m',
         request=request,
     )
-    records = await db.whitelist_cmd.bulk_add(body.commands)
+    records = await db.whitelist_cmd.bulk_add(items)
 
     "Очистка кэша команд"
     await CommandWhitelistCache.flush_whitelist(redis)

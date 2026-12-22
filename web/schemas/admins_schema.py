@@ -3,6 +3,7 @@ import re
 from datetime import date, datetime
 
 from pydantic import BaseModel, Field, field_validator
+from user_agents import parse as parse_user_agent
 
 from web.schemas.response_schema import DatabaseRow
 
@@ -73,10 +74,29 @@ class ValidatePasswSchema(BaseModel):
         raise ValueError('Password does not match the conditions: 1 Spec char, 1 digit, 1 Uppercase letter')
 
 
+def parse_device_label(user_agent: str | None) -> str:
+    """Нормализованная метка устройства вида 'Browser · OS' без минорной версии браузера."""
+    ua = (user_agent or '').strip()
+    if not ua:
+        return 'Unknown · Unknown'
+
+    parsed = parse_user_agent(ua)
+    browser = parsed.browser.family or 'Unknown'
+    os_name = parsed.os.family or 'Unknown'
+    return f'{browser} · {os_name}'
+
+
 class TokenPayloadSchema(BaseModel):
     id: int
-    user_agent: str = Field(max_length=200)
+    user_agent: str = Field('', max_length=200)
     ip: str = Field(max_length=45)  # IPv6 может быть до 45 символов
+    device_id: str | None = Field(None, max_length=64)
+    device_label: str | None = Field(None, max_length=128)
+
+    @field_validator('user_agent', mode='before')
+    @classmethod
+    def coerce_user_agent(cls, value: str | None) -> str:
+        return '' if value is None else value
 
     @field_validator('user_agent', mode='after')
     @classmethod
@@ -104,6 +124,8 @@ class AdminSession(DatabaseRow):
     iat: datetime
     exp: datetime
     is_current: bool
+    device_id: str | None = None
+    device_label: str | None = None
 
 
 class AdminProfile(DatabaseRow):

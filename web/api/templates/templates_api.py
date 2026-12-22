@@ -5,6 +5,7 @@ from starlette.requests import Request
 
 from template_runner import load_library_policy
 from web.api.templates.handlers import (
+    _collect_runtime_placeholder_warnings,
     _declared_libraries,
     _fetch_node_library_policy,
     _require_editable_template,
@@ -12,7 +13,7 @@ from web.api.templates.handlers import (
     _validate_user_injectors,
 )
 from web.config_dir.config import NodeExecAiohttpDep, TemplateClientDep
-from web.data.postgres import PgSqlDep
+from web.data.postgres import PgPoolDep, PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
 from web.schemas.response_schema import MessageResponse
 from web.schemas.templates_schema import (
@@ -22,6 +23,7 @@ from web.schemas.templates_schema import (
     TemplateCreated,
     TemplateResponseSchema,
     TemplatesResponseSchema,
+    TemplateUpdated,
     UpdateTmpSchema,
 )
 from web.utils.logger_config import log_event
@@ -30,13 +32,22 @@ router = APIRouter(tags=['Proto Templates'], prefix='/private/templates')
 
 
 @router.get('/all', response_model=TemplatesResponseSchema)
-async def get_all_templates(params: GetTmpSchema, request: Request, db: PgSqlDep, _: JWTCookieDep):
-    templates = await db.proto_templates.get_all(params.last_id, params.sort_by, params.limit)
+async def get_all_templates(params: GetTmpSchema, request: Request, db: PgSqlDep, pool: PgPoolDep, _: JWTCookieDep):
+    templates, total, counts_by_core = await db.proto_templates.get_all(
+        pool,
+        params.last_id,
+        params.sort_by,
+        params.limit,
+        search=params.search,
+        core_id=params.core_id,
+        status=params.status,
+        is_accepted=params.is_accepted,
+    )
     log_event(
-        f'Отдали список шаблонов | tmp_len: \033[32m{len(templates)}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        f'Отдали список шаблонов | tmp_len: \033[32m{len(templates)}\033[0m; total: \033[36m{total}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
         request=request,
     )
-    return {'success': True, 'templates': templates}
+    return {'success': True, 'templates': templates, 'total': total, 'counts_by_core': counts_by_core}
 
 
 @router.get('/{tmp_id}', response_model=TemplateResponseSchema)
@@ -61,10 +72,17 @@ async def get_tmp_by_id(tmp_id: int, request: Request, db: PgSqlDep, _: JWTCooki
 async def add_template(body: AddTmpSchema, request: Request, db: PgSqlDep, _: JWTCookieDep):
     """Создать новый шаблон конфиг-ссылки"""
     log_event(
-        f'Создание шаблона | title: \033[35m{body.title}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        f'Создание шаблона | title: \033[35m{body.title}\033[0m; core_id: \033[36m{body.core_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
         request=request,
     )
-    status_code, message, template_id = await db.proto_templates.create(body.title)
+    status_code, message, template_id = await db.proto_templates.create(body.title, body.core_id)
+    if status_code == 404:
+        log_event(
+            f'VPN-ядро не найдено при создании шаблона | core_id: \033[33m{body.core_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=404, detail={'success': False, 'message': message})
     "Шаблон с таким именем уже существует"
     if status_code == 409:
         log_event(
@@ -80,7 +98,7 @@ async def add_template(body: AddTmpSchema, request: Request, db: PgSqlDep, _: JW
     return {'success': True, 'message': message, 'template_id': template_id}
 
 
-@router.put('/{tmp_id}', response_model=MessageResponse)
+@router.put('/{tmp_id}', response_model=TemplateUpdated)
 async def update_template(
     runner: TemplateClientDep, tmp_id: int, body: UpdateTmpSchema, request: Request, db: PgSqlDep, _: JWTCookieDep
 ):
@@ -177,22 +195,39 @@ async def update_template(
             description=body.description,
             is_accepted=body.is_accepted,
             probe_data=proposed_probe_data,
+            core_id=body.core_id,
         )
     "Шаблон не найден"
     if status_code == 404:
         log_event(
-            f'Шаблон не найден | tmp_id: \033[31m{tmp_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            f'Шаблон или ядро не найдены | tmp_id: \033[31m{tmp_id}\033[0m; message: \033[33m{message}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
             request=request,
             level='WARNING',
         )
         raise HTTPException(status_code=404, detail={'success': False, 'message': message})
 
+    effective_after = dict(template_data['template'])
+    if body.url_tmp is not None:
+        effective_after['url_tmp'] = body.url_tmp
+    if body.required_user_data_obj is not None:
+        effective_after['required_user_data_obj'] = body.required_user_data_obj
+    if body.constant_user_data_obj is not None:
+        effective_after['constant_user_data_obj'] = body.constant_user_data_obj
+    if body.sub_prepare_script != 0:
+        effective_after['sub_prepare_script'] = body.sub_prepare_script
+    warnings = _collect_runtime_placeholder_warnings(
+        effective_after.get('url_tmp'),
+        effective_after.get('required_user_data_obj'),
+        effective_after.get('constant_user_data_obj'),
+        effective_after.get('sub_prepare_script'),
+    )
+
     changed_fields = sorted(body.model_fields_set - {'test_config_link', 'test_constant_node_data_obj', 'run_probe'})
     log_event(
-        f'Шаблон обновлён | tmp_id: \033[32m{tmp_id}\033[0m; fields: \033[37m{", ".join(changed_fields) or "-"}\033[0m; admin_id: \033[32m{request.state.admin_id}\033[0m',
+        f'Шаблон обновлён | tmp_id: \033[32m{tmp_id}\033[0m; fields: \033[37m{", ".join(changed_fields) or "-"}\033[0m; warnings: \033[33m{len(warnings)}\033[0m; admin_id: \033[32m{request.state.admin_id}\033[0m',
         request=request,
     )
-    return {'success': True, 'message': message}
+    return {'success': True, 'message': message, 'warnings': warnings}
 
 
 @router.put('/{tmp_id}/user_injectors', response_model=MessageResponse)

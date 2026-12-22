@@ -1,3 +1,5 @@
+import ast
+import re
 from urllib.parse import quote
 
 import orjson
@@ -13,15 +15,11 @@ from template_runner import (
     create_vpn_like_user,
     load_library_policy,
 )
-from web.api.templates.anything import (
-    _EXTRACTOR_PROBE_USERS,
-    TemplateStatuses,
-)
 from web.config_dir.config import env
 from web.schemas.templates_schema import UserInjector
 from web.sub.schemas.subscription_schema import PreparedLocation
 from web.sub.template_inputs import urlsafe_address
-from web.utils.anything import NodeUris
+from web.utils.anything import _BUILTIN_RUNTIME_TOKENS, _EXTRACTOR_PROBE_USERS, NodeUris, TemplateStatuses
 from web.utils.logger_config import log_event
 
 
@@ -64,6 +62,8 @@ async def _run_single_link_prepare_probe(
             'config_link': config_link,
             'n_address': 'vpn.example.test',
             'n_title': 'Test',
+            'n_flag': '🌐',
+            'n_country_code': None,
         }
         results = await exec_runner.run(
             script,
@@ -485,6 +485,8 @@ async def _validate_sub_prepare_script(
                                         'config_link': location['config_link'],
                                         'n_address': urlsafe_address(location['node_address']),
                                         'n_title': quote(location['title']),
+                                        'n_flag': '🌐',
+                                        'n_country_code': None,
                                     },
                                 )
                             )
@@ -559,6 +561,61 @@ async def _validate_sub_prepare_script(
     finally:
         if sub_runner is not None:
             await sub_runner.aclose()
+
+
+_DOUBLE_BRACE_RE = re.compile(r'\{\{[^{}]*\}\}')
+_SINGLE_BRACE_TOKEN_RE = re.compile(r'(?<!\{)\{([A-Za-z_][A-Za-z0-9_]*)(?:[!:.][^}]*)?\}(?!\})')
+
+
+def _extract_script_format_kwargs(script: str | None) -> set[str]:
+    """Извлекает имена keyword-аргументов вызовов .format(...) из sub_prepare_script."""
+    if not script:
+        return set()
+    try:
+        tree = ast.parse(script)
+    except SyntaxError:
+        return set()
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'format':
+            for kw in node.keywords:
+                if kw.arg:
+                    names.add(kw.arg)
+    return names
+
+
+def _collect_runtime_placeholder_warnings(
+    url_tmp: str | None,
+    required_user_data_obj: dict | None,
+    constant_user_data_obj: dict | None,
+    sub_prepare_script: str | None,
+) -> list[dict[str, str]]:
+    """Собирает неблокирующие предупреждения для неизвестных {token} в url_tmp."""
+    if not url_tmp:
+        return []
+    stripped = _DOUBLE_BRACE_RE.sub('', url_tmp)
+    found_tokens = list(dict.fromkeys(_SINGLE_BRACE_TOKEN_RE.findall(stripped)))
+    if not found_tokens:
+        return []
+
+    known: set[str] = set(_BUILTIN_RUNTIME_TOKENS)
+    if isinstance(required_user_data_obj, dict):
+        known.update(required_user_data_obj.keys())
+    if isinstance(constant_user_data_obj, dict):
+        known.update(constant_user_data_obj.keys())
+    known.update(_extract_script_format_kwargs(sub_prepare_script))
+
+    warnings: list[dict[str, str]] = []
+    for token in found_tokens:
+        if token not in known:
+            warnings.append(
+                {
+                    'field': 'url_tmp',
+                    'token': token,
+                    'message': f"Неизвестный runtime-плейсхолдер '{{{token}}}' не найден в параметрах шаблона и prepare_sub",
+                }
+            )
+    return warnings
 
 
 def _require_editable_template(data):

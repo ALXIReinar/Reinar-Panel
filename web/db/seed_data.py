@@ -81,6 +81,15 @@ async def insert_with_fixed_id(conn: Connection, table: str, records: list[dict[
             inserted += 1
         else:
             updated += 1
+    await conn.execute(
+        f"""
+        SELECT setval(
+            pg_get_serial_sequence('{table}', 'id'),
+            COALESCE((SELECT MAX(id) FROM {table}), 1),
+            true
+        )
+        """
+    )
     print(f"✓ {table}: вставлено {inserted}, обновлено {updated} из {len(records)} записей")
 
 
@@ -217,6 +226,12 @@ async def seed_all(conn: Connection, seed_data: dict[str, Any]) -> None:
         conn,
         "vnodes_reg_statuses",
         seed_data.get("vnodes_reg_statuses", []),
+    )
+    print("1.3. Справочник VPN-ядер...")
+    await insert_with_fixed_id(
+        conn,
+        "nodes_cores",
+        seed_data.get("nodes_cores", []),
     )
 
     print("\n2. Статусы платежей...")

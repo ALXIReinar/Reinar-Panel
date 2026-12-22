@@ -1,6 +1,8 @@
 import asyncio
 import copy
+import os
 import shlex
+import signal
 import subprocess
 from typing import Any
 
@@ -142,3 +144,38 @@ async def _collect_metrics(
         raise HTTPException(
             status_code=500, detail={"success": False, "error": f"Failed to parse stats: {error}"}
         ) from e
+
+
+def decode_stream(data: str | bytes | None) -> str:
+    if data is None:
+        return ''
+    if isinstance(data, bytes):
+        return data.decode('utf-8', errors='replace')
+    return str(data)
+
+
+def run_shell_with_pgroup_timeout(command: str, timeout: int) -> subprocess.CompletedProcess[str]:
+    """Запускает команду в отдельной группе процессов; при таймауте убивает всю группу и возвращает накопленный вывод."""
+    proc = subprocess.Popen(
+        command,
+        # Эндпоинт намеренно выполняет shell-команды: админка шлёт только команды из whitelist_commands,
+        # доступ к нод-клиенту — только из приватной сети (OnlyAdminAccessMiddleware)
+        shell=True,  # nosemgrep
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(command, proc.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            out, err = proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            out, err = '', ''
+        raise subprocess.TimeoutExpired(cmd=command, timeout=timeout, output=out, stderr=err) from None

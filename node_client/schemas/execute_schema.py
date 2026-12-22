@@ -15,6 +15,8 @@ class ExecuteResponseSchema(BaseModel):
     stderr: str
     exit_code: int
     command: str
+    timed_out: bool = False
+    message: str | None = None
 
 
 class MetricsSchema(BaseModel):

@@ -176,7 +176,7 @@ async def ipc_config_client(client, tmp_path):
     permitted = frozenset(
         {"yaml", "secrets", "hashlib", "uuid", "base64", "ipaddress", "cryptography", "operator_package"}
     )
-    server = TemplateServer(workers=2, queue_limit=2, permitted=permitted, max_deadline=5)
+    server = TemplateServer(workers=2, queue_limit=2, permitted=permitted, max_deadline=5, check_installed=False)
     runner = TemplateClient(path)
     buffer = ConfigWriteBuffer(runner=runner)
     original = client.app.state.core_buffer

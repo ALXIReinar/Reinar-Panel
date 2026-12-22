@@ -12,6 +12,7 @@ class SubscriptionQueries:
         query_sub_meta = '''
         SELECT 
             us.sub_plan_id, sp.title, COALESCE(sp.description, '') AS description,
+            sp.hide_config_settings,
             us.infinite_expire, us.infinite_traffic, us.used_mb_limit, us.traffic_limit_day,
             COALESCE(us.used_mb, 0) AS used_mb, COALESCE(us.traffic_used_day_mb, 0) AS used_day_mb,
             CASE
@@ -47,7 +48,7 @@ class SubscriptionQueries:
         query_locations = '''
         SELECT pt.sub_prepare_script, pt.sub_required_libs as required_libs, np.config_link, np.id AS node_proto_id, 
                vsp.id AS sub_node_id, pt.required_user_data_obj, pt.constant_user_data_obj, np.constant_node_data_obj,
-               COALESCE(np.sub_node_address, n.ip) AS node_address, np.title
+               COALESCE(np.sub_node_address, n.ip) AS node_address, np.title, n.country_code
         FROM sub_plans sp
         JOIN vnodes_sub_plans vsp ON vsp.sub_plan_id = sp.id
         JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.user_visible = true

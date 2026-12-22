@@ -7,10 +7,17 @@ from node_client.api.proto_core.write_behind_caching_file import (
     CoreBuffersDep,
     flatten_key2value,
 )
-from node_client.api.node_config.handlers import create_backup, node_config_path
+from node_client.api.node_config.handlers import create_backup, list_backups, node_config_path, resolve_backup_path
 from node_client.schemas.node_config_schema import (
+    ConfigBackupItemSchema,
+    ConfigBackupReadRequestSchema,
+    ConfigBackupReadResponseSchema,
+    ConfigBackupsRequestSchema,
+    ConfigBackupsResponseSchema,
     ConfigReadSchema,
     ConfigReadResponseSchema,
+    ConfigRollbackRequestSchema,
+    ConfigRollbackResponseSchema,
     ConfigWriteSchema,
     ConfigWriteResponseSchema,
 )
@@ -123,7 +130,7 @@ async def write_config(body: ConfigWriteSchema, buffer: CoreBuffersDep, request:
                 )
 
             if file_existed:
-                backup_path = await create_backup(str(file_path))
+                backup_path = await create_backup(str(file_path), body.node_proto_id)
                 if backup_path:
                     log_event(
                         f"Создан бэкап конфига | node_proto_id: \033[33m{body.node_proto_id}\033[0m; backup: \033[32m{backup_path}\033[0m",
@@ -150,3 +157,84 @@ async def write_config(body: ConfigWriteSchema, buffer: CoreBuffersDep, request:
                 status_code=500,
                 content={"success": False, "message": f"Ошибка записи файла: {str(e)}", "path": body.path},
             )
+
+
+@router.post('/backups', response_model=ConfigBackupsResponseSchema, summary="Список бэкапов конфига")
+async def get_config_backups(body: ConfigBackupsRequestSchema, buffer: CoreBuffersDep, request: Request):
+    """Возвращает метаданные доступных версий бэкапов конфиг-файла."""
+    async with buffer.config_lock(body.node_proto_id):
+        meta = buffer.get_metadata(body.node_proto_id)
+        file_path = node_config_path(body, meta, request)
+        backups = await list_backups(str(file_path), body.node_proto_id)
+        return ConfigBackupsResponseSchema(
+            success=True,
+            path=body.path,
+            backups=[ConfigBackupItemSchema.model_validate(item) for item in backups],
+        )
+
+
+@router.post('/backup/read', response_model=ConfigBackupReadResponseSchema, summary="Прочитать содержимое бэкапа")
+async def read_config_backup(body: ConfigBackupReadRequestSchema, buffer: CoreBuffersDep, request: Request):
+    """Читает содержимое выбранного бэкапа (с вырезкой пользователей при exclude_users=True) для diff на фронте."""
+    async with buffer.config_lock(body.node_proto_id):
+        meta = buffer.get_metadata(body.node_proto_id)
+        file_path = node_config_path(body, meta, request)
+        backup_file = await asyncio.to_thread(resolve_backup_path, str(file_path), body.node_proto_id, body.version_id)
+        if backup_file is None:
+            return JSONResponse(
+                status_code=404,
+                content={"success": False, "message": "Версия бэкапа не найдена", "path": body.path},
+            )
+        try:
+            content = await asyncio.to_thread(backup_file.read_text, encoding='utf-8')
+            if body.exclude_users:
+                json_content = await buffer.read_config_json(body.node_proto_id, content)
+                for inj in meta.get('injectors', []):
+                    cursor = inj.get('flatten_array_cursor')
+                    if cursor:
+                        flatten_key2value(json_content, cursor, delete_obj=True)
+                content = (await buffer.dump_config(body.node_proto_id, json_content)).decode('utf-8')
+            return ConfigBackupReadResponseSchema(
+                success=True,
+                version_id=body.version_id,
+                path=body.path,
+                content=content,
+            )
+        except Exception as exc:
+            return JSONResponse(
+                status_code=500,
+                content={"success": False, "message": f"Ошибка чтения бэкапа: {exc}", "path": body.path},
+            )
+
+
+@router.post('/rollback', response_model=ConfigRollbackResponseSchema, summary="Откат конфига по бэкапу")
+async def rollback_config(body: ConfigRollbackRequestSchema, buffer: CoreBuffersDep, request: Request):
+    """Восстанавливает выбранную версию бэкапа через ConfigWriteBuffer."""
+    meta = buffer.get_metadata(body.node_proto_id)
+    file_path = node_config_path(body, meta, request)
+    backup_file = await asyncio.to_thread(resolve_backup_path, str(file_path), body.node_proto_id, body.version_id)
+    if backup_file is None:
+        return JSONResponse(
+            status_code=404,
+            content={"success": False, "message": "Версия бэкапа не найдена", "path": body.path},
+        )
+
+    status_code, payload = await buffer.rollback_config_file(
+        body.node_proto_id,
+        backup_file,
+        body.tmp_link,
+        transfer_users=body.transfer_users,
+    )
+    if status_code != 200:
+        log_event(
+            f"Откат конфига отклонён | node_proto_id: \033[33m{body.node_proto_id}\033[0m; status: \033[31m{status_code}\033[0m",
+            request=request,
+            level='WARNING',
+        )
+        return JSONResponse(status_code=status_code, content=payload)
+
+    log_event(
+        f"Выполнен откат конфига | node_proto_id: \033[33m{body.node_proto_id}\033[0m; version_id: \033[32m{body.version_id}\033[0m",
+        request=request,
+    )
+    return ConfigRollbackResponseSchema.model_validate(payload)

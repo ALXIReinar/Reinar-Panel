@@ -9,6 +9,8 @@ from web.data.postgres import PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
 from web.schemas.response_schema import MessageResponse
 from web.schemas.user_schema import (
+    BulkAssignPlanResponse,
+    BulkAssignPlanSchema,
     CreatedUsersResponseSchema,
     SubscriptionBulkAction,
     SubscriptionsUpdated,
@@ -35,19 +37,30 @@ async def get_users(
     _: JWTCookieDep,
     last_id: int | None = None,
     sort_by: Literal['asc', 'desc'] = 'desc',
+    order_by: Literal['id', 'traffic', 'expire_date', 'registered_at'] = 'id',
     limit: int = Query(50, ge=1),
+    offset: int = Query(0, ge=0),
     search: str | None = None,
     online_status: int | None = Query(None, ge=1, le=3),
     sub_plan_id: int | None = Query(None, ge=1, le=2_147_483_647),
     is_active: bool | None = None,
     is_limited: bool | None = None,
 ):
-    """Получить список пользователей с пагинацией"""
+    """Получить список пользователей с пагинацией и серверной сортировкой."""
     total, users = await db.users.all(
-        last_id, sort_by, limit, search, online_status, sub_plan_id, is_active, is_limited
+        last_id,
+        sort_by,
+        limit,
+        search,
+        online_status,
+        sub_plan_id,
+        is_active,
+        is_limited,
+        order_by=order_by,
+        offset=offset,
     )
     log_event(
-        f'Отдали пользователей | records: {len(users)}; sort_by: \033[32m{sort_by}\033[0m; last_id: \033[35m{last_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        f'Отдали пользователей | records: {len(users)}; order_by: \033[36m{order_by}\033[0m; sort_by: \033[32m{sort_by}\033[0m; last_id: \033[35m{last_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
         request=request,
     )
     return {'success': True, 'users': users, 'total': total}
@@ -72,21 +85,84 @@ async def get_user(user_id: int, request: Request, db: PgSqlDep, _: JWTCookieDep
 
 
 @router.post('/bulk/add', response_model=CreatedUsersResponseSchema)
-async def bulk_create_users(body: UserBulkCreateSchema, request: Request, db: PgSqlDep, _: JWTCookieDep):
-    """Bulk создание пользователей"""
+async def bulk_create_users(body: UserBulkCreateSchema, request: Request, db: PgSqlDep, arq: ArqDep, _: JWTCookieDep):
+    """Bulk создание пользователей с опциональной выдачей подписки (F-16)."""
     log_event(
-        f'Bulk create пользователей | users_len: {len(body.users)}; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        f'Bulk create пользователей | users_len: {len(body.users)}; sub_plan_id: \033[35m{body.sub_plan_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
         request=request,
     )
 
     users_data = [user.model_dump() for user in body.users]
     created_users = await db.users.bulk_create(users_data)
 
+    assigned_count = 0
+    job_ids = None
+    if body.sub_plan_id is not None and created_users:
+        try:
+            assigned_count, event_ids = await db.users.bulk_assign_plan(
+                [row['id'] for row in created_users],
+                body.sub_plan_id,
+                offer_id=body.offer_id,
+                ttl_days=body.ttl_days,
+                note=body.note,
+            )
+        except LookupError as exc:
+            log_event(
+                f'План или оффер не найден при bulk/add | error: \033[31m{exc}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+                request=request,
+                level='WARNING',
+            )
+            raise HTTPException(status_code=404, detail={'success': False, 'message': str(exc)}) from exc
+        if event_ids:
+            job_ids = await put_to_arq_bg_bulk(arq, event_ids, CoreProtoActions.word_add)
+
     log_event(
-        f'Создано пользователей | created_users_len: {len(created_users)}; admin_id: \033[32m{request.state.admin_id}\033[0m',
+        f'Создано пользователей | created_users_len: {len(created_users)}; assigned_subs: \033[36m{assigned_count}\033[0m; admin_id: \033[32m{request.state.admin_id}\033[0m',
         request=request,
     )
-    return {'success': True, 'message': f'Пользователи созданы!', 'users': created_users}  # noqa: F541
+    return {
+        'success': True,
+        'message': f'Пользователи созданы!',  # noqa: F541
+        'users': created_users,
+        'assigned_subs_count': assigned_count,
+        'arq_job_ids': job_ids,
+    }
+
+
+@router.post('/bulk/assign-plan', response_model=BulkAssignPlanResponse)
+async def bulk_assign_plan(body: BulkAssignPlanSchema, request: Request, db: PgSqlDep, arq: ArqDep, _: JWTCookieDep):
+    """Массовое назначение тарифа выбранным пользователям (F-16)."""
+    try:
+        assigned_count, event_ids = await db.users.bulk_assign_plan(
+            body.user_ids,
+            body.sub_plan_id,
+            offer_id=body.offer_id,
+            ttl_days=body.ttl_days,
+            note=body.note,
+        )
+    except LookupError as exc:
+        log_event(
+            f'План или оффер не найден при bulk/assign-plan | error: \033[31m{exc}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=404, detail={'success': False, 'message': str(exc)}) from exc
+
+    job_ids = None
+    if event_ids:
+        job_ids = await put_to_arq_bg_bulk(arq, event_ids, CoreProtoActions.word_add)
+
+    log_event(
+        f'Массово выданы подписки | sub_plan_id: \033[35m{body.sub_plan_id}\033[0m; assigned: \033[32m{assigned_count}\033[0m; events: \033[33m{len(event_ids)}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+        request=request,
+    )
+    return {
+        'success': True,
+        'message': 'Подписки назначены',
+        'assigned_subs_count': assigned_count,
+        'events_count': len(event_ids),
+        'arq_job_ids': job_ids,
+    }
 
 
 @router.put('/bulk/update', response_model=UsersUpdated)

@@ -5,7 +5,7 @@ from hashlib import sha256
 from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 
-from node_client.api.execute.handlers import _collect_metrics
+from node_client.api.execute.handlers import _collect_metrics, decode_stream, run_shell_with_pgroup_timeout
 from node_client.api.proto_core.write_behind_caching_file import CoreBuffersDep
 from node_client.api.sandbox.script_runner import TemplateScript
 from node_client.config import env
@@ -19,38 +19,33 @@ from node_client.schemas.execute_schema import (
 router = APIRouter(prefix='/node', tags=['Execute'])
 
 
-@router.post('/execute', summary="Выполнить команду на ноде")
+@router.post('/execute', summary="Выполнить команду на ноде", response_model=ExecuteResponseSchema)
 def execute_command(body: ExecuteCommandSchema):
     """
-    Выполняет команду на ноде через subprocess.
-    Timeout: 30 секунд по умолчанию
+    Выполняет команду на ноде в отдельной группе процессов.
+    При превышении timeout убивает всю группу и возвращает HTTP 200 с timed_out=True и накопленным stdout/stderr.
     """
     try:
-        result = subprocess.run(
-            body.command,
-            # Эндпоинт намеренно выполняет shell-команды: админка шлёт только команды из whitelist_commands,
-            # доступ к нод-клиенту — только из приватной сети (OnlyAdminAccessMiddleware)
-            shell=True,  # nosemgrep
-            capture_output=True,
-            text=True,
-            timeout=env.command_timeout,
-        )
+        result = run_shell_with_pgroup_timeout(body.command, env.command_timeout)
         return ExecuteResponseSchema(
             success=result.returncode == 0,
             stdout=result.stdout,
             stderr=result.stderr,
             exit_code=result.returncode,
             command=body.command,
+            timed_out=False,
+            message=None,
         )
     except subprocess.TimeoutExpired as exc:
-        raise HTTPException(
-            status_code=408,
-            detail={
-                "success": False,
-                "message": f"Команда превысила timeout ({env.command_timeout}s)",
-                "command": body.command,
-            },
-        ) from exc
+        return ExecuteResponseSchema(
+            success=False,
+            stdout=decode_stream(exc.stdout),
+            stderr=decode_stream(exc.stderr),
+            exit_code=-1,
+            command=body.command,
+            timed_out=True,
+            message=f"Команда превысила timeout ({env.command_timeout}s)",
+        )
     except Exception as e:
         raise HTTPException(
             status_code=500,

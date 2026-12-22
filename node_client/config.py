@@ -73,6 +73,10 @@ class Settings(BaseSettings):
     startup_retry_delay_s: int = 5
 
     audit_mode: AuditModes = Field(default=AuditModes.lite)
+    backup_dir: str = Field(default=str(TMP_DIR / "node_config_backups"))
+    backup_retention_days: int = Field(default=7, ge=1)
+    backup_cleanup_interval_seconds: int = Field(default=3600, ge=1)
+    backup_max_list: int = Field(default=20, ge=1, le=200)
     model_config = SettingsConfigDict(extra='allow')
 
 

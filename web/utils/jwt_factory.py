@@ -58,11 +58,20 @@ async def issue_token(
     client: TokenPayloadSchema = None,
 ):
     if Constants.token_types[token] == TokenTypes.refresh_token:
+        assert session_id is not None
         rT = add_ttl_limit(payload, token)
         encoded_rT = set_jwt_encode(rT)
         hashed_rT = encryption.hash(encoded_rT)
         await db.auth.make_session(
-            session_id, int(payload['sub']), rT['iat'], rT['exp'], client.user_agent, client.ip, hashed_rT
+            session_id,
+            int(payload['sub']),
+            rT['iat'],
+            rT['exp'],
+            client.user_agent,
+            client.ip,
+            hashed_rT,
+            device_id=client.device_id,
+            device_label=client.device_label,
         )
         return hashed_rT
     elif Constants.token_types[token] == TokenTypes.access_token:
@@ -74,7 +83,9 @@ async def issue_token(
 
 
 async def issue_aT_rT(db: PgSqlDep, token_schema: TokenPayloadSchema):
-    session_id = await db.auth.check_exist_session(token_schema.id, token_schema.user_agent)
+    session_id = await db.auth.check_exist_session(
+        token_schema.id, token_schema.user_agent, device_id=token_schema.device_id
+    )
     if session_id:
         session_id = session_id['session_id']
         log_event('Существующая сессия: user_id: %s; s_id: %s; ip: %s', token_schema.id, session_id, token_schema.ip)
@@ -112,4 +123,21 @@ async def reissue_aT(access_token: dict, refresh_token: str, db: PgSqlDep):
     if db_rT is None:
         log_event(f"refresh_token истёк или подменён | s_id: {s_id}; user_id: {sub}", level="CRITICAL")
     # рефреш_токен ИСТЁК / НЕ СОВПАЛ / ОТОЗВАН
+    return 401
+
+
+async def reissue_aT_by_rt(refresh_token: str | None, db: PgSqlDep):
+    """Перевыпускает access_token по refresh_token, когда браузер удалил истёкшую 15-минутную куку access_token."""
+    if not refresh_token:
+        return 401
+
+    session = await db.auth.get_session_by_rt(refresh_token)
+    if session and secrets.compare_digest(session['refresh_token'], refresh_token):
+        admin_id = int(session['admin_id'])
+        session_id = str(session['session_id'])
+        log_event(f"Выпущен новый access_token по refresh_token | s_id: {session_id}; user_id: {admin_id}")
+        new_access_token = await issue_token({'sub': str(admin_id), 's_id': session_id}, 'access_token')
+        return new_access_token, admin_id, session_id
+
+    log_event("refresh_token истёк или не найден при отсутствии access_token", level="CRITICAL")
     return 401

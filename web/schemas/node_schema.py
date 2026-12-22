@@ -10,6 +10,17 @@ from web.schemas.response_schema import DatabaseRow, MessageResponse
 NODE_TITLE_PATTERN = r'^[\w .-]+$'
 
 
+def _normalize_country_code(v: str | None) -> str | None:
+    if v is None:
+        return None
+    cleaned = v.strip().upper()
+    if not cleaned:
+        return None
+    if len(cleaned) != 2 or not cleaned.isascii() or not cleaned.isalpha():
+        raise ValueError('country_code должен быть двухбуквенным кодом ISO 3166-1 alpha-2 (например DE, FI, NL)')
+    return cleaned
+
+
 class NodeCreateSchema(BaseModel):
     """Схема для создания физической ноды"""
 
@@ -18,11 +29,17 @@ class NodeCreateSchema(BaseModel):
     api_port: int = Field(..., gt=0, le=65535, description="Порт Node Client API")
     title: str = Field(..., min_length=1, max_length=64, pattern=NODE_TITLE_PATTERN, description="Название ноды")
     is_active: bool = Field(default=True, description="Активна ли нода")
+    country_code: str | None = Field(default=None, description="Код страны ISO 3166-1 alpha-2 (DE, FI, NL...)")
 
     @field_validator('ip', 'private_ip', mode='after')
     @classmethod
     def ipvany2str(cls, v):
         return str(v)
+
+    @field_validator('country_code', mode='before')
+    @classmethod
+    def validate_country_code(cls, v):
+        return _normalize_country_code(v)
 
 
 class NodesGetSchema(BaseModel):
@@ -42,6 +59,12 @@ class NodeUpdateSchema(BaseModel):
         None, min_length=1, max_length=64, pattern=NODE_TITLE_PATTERN, description="Название ноды"
     )
     is_active: bool | None = Field(None, description="Активна ли нода")
+    country_code: str | None = Field(None, description="Код страны ISO 3166-1 alpha-2; null или '' очищает поле")
+
+    @field_validator('country_code', mode='before')
+    @classmethod
+    def validate_country_code(cls, v):
+        return _normalize_country_code(v)
 
 
 class GetNodeProtoSchema(BaseModel):
@@ -98,13 +121,35 @@ class PhysicalNode(DatabaseRow):
     api_port: int
     title: str | None
     is_active: bool | None
+    country_code: str | None = None
     created_at: datetime | None
     updated_at: time | None
+
+
+class NodeVnodesSummary(BaseModel):
+    total: int = 0
+    ok: int = 0
+    pending: int = 0
+    failed: int = 0
+    ports: list[int] = Field(default_factory=list)
 
 
 class NodeListItem(PhysicalNode):
     id: int
     binded_vnodes_count: int
+    vnodes_summary: NodeVnodesSummary = Field(default_factory=NodeVnodesSummary)
+
+
+class NodeVitalsResponse(BaseModel):
+    success: bool = True
+    cpu_pct: float
+    ram_pct: float
+    ram_used_mb: int
+    ram_total_mb: int
+    uptime_sec: int
+    load_avg: list[float]
+    online_peers: int
+    vnodes_count: int
 
 
 class NodeDetail(PhysicalNode):

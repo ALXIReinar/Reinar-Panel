@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, Request
 from node_client.api.execute.execute_api import router as execute_router
 from node_client.api.proto_core.write_behind_caching_file import CoreBuffersDep
 from node_client.api.reinit_api import router as reinit_router
+from node_client.api.vitals import router as vitals_router
 from node_client.config import env
 from node_client.utils.logger_config import log_event
 from template_runner import TemplateError
@@ -16,6 +17,7 @@ main_router.include_router(execute_router)
 main_router.include_router(node_config_router)
 main_router.include_router(proto_core_users_router)
 main_router.include_router(reinit_router)
+main_router.include_router(vitals_router)
 
 
 @main_router.get('/node/ping')

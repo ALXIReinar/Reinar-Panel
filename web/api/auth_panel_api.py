@@ -1,20 +1,22 @@
-from fastapi import APIRouter, Response, Request, HTTPException  # noqa: I001
+from uuid import uuid4
+
+from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.responses import JSONResponse
 
-from web.schemas.response_schema import MessageResponse
-from web.data.postgres import PgSqlDep
 from web.config_dir.config import encryption
-from web.schemas.cookie_settings_schema import AccToken, RtToken, JWTCookieDep
+from web.data.postgres import PgSqlDep
 from web.schemas.admins_schema import (
     AdminLogInSchema,
     AdminProfileResponseSchema,
     AdminSeancesResponseSchema,
     TokenPayloadSchema,
+    parse_device_label,
 )
+from web.schemas.cookie_settings_schema import AccToken, DeviceIdCookie, JWTCookieDep, RtToken
+from web.schemas.response_schema import MessageResponse
 from web.utils.anything import hide_log_param
 from web.utils.jwt_factory import issue_aT_rT
 from web.utils.logger_config import log_event
-
 
 router = APIRouter(tags=['admins👤'])
 
@@ -24,10 +26,15 @@ async def log_in(creds: AdminLogInSchema, db: PgSqlDep, request: Request):
     db_user = await db.admins.select_admin(creds.login)
 
     if db_user and encryption.verify(creds.passw, db_user['passw']):
+        raw_device_id = (request.cookies.get('device_id') or '').strip()
+        device_id = raw_device_id if 8 <= len(raw_device_id) <= 64 else str(uuid4())
+        user_agent = request.headers.get('user-agent') or ''
         token_schema = TokenPayloadSchema(
             id=db_user['id'],
-            user_agent=request.headers.get('user-agent'),
+            user_agent=user_agent,
             ip=request.state.client_ip,
+            device_id=device_id,
+            device_label=parse_device_label(user_agent),
         )
         access_token, refresh_token = await issue_aT_rT(db, token_schema)
 
@@ -37,6 +44,7 @@ async def log_in(creds: AdminLogInSchema, db: PgSqlDep, request: Request):
         "Ставим куки"
         json_response.set_cookie('access_token', access_token, **AccToken().model_dump())
         json_response.set_cookie('refresh_token', refresh_token, **RtToken().model_dump())
+        json_response.set_cookie('device_id', device_id, **DeviceIdCookie().model_dump())
         return json_response
 
     log_event(f"Пользователь с email: {hide_log_param(creds.login)} Не смог войти", request=request, level='WARNING')

@@ -14,7 +14,7 @@ class AccToken(BaseModel):
     httponly: bool = True
     secure: bool = True if env.app_mode == AppMode.PROD else False
     samesite: str = 'lax'
-    max_age: int = 900  # 15 минут
+    max_age: int = 900  # 15 минут; при удалении истёкшей куки браузером middleware перевыпустит aT по rT
 
 
 class RtToken(BaseModel):
@@ -22,6 +22,13 @@ class RtToken(BaseModel):
     secure: bool = True if env.app_mode == AppMode.PROD else False
     samesite: str = 'lax'
     max_age: int = 15_552_000  # 180 дней
+
+
+class DeviceIdCookie(BaseModel):
+    httponly: bool = True
+    secure: bool = True if env.app_mode == AppMode.PROD else False
+    samesite: str = 'lax'
+    max_age: int = 31_536_000  # 365 дней — стабильный идентификатор устройства независимо от ротации токенов
 
 
 def check_at_factor(request: Request, response: Response):

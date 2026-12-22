@@ -36,12 +36,29 @@ class AuthQueries:
     def __init__(self, conn: Connection):
         self.conn = conn
 
-    async def make_session(self, session_id: str, admin_id: int, iat, exp, user_agent: str, ip: str, hashed_rT: str):
+    async def make_session(
+        self,
+        session_id: str,
+        admin_id: int,
+        iat,
+        exp,
+        user_agent: str,
+        ip: str,
+        hashed_rT: str,
+        device_id: str | None = None,
+        device_label: str | None = None,
+    ):
         query = '''
-        INSERT INTO sessions_admins (session_id, admin_id, iat, exp, refresh_token, user_agent, ip) VALUES($1,$2,$3,$4,$5,$6,$7)
-        ON CONFLICT (session_id) DO UPDATE SET iat = $3, exp = $4, refresh_token = $5, user_agent = $6, ip = $7
+        INSERT INTO sessions_admins (session_id, admin_id, iat, exp, refresh_token, user_agent, ip, device_id, device_label)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        ON CONFLICT (session_id) DO UPDATE
+        SET iat = $3, exp = $4, refresh_token = $5, user_agent = $6, ip = $7,
+            device_id = COALESCE($8, sessions_admins.device_id),
+            device_label = COALESCE($9, sessions_admins.device_label)
         '''
-        await self.conn.execute(query, session_id, admin_id, iat, exp, hashed_rT, user_agent, ip)
+        await self.conn.execute(
+            query, session_id, admin_id, iat, exp, hashed_rT, user_agent, ip, device_id, device_label
+        )
 
     async def get_actual_rt(self, admin_id: int, session_id: str):
         query = '''
@@ -51,19 +68,39 @@ class AuthQueries:
         res = await self.conn.fetchrow(query, admin_id, session_id)
         return res
 
+    async def get_session_by_rt(self, refresh_token: str):
+        """Найти активный сеанс по уникальному refresh_token (когда кука access_token удалена браузером)."""
+        query = '''
+        SELECT session_id, admin_id, refresh_token
+        FROM sessions_admins
+        WHERE refresh_token = $1 AND "exp" > now()
+        '''
+        return await self.conn.fetchrow(query, refresh_token)
+
     async def all_seances_user(self, admin_id: int, session_id: str):
-        query = """SELECT session_id, user_agent, ip, iat, exp, session_id = $2 AS is_current
-                   FROM sessions_admins WHERE admin_id = $1 AND exp > now()
-                   ORDER BY is_current DESC, iat DESC, session_id"""
+        query = """
+        SELECT session_id, user_agent, ip, iat, exp, session_id = $2 AS is_current, device_id, device_label
+        FROM sessions_admins WHERE admin_id = $1 AND exp > now()
+        ORDER BY is_current DESC, iat DESC, session_id
+        """
         res = await self.conn.fetch(query, admin_id, session_id)
         return res
 
-    async def check_exist_session(self, admin_id: int, user_agent: str):
+    async def check_exist_session(self, admin_id: int, user_agent: str, device_id: str | None = None):
+        if device_id:
+            query = '''
+            SELECT session_id FROM sessions_admins
+            WHERE admin_id = $1 AND device_id = $2
+            ORDER BY iat DESC
+            LIMIT 1
+            '''
+            res = await self.conn.fetchrow(query, admin_id, device_id)
+            if res:
+                return res
         query = '''
         SELECT session_id FROM sessions_admins WHERE admin_id = $1 AND user_agent = $2
         '''
-        res = await self.conn.fetchrow(query, admin_id, user_agent)
-        return res
+        return await self.conn.fetchrow(query, admin_id, user_agent)
 
     async def is_session_active(self, admin_id: int, session_id: str) -> bool:
         """Проверить, что сеанс владельца JWT ещё действует."""

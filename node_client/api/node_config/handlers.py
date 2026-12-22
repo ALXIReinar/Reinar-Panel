@@ -1,49 +1,58 @@
 import asyncio
 import shutil
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi import HTTPException
 from starlette.requests import Request
 
-from node_client.config import TMP_DIR
-from node_client.schemas.node_config_schema import ConfigReadSchema, ConfigWriteSchema
+from node_client.config import env
+from node_client.schemas.node_config_schema import (
+    ConfigBackupReadRequestSchema,
+    ConfigBackupsRequestSchema,
+    ConfigReadSchema,
+    ConfigRollbackRequestSchema,
+    ConfigWriteSchema,
+)
 from node_client.utils.logger_config import log_event
-
-BACKUP_DIR = Path(TMP_DIR) / "node_config_backups"
-BACKUP_RETENTION_DAYS = 7
-CLEANUP_INTERVAL_SECONDS = 3600  # Очистка раз в час
 
 _last_cleanup_time = 0
 
 
-async def create_backup(filepath: str) -> str:
+def _backup_dir() -> Path:
+    return Path(env.backup_dir)
+
+
+async def create_backup(filepath: str, node_proto_id: int | None = None) -> str:
     """
     Создаёт резервную копию файла конфигурации.
 
     Args:
         filepath: Путь к файлу конфигурации
+        node_proto_id: Опциональный ID виртуальной ноды для исключения коллизий имён
 
     Returns:
         Путь к созданному бэкапу (или пустая строка, если файл не существует)
     """
-    backup = await asyncio.to_thread(_copy_backup, filepath)
+    backup = await asyncio.to_thread(_copy_backup, filepath, node_proto_id)
     if backup:
         await cleanup_old_backups_throttled()
     return backup
 
 
-def _copy_backup(filepath: str) -> str:
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+def _copy_backup(filepath: str, node_proto_id: int | None = None) -> str:
+    backup_dir = _backup_dir()
+    backup_dir.mkdir(parents=True, exist_ok=True)
 
     source_path = Path(filepath)
     if not source_path.exists():
         return ""
 
-    # Формируем имя бэкапа: original_name_timestamp.backup
-    timestamp = int(time.time())
-    backup_name = f"{source_path.name}_{timestamp}.backup"
-    backup_path = BACKUP_DIR / backup_name
+    timestamp_ms = int(time.time() * 1000)
+    prefix = f"np{node_proto_id}_" if node_proto_id is not None else ""
+    backup_name = f"{prefix}{source_path.name}_{timestamp_ms}.backup"
+    backup_path = backup_dir / backup_name
 
     # Копируем файл с сохранением метаданных
     shutil.copy2(filepath, backup_path)
@@ -51,12 +60,65 @@ def _copy_backup(filepath: str) -> str:
     return str(backup_path)
 
 
+def _allowed_backup_prefixes(filepath: str, node_proto_id: int) -> tuple[str, str]:
+    base_name = Path(filepath).name
+    return (f"np{node_proto_id}_{base_name}_", f"{base_name}_")
+
+
+def _list_backups_sync(filepath: str, node_proto_id: int) -> list[dict]:
+    backup_dir = _backup_dir()
+    if not backup_dir.exists():
+        return []
+    prefixes = _allowed_backup_prefixes(filepath, node_proto_id)
+    candidates = [
+        p for p in backup_dir.iterdir() if p.is_file() and p.name.endswith(".backup") and p.name.startswith(prefixes)
+    ]
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+
+    items: list[dict] = []
+    for backup_file in candidates[: env.backup_max_list]:
+        try:
+            st = backup_file.stat()
+            items.append(
+                {
+                    'version_id': backup_file.name,
+                    'filename': backup_file.name,
+                    'created_at': datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat(),
+                    'size_bytes': int(st.st_size),
+                }
+            )
+        except Exception as exc:
+            log_event(f"Ошибка чтения метаданных бэкапа {backup_file.name}: {exc}", level='WARNING')
+    return items
+
+
+async def list_backups(filepath: str, node_proto_id: int) -> list[dict]:
+    """Возвращает список метаданных доступных бэкапов конфига (diff строится на фронте)."""
+    return await asyncio.to_thread(_list_backups_sync, filepath, node_proto_id)
+
+
+def resolve_backup_path(filepath: str, node_proto_id: int, version_id: str) -> Path | None:
+    """Безопасно проверяет и возвращает путь к выбранному бэкапу внутри backup_dir."""
+    if not version_id or Path(version_id).name != version_id or not version_id.endswith(".backup"):
+        return None
+    if not version_id.startswith(_allowed_backup_prefixes(filepath, node_proto_id)):
+        return None
+    backup_dir = _backup_dir()
+    if not backup_dir.exists():
+        return None
+    backup_root = backup_dir.resolve()
+    candidate = (backup_dir / version_id).resolve()
+    if candidate.parent != backup_root or not candidate.is_file():
+        return None
+    return candidate
+
+
 async def cleanup_old_backups_throttled():
-    """Очистка с throttling - не чаще раза в час."""
+    """Очистка с throttling - не чаще раза в backup_cleanup_interval_seconds."""
     global _last_cleanup_time
 
     current_time = time.time()
-    if current_time - _last_cleanup_time < CLEANUP_INTERVAL_SECONDS:
+    if current_time - _last_cleanup_time < env.backup_cleanup_interval_seconds:
         return
 
     _last_cleanup_time = current_time
@@ -64,18 +126,19 @@ async def cleanup_old_backups_throttled():
 
 
 async def cleanup_old_backups():
-    """Удаляет бэкапы старше BACKUP_RETENTION_DAYS дней."""
+    """Удаляет бэкапы старше backup_retention_days дней."""
     await asyncio.to_thread(_cleanup_old_backups)
 
 
 def _cleanup_old_backups():
-    if not BACKUP_DIR.exists():
+    backup_dir = _backup_dir()
+    if not backup_dir.exists():
         return
 
-    cutoff_time = time.time() - (BACKUP_RETENTION_DAYS * 86400)
+    cutoff_time = time.time() - (env.backup_retention_days * 86400)
     deleted_count = 0
 
-    for backup_file in BACKUP_DIR.glob("*.backup"):
+    for backup_file in backup_dir.glob("*.backup"):
         try:
             if backup_file.stat().st_mtime < cutoff_time:
                 backup_file.unlink()
@@ -87,7 +150,15 @@ def _cleanup_old_backups():
         log_event(f"Удалено старых бэкапов: {deleted_count}", level='INFO')
 
 
-def node_config_path(body: ConfigReadSchema | ConfigWriteSchema, meta: dict, request: Request) -> Path:
+def node_config_path(
+    body: ConfigReadSchema
+    | ConfigWriteSchema
+    | ConfigBackupsRequestSchema
+    | ConfigBackupReadRequestSchema
+    | ConfigRollbackRequestSchema,
+    meta: dict,
+    request: Request,
+) -> Path:
     filepath = meta['filepath']
     if body.path != filepath:
         log_event(

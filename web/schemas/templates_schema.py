@@ -10,6 +10,10 @@ class GetTmpSchema(BaseModel):
     last_id: int | None = None
     sort_by: Literal['asc', 'desc'] = 'desc'
     limit: int = Field(default=20, gt=0, le=100)
+    search: str | None = Field(default=None, description='Поиск по title с поддержкой wildcard *')
+    core_id: int | None = Field(default=None, ge=1, le=32767, description='Фильтр по ID VPN-ядра')
+    status: int | None = Field(default=None, ge=1, le=2, description='1 — системный, 2 — пользовательский')
+    is_accepted: bool | None = Field(default=None, description='Фильтр по принятым шаблонам')
 
 
 GetTmpSchema = Annotated[GetTmpSchema, Depends()]
@@ -17,6 +21,7 @@ GetTmpSchema = Annotated[GetTmpSchema, Depends()]
 
 class AddTmpSchema(BaseModel):
     title: str = Field(..., min_length=1, max_length=32, description='Имя шаблона')
+    core_id: int = Field(..., ge=1, le=32767, description='ID VPN-ядра из справочника nodes_cores')
 
 
 class CommandUpdateItemSchema(BaseModel):
@@ -40,6 +45,7 @@ class ProbeDataSchema(BaseModel):
 class UpdateTmpSchema(BaseModel):
     description: str | None = None
     title: str | None = Field(None, min_length=1, max_length=32, description='Имя шаблона')
+    core_id: int | None = Field(None, ge=1, le=32767, description='ID VPN-ядра из справочника nodes_cores')
     url_tmp: str | None = Field(
         None, min_length=1, description='Маркеры {{ключ}} берутся из конфига, аргументы {имя} задаёт скрипт выдачи'
     )
@@ -125,6 +131,8 @@ class TemplateListItem(DatabaseRow):
     is_accepted: bool | None
     proto_python_lib: str | None
     check_status: str | None
+    core_id: int
+    core_title: str
 
 
 class TemplateCommands(BaseModel):
@@ -158,6 +166,16 @@ class TemplateDetail(TemplateListItem):
     user_injectors: list[TemplateInjector]
 
 
+class TemplateWarning(BaseModel):
+    field: str
+    token: str
+    message: str
+
+
+class TemplateUpdated(MessageResponse):
+    warnings: list[TemplateWarning] = Field(default_factory=list)
+
+
 class TemplateCreated(MessageResponse):
     template_id: int
 
@@ -165,6 +183,8 @@ class TemplateCreated(MessageResponse):
 class TemplatesResponseSchema(BaseModel):
     success: bool
     templates: list[TemplateListItem]
+    total: int
+    counts_by_core: dict[int, int] = Field(default_factory=dict)
 
 
 class TemplateResponseSchema(BaseModel):

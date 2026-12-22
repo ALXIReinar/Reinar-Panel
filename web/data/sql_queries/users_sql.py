@@ -1,11 +1,12 @@
-from datetime import datetime  # noqa: I001
+from datetime import UTC, datetime, timedelta  # noqa: I001
 from typing import Literal
+from uuid import uuid4
 from asyncpg import Connection, UniqueViolationError
-import secrets  # noqa: F401
+import secrets
 import base64  # noqa: F401
 
 from web.schemas.user_schema import UserSubUpdItem, UserSubAddItem
-from web.utils.anything import CoreProtoActions, VnodeRegStatuses
+from web.utils.anything import CoreProtoActions, VnodeRegStatuses, wildcard_to_ilike
 from web.config_dir.config import env  # noqa: F401
 from web.utils.logger_config import log_event
 
@@ -159,6 +160,111 @@ class UsersQueries:
         row = await self.conn.fetchrow(query, user_ids, CoreProtoActions.delete, VnodeRegStatuses.success)
         return row['deleted_users'], list(row['event_ids'])
 
+    async def bulk_assign_plan(
+        self,
+        user_ids: list[int],
+        sub_plan_id: int,
+        *,
+        offer_id: int | None = None,
+        ttl_days: int | None = None,
+        note: str | None = None,
+    ) -> tuple[int, list[int]]:
+        """Массово выдаёт тариф пользователям и пишет события добавления в sub_nodes_outbox."""
+        if not user_ids:
+            return 0, []
+
+        async with self.conn.transaction():
+            plan_exists = await self.conn.fetchval(
+                "SELECT id FROM sub_plans WHERE id = $1 AND NOT is_deleted FOR SHARE", sub_plan_id
+            )
+            if not plan_exists:
+                raise LookupError(f"Тарифный план не найден или архивирован: {sub_plan_id}")
+
+            traffic_limit_day = None
+            used_mb_limit = None
+            infinite_traffic = True
+            infinite_expire = True
+            effective_ttl = ttl_days
+
+            if offer_id is not None:
+                offer = await self.conn.fetchrow(
+                    """
+                    SELECT ttl_days, traffic_limit_day_mb, traffic_limit_mb, infinite_traffic, infinite_expire
+                    FROM sub_plan_offers
+                    WHERE id = $1 AND sub_plan_id = $2
+                    """,
+                    offer_id,
+                    sub_plan_id,
+                )
+                if not offer:
+                    raise LookupError(f"Предложение {offer_id} не найдено в тарифе {sub_plan_id}")
+                traffic_limit_day = offer['traffic_limit_day_mb']
+                used_mb_limit = offer['traffic_limit_mb']
+                infinite_traffic = bool(offer['infinite_traffic'])
+                infinite_expire = bool(offer['infinite_expire'])
+                if effective_ttl is None:
+                    effective_ttl = offer['ttl_days']
+
+            if ttl_days is not None:
+                infinite_expire = False
+
+            expire_date = (
+                None if infinite_expire or effective_ttl is None else datetime.now(UTC) + timedelta(days=effective_ttl)
+            )
+
+            valid_user_ids = [
+                row['id']
+                for row in await self.conn.fetch(
+                    "SELECT id FROM users WHERE id = ANY($1::bigint[]) AND NOT is_deleted", user_ids
+                )
+            ]
+            if not valid_user_ids:
+                return 0, []
+
+            uuids = [str(uuid4()) for _ in valid_user_ids]
+            b64_ids = [secrets.token_urlsafe(24) for _ in valid_user_ids]
+
+            query = """
+            WITH inserted AS (
+                INSERT INTO user_subs (
+                    user_id, sub_plan_id, is_active, is_limited, expire_date,
+                    traffic_used_day_mb, infinite_traffic, uuid, b64_id, infinite_expire,
+                    traffic_limit_day, used_mb, used_mb_limit, note
+                )
+                SELECT t.uid, $4, true, false, $5, 0, $6, t.u_uuid, t.u_b64, $7, $8, 0, $9, $10
+                FROM UNNEST($1::bigint[], $2::varchar[], $3::varchar[]) AS t(uid, u_uuid, u_b64)
+                ON CONFLICT (user_id, sub_plan_id) DO NOTHING
+                RETURNING id AS user_sub_id, uuid, sub_plan_id
+            ),
+            events AS (
+                INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, operation, node_proto_id)
+                SELECT i.uuid, i.user_sub_id, $11, np.id
+                FROM inserted i
+                JOIN vnodes_sub_plans vsp ON vsp.sub_plan_id = i.sub_plan_id
+                JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.reg_status = $12
+                JOIN nodes n ON n.id = np.node_id AND n.is_active = true
+                RETURNING id AS event_id
+            )
+            SELECT (SELECT COUNT(*)::int FROM inserted) AS assigned_count,
+                   COALESCE((SELECT array_agg(event_id) FROM events), '{}') AS event_ids
+            """
+            row = await self.conn.fetchrow(
+                query,
+                valid_user_ids,
+                uuids,
+                b64_ids,
+                sub_plan_id,
+                expire_date,
+                infinite_traffic,
+                infinite_expire,
+                traffic_limit_day,
+                used_mb_limit,
+                note,
+                CoreProtoActions.add,
+                VnodeRegStatuses.success,
+            )
+            return int(row['assigned_count']), list(row['event_ids'])
+
     async def all(
         self,
         last_id: int | None,
@@ -169,15 +275,47 @@ class UsersQueries:
         sub_plan_id: int | None,
         is_active: bool | None,
         is_limited: bool | None,
+        order_by: Literal['id', 'traffic', 'expire_date', 'registered_at'] = 'id',
+        offset: int = 0,
     ):
-        """Страница пользователей и число совпадений до применения курсора."""
-        # Курсор для пагинации
+        """Страница пользователей с серверной сортировкой, wildcard-поиском и общим числом совпадений."""
         direction, comparison = ('ASC', '>') if sort_by == 'asc' else ('DESC', '<')
+        search_like = wildcard_to_ilike(search.strip()) if search and search.strip() else None
+
+        order_expr_map = {
+            'id': f'm.id {direction}',
+            'traffic': f'm.sort_traffic {direction}, m.id {direction}',
+            'expire_date': f'm.sort_expire {direction} NULLS LAST, m.id {direction}',
+            'registered_at': f'm.sort_registered {direction} NULLS LAST, m.id {direction}',
+        }
+        order_clause = order_expr_map[order_by]
+        params: list[object] = [search_like, online_status, sub_plan_id, is_active, is_limited]
+        next_idx = 6
+        cursor_filter = ''
+        if order_by == 'id':
+            cursor_filter = f'WHERE ${next_idx}::bigint IS NULL OR m.id {comparison} ${next_idx}'
+            params.append(last_id)
+            next_idx += 1
+
+        limit_idx = next_idx
+        params.append(limit)
+        next_idx += 1
+
+        offset_clause = ''
+        if order_by != 'id' or last_id is None:
+            offset_clause = f'OFFSET ${next_idx}'
+            params.append(offset)
+            next_idx += 1
+
         query = f'''
         WITH matched AS (
-            SELECT u.id FROM users u
+            SELECT u.id,
+                   u.registered_at AS sort_registered,
+                   COALESCE((SELECT SUM(s.used_mb) FROM user_subs s WHERE s.user_id = u.id), 0) AS sort_traffic,
+                   (SELECT MAX(s.expire_date) FROM user_subs s WHERE s.user_id = u.id AND s.is_active) AS sort_expire
+            FROM users u
             WHERE NOT u.is_deleted
-              AND ($1::text IS NULL OR strpos(lower(u.tg_username), lower($1)) > 0 OR strpos(u.tg_id::text, $1) > 0)
+              AND ($1::text IS NULL OR u.tg_username ILIKE $1 ESCAPE '\\' OR COALESCE(u.tg_id::text, '') ILIKE $1 ESCAPE '\\')
               AND ($2::int IS NULL OR u.online_status = $2)
               AND (($3::int IS NULL AND $4::boolean IS NULL AND $5::boolean IS NULL) OR EXISTS (
                   SELECT 1 FROM user_subs s WHERE s.user_id = u.id
@@ -186,10 +324,13 @@ class UsersQueries:
                     AND ($5 IS NULL OR s.is_limited = $5)
               ))
         ), page AS (
-            SELECT id FROM matched WHERE $6::bigint IS NULL OR id {comparison} $6
-            ORDER BY id {direction} LIMIT $7
+            SELECT m.id, ROW_NUMBER() OVER (ORDER BY {order_clause}) AS rn
+            FROM matched m
+            {cursor_filter}
+            ORDER BY {order_clause}
+            LIMIT ${limit_idx} {offset_clause}
         ), user_subscriptions AS (
-            SELECT 
+            SELECT
                 us.user_id,
                 json_agg(
                     json_build_object(
@@ -201,7 +342,8 @@ class UsersQueries:
                         'traffic_used_total', us.used_mb,
                         'traffic_used_today', us.traffic_used_day_mb,
                         'infinite_traffic', us.infinite_traffic,
-                        'infinite_expire', us.infinite_expire
+                        'infinite_expire', us.infinite_expire,
+                        'note', us.note
                     ) ORDER BY us.is_active DESC, us.id DESC
                 ) AS subscriptions
             FROM user_subs us
@@ -215,9 +357,9 @@ class UsersQueries:
         LEFT JOIN page ON true
         LEFT JOIN users u ON u.id = page.id
         LEFT JOIN user_subscriptions subs ON subs.user_id = u.id
-        ORDER BY u.id {direction}
-        '''  # noqa: W291
-        rows = await self.conn.fetch(query, search, online_status, sub_plan_id, is_active, is_limited, last_id, limit)
+        ORDER BY page.rn ASC NULLS LAST
+        '''
+        rows = await self.conn.fetch(query, *params)
         return rows[0]['total'], [row for row in rows if row['user_id'] is not None]
 
     async def get_by_id(self, user_id: int):
@@ -229,7 +371,7 @@ class UsersQueries:
         SELECT us.id AS user_sub_id, us.order_id, us.b64_id, us.uuid, us.traffic_used_day_mb, us.traffic_limit_day AS traffic_limit_day, 
                us.used_mb AS traffic_used_mb, us.used_mb_limit AS traffic_limit_mb,
                us.infinite_traffic, us.expire_date, us.infinite_expire, us.is_active, us.is_limited, po.timestamp AS sub_bought_at,
-               us.sub_plan_id, sp.title AS sub_plan_title, sp.is_active AS sub_plan_active
+               us.sub_plan_id, sp.title AS sub_plan_title, sp.is_active AS sub_plan_active, us.note
         FROM user_subs us
         JOIN sub_plans sp ON sp.id = us.sub_plan_id
         LEFT JOIN pay_orders po ON po.id = us.order_id
@@ -341,19 +483,19 @@ class UsersQueries:
         INSERT INTO user_subs (
             order_id, user_id, sub_plan_id, is_active, is_limited, expire_date,
             traffic_used_day_mb, infinite_traffic, uuid, b64_id, infinite_expire,
-            traffic_limit_day, used_mb, used_mb_limit
+            traffic_limit_day, used_mb, used_mb_limit, note
         ) 
-        SELECT order_id, $16 AS user_id, sub_plan_id, is_active, is_limited, expire_date,
+        SELECT order_id, $17 AS user_id, sub_plan_id, is_active, is_limited, expire_date,
             traffic_used_day_mb, infinite_traffic, uuid, b64_id, infinite_expire,
-            traffic_limit_day, used_mb, used_mb_limit
+            traffic_limit_day, used_mb, used_mb_limit, note
         FROM UNNEST(
             $3::bigint[], $4::integer[], $5::boolean[], $6::boolean[], $7::timestamptz[],
             $8::bigint[], $9::boolean[], $10::varchar[], $11::varchar[], $12::boolean[],
-            $13::bigint[], $14::bigint[], $15::bigint[]
+            $13::bigint[], $14::bigint[], $15::bigint[], $16::varchar[]
         ) AS t(
             order_id, sub_plan_id, is_active, is_limited, expire_date,
             traffic_used_day_mb, infinite_traffic, b64_id, uuid, infinite_expire,
-            traffic_limit_day, used_mb, used_mb_limit
+            traffic_limit_day, used_mb, used_mb_limit, note
         )
         ON CONFLICT DO NOTHING
         '''  # noqa: W291
@@ -429,6 +571,11 @@ class UsersQueries:
                         params.append(item.order_id)
                         param_idx += 1
 
+                    if 'note' in item.model_fields_set:
+                        updates.append(f'note = ${param_idx}')
+                        params.append(item.note)
+                        param_idx += 1
+
                     upd_query = f'''
                     UPDATE user_subs SET {', '.join(updates)}
                     WHERE user_id = $1 AND id = $2
@@ -469,6 +616,7 @@ class UsersQueries:
                     traf_ld_mb,
                     traf_u_mb,
                     traf_l_mb,
+                    notes,
                 ) = zip(
                     *[
                         (
@@ -485,6 +633,7 @@ class UsersQueries:
                             item.traffic_limit_day_mb,
                             item.traffic_used_mb,
                             item.traffic_limit_mb,
+                            item.note,
                         )
                         for item in add_subs
                     ]
@@ -506,6 +655,7 @@ class UsersQueries:
                     traf_ld_mb,
                     traf_u_mb,
                     traf_l_mb,
+                    notes,
                     user_id,
                 )
                 # Извлекаем user_sub_id из JSON поля 'users' (массив пользователей на нодах)

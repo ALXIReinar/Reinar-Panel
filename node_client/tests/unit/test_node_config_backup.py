@@ -10,7 +10,7 @@ from node_client.api.node_config import handlers
 
 @pytest.mark.asyncio
 async def test_backup_and_cleanup_off_event_loop(tmp_path, monkeypatch):
-    monkeypatch.setattr(handlers, "BACKUP_DIR", tmp_path)
+    monkeypatch.setattr(handlers.env, "backup_dir", str(tmp_path))
     monkeypatch.setattr(handlers, "_last_cleanup_time", 0)
     source = tmp_path / "config.json"
     source.write_bytes(b"{}")
