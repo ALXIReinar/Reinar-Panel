@@ -1,10 +1,35 @@
 import ctypes
 import errno
+import resource
 
 _ALLOW = 0x7FFF0000
 _ERRNO = 0x00050000
 _MASKED_EQ = 7
 _CLONE_THREAD = 0x00010000
+
+# RLIMIT_AS ограничивает виртуальное адресное пространство (учитывает стеки потоков и арены grpc/glibc).
+DEFAULT_MEMORY_BYTES = 2 * 1024 * 1024 * 1024
+DEFAULT_MAX_OPEN_FILES = 256
+DEFAULT_CPU_SECONDS = 60
+
+
+def _set_rlimit(limit_name: int, limit_value: int) -> None:
+    """Устанавливает мягкий и жёсткий лимит ресурса, не превышая текущий жёсткий предел."""
+    _, cur_hard = resource.getrlimit(limit_name)
+    effective = limit_value if cur_hard == resource.RLIM_INFINITY else min(limit_value, cur_hard)
+    resource.setrlimit(limit_name, (effective, effective))
+
+
+def apply_resource_limits(
+    *,
+    memory_bytes: int = DEFAULT_MEMORY_BYTES,
+    max_open_files: int = DEFAULT_MAX_OPEN_FILES,
+    cpu_seconds: int = DEFAULT_CPU_SECONDS,
+) -> None:
+    """Ограничивает память, число файловых дескрипторов и CPU-время процесса-воркера."""
+    _set_rlimit(resource.RLIMIT_AS, memory_bytes)
+    _set_rlimit(resource.RLIMIT_NOFILE, max_open_files)
+    _set_rlimit(resource.RLIMIT_CPU, cpu_seconds)
 
 
 class _Argument(ctypes.Structure):

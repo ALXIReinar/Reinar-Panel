@@ -46,3 +46,40 @@ roles:
     - xtlsapi
     - google
     - time
+
+# Декларативные ограничения подмодулей и атрибутов конкретных пакетов.
+# Для пакетов без записи здесь: точечный путь в libs (a.b.c) разрешает только a.b.c,
+# а корневой пакет без точки разрешает его публичные подмодули (без сегментов на '_').
+module_restrictions:
+  asyncio:
+    allowed_submodules: []
+    allowed_attrs:
+      - to_thread
+      - sleep
+      - gather
+      - wait_for
+      - timeout
+      - Lock
+      - Event
+      - Semaphore
+      - Queue
+      - TimeoutError
+      - CancelledError
+  urllib:
+    allowed_submodules:
+      - urllib.parse
+  yaml:
+    allowed_submodules: []
+    blocked_attrs:
+      - load
+      - load_all
+      - unsafe_load
+      - unsafe_load_all
+      - full_load
+      - full_load_all
+      - Loader
+      - UnsafeLoader
+      - FullLoader
+      - CLoader
+      - CUnsafeLoader
+      - CFullLoader
