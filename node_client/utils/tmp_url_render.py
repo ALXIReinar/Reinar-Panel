@@ -16,6 +16,7 @@ def generate_link_from_json(tmp_link: str, node_config_json: dict):
 
     "делаем все элементы плоскими"
     flat_config = flatten(node_config_json, separator='___')
+    flat_config = {k: ('' if v is None else v) for k, v in flat_config.items()}
 
     "Рендерим двойные плейсхолдеры '{{v___0___item}}' "
     return True, render_link(tmp_link, flat_config)

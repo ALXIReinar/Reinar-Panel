@@ -92,14 +92,14 @@ async def test_execute_command_with_stderr(client):
     """Проверка захвата stderr при ошибке команды"""
     response = await client.post(
         "/api/v1/server/node/execute",
-        json={"command": """sh -c 'echo "Test Error Message" >&2; exit 1'"""},
+        json={"command": "ls /nonexistent_reinar_path_xyz_12345"},
     )
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is False
-    assert data["exit_code"] == 1
+    assert data["exit_code"] != 0
     assert data["stdout"] == ""
-    assert data["stderr"].strip() == "Test Error Message"
+    assert len(data["stderr"].strip()) > 0
 
 
 # ========== Группа 2: Ошибки выполнения ==========
@@ -109,7 +109,7 @@ async def test_execute_command_with_stderr(client):
 async def test_execute_command_non_zero_exit(client):
     """Команда с ненулевым exit code возвращает success=False"""
     # Команда которая гарантированно провалится (exit code 1)
-    response = await client.post("/api/v1/server/node/execute", json={"command": "exit 1"})
+    response = await client.post("/api/v1/server/node/execute", json={"command": "false"})
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is False
@@ -207,13 +207,20 @@ async def test_execute_empty_stdout(client):
 
 @pytest.mark.asyncio
 async def test_execute_command_with_special_characters(client):
-    """Команда со специальными символами"""
-    response = await client.post("/api/v1/server/node/execute", json={"command": "echo Hello@World#Test$"})
+    """Команда со специальными безопасными символами (@, #, -) выполняется без shell"""
+    response = await client.post("/api/v1/server/node/execute", json={"command": "echo Hello@World#Test-1"})
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is True
-    # Некоторые символы могут быть интерпретированы shell, проверяем что команда выполнилась
     assert data["exit_code"] == 0
+    assert "Hello@World#Test-1" in data["stdout"]
+
+
+@pytest.mark.asyncio
+async def test_execute_command_rejects_shell_metacharacters(client):
+    """Опасные метасимволы shell отклоняются валидацией Pydantic с 422"""
+    response = await client.post("/api/v1/server/node/execute", json={"command": "echo hi; whoami"})
+    assert response.status_code == 422
 
 
 @pytest.mark.asyncio

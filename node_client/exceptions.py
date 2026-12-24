@@ -19,3 +19,21 @@ class NodeNotRegisteredError(Exception):
     def __init__(self, node_proto_id: int):
         self.node_proto_id = node_proto_id
         super().__init__(f"Виртуальная нода {node_proto_id} не зарегистрирована в нод-клиенте")
+
+
+class NodeStateCorruptedError(RuntimeError):
+    """Состояние виртуальной ноды (.state.json) повреждено; мутации заблокированы во избежание потери пользователей."""
+
+    def __init__(self, node_proto_id: int, reason: str = "повреждён файл состояния .state.json"):
+        self.node_proto_id = node_proto_id
+        self.reason = reason
+        super().__init__(f"Виртуальная нода {node_proto_id}: {reason}")
+
+
+class NodeAuditError(ValueError):
+    """Ошибка строгого аудита виртуальной ноды при регистрации или реинициализации."""
+
+    def __init__(self, node_proto_id: int, reason: str):
+        self.node_proto_id = node_proto_id
+        self.reason = reason
+        super().__init__(reason)

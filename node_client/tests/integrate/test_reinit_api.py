@@ -122,3 +122,63 @@ async def test_reinit_requests_admin_once(client_with_real_buffer, fast_buffer, 
 
     assert resp.status_code == 200
     fetch.assert_awaited_once_with(client_with_real_buffer.app.state.admin_aiohttp, node_proto_ids=[1], retries=1)
+
+
+@pytest.mark.asyncio
+async def test_reinit_strict_audit_failure_rolls_back_new_node_unloads_missing_and_returns_json_422(
+    client_with_real_buffer, fast_buffer, tmp_path, monkeypatch
+):
+    """#16: падение strict-аудита при reinit откатывает новую ноду, выгружает missing и отдаёт 422 JSON."""
+    from pathlib import Path
+
+    from node_client.config import AuditModes
+    from node_client.config import env as node_env
+
+    # Регистрируем ноду 1 (она уйдёт в missing)
+    await fast_buffer.register_node(make_item(tmp_path, 1))
+    worker_1 = fast_buffer.worker_tasks[1]
+
+    # Готовим новую ноду 2 с битым .state.json (упадёт в strict-аудите)
+    bad_2 = make_item(tmp_path, 2)
+    await asyncio.to_thread(Path(bad_2["filepath"] + ".state.json").write_text, "{corrupt", encoding="utf-8")
+
+    monkeypatch.setattr(node_env, "audit_mode", AuditModes.strict)
+    with patch.object(fast_buffer, "fetch_startup_data", startup_answer([bad_2], missing=[1])):
+        resp = await client_with_real_buffer.post(REINIT_URL, json={"node_proto_ids": [1, 2]})
+
+    assert resp.status_code == 422
+    assert resp.headers["content-type"].startswith("application/json")
+    body = resp.json()
+    assert body["success"] is False
+    assert body["node_proto_id"] == 2
+    assert body["field"] == "audit"
+
+    # Нода 2 полностью откачена из памяти
+    assert 2 not in fast_buffer.node_metadata
+    assert 2 not in fast_buffer.worker_tasks
+    assert 2 not in fast_buffer.buffer_storage
+    assert 2 not in fast_buffer.corrupted_nodes
+
+    # Нода 1 из missing всё равно выгружена
+    assert worker_1.done()
+    assert 1 not in fast_buffer.node_metadata
+
+
+@pytest.mark.asyncio
+async def test_reinit_full_unloads_stale_nodes_absent_from_startup(client_with_real_buffer, fast_buffer, tmp_path):
+    """#31: при полном reinit (node_proto_ids=[]) ноды, отсутствующие в /startup, выгружаются."""
+    await fast_buffer.register_node(make_item(tmp_path, 1))
+    await fast_buffer.register_node(make_item(tmp_path, 2))
+    worker_2 = fast_buffer.worker_tasks[2]
+
+    # В БД нода 2 удалена: /startup возвращает только ноду 1 и пустой missing
+    with patch.object(fast_buffer, "fetch_startup_data", startup_answer([make_item(tmp_path, 1)], missing=[])):
+        resp = await client_with_real_buffer.post(REINIT_URL, json={"node_proto_ids": []})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["registered"] == [1]
+    assert body["removed"] == [2]
+    assert worker_2.done()
+    assert 2 not in fast_buffer.node_metadata
+    assert 1 in fast_buffer.node_metadata
