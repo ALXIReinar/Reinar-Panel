@@ -14,10 +14,7 @@ from dotenv import load_dotenv
 from bot.config_dir.env_modes import AppMode, APP_MODE_CONFIG
 from bot.config_dir.msg_templates import MessageTemplates
 
-env_files = (
-    os.getenv('ENV_FILE') or
-    'bot/.env.bot.prod'
-)
+env_files = os.getenv('ENV_FILE') or 'bot/.env.bot.prod'
 load_dotenv(env_files, override=True)
 logging.critical(f'\033[35m{env_files}\033[0m | app_mode: \033[33m{os.getenv('APP_MODE')}\033[0m')
 
@@ -41,7 +38,6 @@ class Settings(BaseSettings):
     message_subscriptions_offers_intro: str
     message_subscriptions_offers_extent: str
     message_pay_window: str
-# noqa: W293
     redis_password: str
     redis_max_connections: int
     redis_host: str
@@ -50,6 +46,7 @@ class Settings(BaseSettings):
     bot_token: str
     admin_tg_id: int
     sub_service_url: str = Field(max_length=255)
+    sub_public_url: str = Field(max_length=255)
 
     app_mode: AppMode
     service_name: str = 'tg-bot-service'
@@ -58,7 +55,7 @@ class Settings(BaseSettings):
     shop_sub_plans_ttl: int
 
     model_config = SettingsConfigDict(extra='allow')
-# noqa: W293
+
     @property
     def message_templates(self) -> MessageTemplates:
         """Геттер для обратной совместимости с env.message_templates"""
@@ -76,9 +73,12 @@ class Settings(BaseSettings):
             message_help=self.message_help,
         )
 
+
 @lru_cache
 def get_env_vars():
     return Settings()
+
+
 env = get_env_vars()
 
 
@@ -86,18 +86,20 @@ env = get_env_vars()
 bot = Bot(token=env.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 
 "Redis"
+
+
 def get_redis_settings(envs: Settings):
     cfg = APP_MODE_CONFIG[envs.app_mode]
 
     redis_conf = {
         'host': getattr(envs, cfg['redis_host']),
         'port': getattr(envs, cfg['redis_port']),
-        'max_connections': env.redis_max_connections
+        'max_connections': env.redis_max_connections,
     }
     if envs.app_mode != 'local':
         redis_conf['password'] = envs.redis_password
 
-
     return redis_conf
 
-redis_settings = get_redis_settings(env)  # noqa: W292
+
+redis_settings = get_redis_settings(env)

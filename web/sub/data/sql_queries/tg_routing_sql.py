@@ -2,6 +2,7 @@ from datetime import timedelta, datetime, UTC  # noqa: I001
 
 from asyncpg import Connection
 
+from web.sub.anything import VnodeRegStatuses
 from web.sub.config_dir.logger_config import log_event
 
 
@@ -9,7 +10,7 @@ class TgRoutingQueries:
     def __init__(self, conn: Connection):
         self.conn = conn
 
-    async def add_tg_user(self, tg_id: int, tg_username: str, return_data: bool):
+    async def add_tg_user(self, tg_id: int, tg_username: str | None, return_data: bool):
         query = """
         INSERT INTO users (tg_id, tg_username) VALUES ($1, $2)
         ON CONFLICT (tg_id) WHERE is_deleted = false
@@ -34,7 +35,7 @@ class TgRoutingQueries:
         query = """
         SELECT u.id, u.registered_at, COUNT(us.id) AS sub_count FROM users u
         LEFT JOIN user_subs us ON us.user_id = u.id
-        WHERE u.tg_id = $1
+        WHERE u.tg_id = $1 AND u.is_deleted = false
         GROUP BY u.id
         """
         return await self.conn.fetchrow(query, tg_id)
@@ -44,13 +45,27 @@ class TgRoutingQueries:
         WITH vnode_counts AS (
             SELECT vsp.sub_plan_id, COUNT(DISTINCT vsp.id) AS sub_nodes_count
             FROM vnodes_sub_plans vsp
-            JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.user_visible = true
+            JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.user_visible = true AND np.reg_status = $2
+            JOIN nodes n ON n.id = np.node_id AND n.is_active = true
             GROUP BY vsp.sub_plan_id
         )
-        SELECT 
-            sp.id, 
-            sp.title, 
-            sp.description, 
+        SELECT
+            us.id AS user_sub_id,
+            sp.id,
+            us.b64_id,
+            us.sub_plan_id,
+            sp.title,
+            sp.description,
+            us.is_active,
+            us.is_limited,
+            COALESCE(us.traffic_used_day_mb, 0) AS traffic_used_day_mb,
+            us.traffic_limit_day,
+            COALESCE(us.used_mb, 0) AS used_mb,
+            us.used_mb_limit,
+            us.infinite_expire,
+            us.infinite_traffic,
+            us.expire_date,
+            us.created_at,
             COALESCE(vc.sub_nodes_count, 0) AS sub_nodes_count,
             COALESCE(
                 json_agg(
@@ -72,10 +87,10 @@ class TgRoutingQueries:
         JOIN user_subs us ON us.sub_plan_id = sp.id
         JOIN users u ON us.user_id = u.id
         WHERE u.tg_id = $1 AND u.is_deleted = false
-        GROUP BY sp.id, sp.position, vc.sub_nodes_count
+        GROUP BY us.id, sp.id, sp.position, vc.sub_nodes_count
         ORDER BY sp.position
-        '''  # noqa: W291
-        return await self.conn.fetch(query, tg_id)
+        '''
+        return await self.conn.fetch(query, tg_id, VnodeRegStatuses.success)
 
     async def get_shop_sub_plans(self):
         """Получить активные планы подписок для магазина с их офферами и количеством локаций"""
@@ -83,13 +98,14 @@ class TgRoutingQueries:
         WITH vnode_counts AS (
             SELECT vsp.sub_plan_id, COUNT(DISTINCT vsp.id) AS sub_nodes_count
             FROM vnodes_sub_plans vsp
-            JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.user_visible = true
+            JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.user_visible = true AND np.reg_status = $1
+            JOIN nodes n ON n.id = np.node_id AND n.is_active = true
             GROUP BY vsp.sub_plan_id
         )
-        SELECT 
-            sp.id, 
-            sp.title, 
-            sp.description, 
+        SELECT
+            sp.id,
+            sp.title,
+            sp.description,
             COALESCE(vc.sub_nodes_count, 0) AS sub_nodes_count,
             COALESCE(
                 json_agg(
@@ -111,5 +127,5 @@ class TgRoutingQueries:
         WHERE sp.is_active = true AND NOT sp.is_deleted
         GROUP BY sp.id, sp.position, vc.sub_nodes_count
         ORDER BY sp.position
-        '''  # noqa: W291
-        return await self.conn.fetch(query)
+        '''
+        return await self.conn.fetch(query, VnodeRegStatuses.success)

@@ -1,8 +1,6 @@
 import hashlib
 from decimal import Decimal
 
-from web.sub.config_dir.config import env  # noqa: F401
-
 
 class CryptStrategy:
     @staticmethod

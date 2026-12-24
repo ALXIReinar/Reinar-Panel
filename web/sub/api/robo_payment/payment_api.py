@@ -10,7 +10,11 @@ from fastapi.responses import PlainTextResponse
 from starlette.requests import Request
 
 from web.sub.anything import RobokassaUrls, CoreProtoActions, PayStatuses, TgRoutingAccessDep
-from web.sub.api.robo_payment.handlers import crypt_strategy, create_signature, payment_meta4signature_string
+from web.sub.api.robo_payment.handlers import (
+    create_signature,
+    crypt_strategy,
+    payment_meta4signature_string,
+)
 from web.sub.config_dir.config import env, ArqDep
 from web.sub.config_dir.env_modes import PayMode
 from web.sub.config_dir.logger_config import log_event
@@ -110,9 +114,17 @@ async def processing_pay_result(
             raise HTTPException(status_code=400, detail={'success': False, 'message': 'Данные оплаты не совпадают'})
         if order['status'] == PayStatuses.success:
             return f'OK{form.InvId}'
-        if order['status'] != PayStatuses.pending or (not order['infinite_expire'] and not order['ttl_days']):
+        if order['status'] not in (PayStatuses.pending, PayStatuses.expired) or (
+            not order['infinite_expire'] and not order['ttl_days']
+        ):
             log_event('Заказ требует ручной сверки', request=request, level='ERROR')
             raise HTTPException(status_code=409, detail={'success': False, 'message': 'Требуется сверка заказа'})
+        if order['status'] == PayStatuses.expired:
+            log_event(
+                f'[Robokassa] Активация опоздавшего вебхука | order_id: \033[33m{form.InvId}\033[0m; user_id: \033[36m{form.Shp_user_id}\033[0m',
+                request=request,
+                level='WARNING',
+            )
         user_sub = await db.users_subs.activate_subscription(
             form.InvId, form.Shp_user_id, form.Shp_sub_plan_id, form.Shp_offer_id
         )
@@ -137,20 +149,26 @@ async def processing_pay_result(
         )
         if job is None:
             log_event('Постановка задачи не подтверждена, доставка через outbox', request=request, level='WARNING')
-            return f"OK{form.InvId}"
-
-        "4. Кидаем в фон отправку сообщения с ссылкой для подключения в телеграмм"
-        if env.tg_bot_token:
-            await arq.enqueue_job('send_sub_link_tg_user', form.Shp_user_id, user_sub['id'])
-
-        log_event(
-            f'Кинули добавление пользователя на впн-ноды в Arq | job_id: \033[33m{job.job_id}\033[0m; user_id: \033[31m{form.Shp_user_id}\033[0m; user_sub_id: \033[34m{user_sub["id"]}\033[0m; user_uuid: \033[35m{user_sub["uuid"]}\033[0m; order_id: \033[33m{form.InvId}\033[0m',
-            request=request,
-        )
+        else:
+            log_event(
+                f'Кинули добавление пользователя на впн-ноды в Arq | job_id: \033[33m{job.job_id}\033[0m; user_id: \033[31m{form.Shp_user_id}\033[0m; user_sub_id: \033[34m{user_sub["id"]}\033[0m; user_uuid: \033[35m{user_sub["uuid"]}\033[0m; order_id: \033[33m{form.InvId}\033[0m',
+                request=request,
+            )
     except Exception:
         log_event(
             f'Заказ зафиксирован, доставка через outbox | order_id: \033[33m{form.InvId}\033[0m',
             request=request,
             level='ERROR',
         )
+
+    "4. Кидаем в фон отправку сообщения с ссылкой для подключения в телеграмм"
+    if env.tg_bot_token:
+        try:
+            await arq.enqueue_job('send_sub_link_tg_user', form.Shp_user_id, user_sub['id'])
+        except Exception:
+            log_event(
+                f'Не удалось поставить отправку ссылки в Telegram | order_id: \033[33m{form.InvId}\033[0m; user_id: \033[31m{form.Shp_user_id}\033[0m',
+                request=request,
+                level='ERROR',
+            )
     return f"OK{form.InvId}"
