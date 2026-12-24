@@ -5,7 +5,7 @@ from web.sub.anything import RecordDict
 
 class UserAddSchema(BaseModel):
     tg_id: int
-    tg_username: str
+    tg_username: str | None = None
     return_data: bool
 
 

@@ -137,9 +137,13 @@ else
     echo -e "${GREEN}✓${NC} Используется BOT_TOKEN из окружения"
 fi
 
-# SUB_SERVICE_URL
+# SUB_SERVICE_URL (внутренний адрес API сервиса подписок)
 DEFAULT_SUB_URL="http://10.0.0.2:8080"
 read_with_default "Введите SUB_SERVICE_URL (Пример: http://10.0.0.2:8080)" "$DEFAULT_SUB_URL" "SUB_SERVICE_URL"
+
+# SUB_PUBLIC_URL (публичный домен для ссылок подписки пользователям)
+DEFAULT_SUB_PUBLIC_URL="https://sub.example.com"
+read_with_default "Введите SUB_PUBLIC_URL (Пример: https://sub.example.com)" "$DEFAULT_SUB_PUBLIC_URL" "SUB_PUBLIC_URL"
 
 # ADMIN_TG_ID
 if [ -z "$ADMIN_TG_ID" ]; then
@@ -168,7 +172,7 @@ DEFAULT_REDIS_PASSWORD=$(openssl rand -base64 24 | tr -d "=+/" | cut -c1-20)
 if [ -z "$REDIS_PASSWORD" ]; then
     echo -e "${YELLOW}Генерация безопасного пароля для Redis...${NC}"
     REDIS_PASSWORD="$DEFAULT_REDIS_PASSWORD"
-    echo -e "${GREEN}✓${NC} Пароль сгенерирован: $REDIS_PASSWORD"
+    echo -e "${GREEN}✓${NC} Пароль для Redis сгенерирован"
 else
     echo -e "${GREEN}✓${NC} Используется REDIS_PASSWORD из окружения"
 fi
@@ -184,6 +188,7 @@ REDIS_PASSWORD=${REDIS_PASSWORD}
 REDIS_PORT=6379
 ENVEOF
 
+chmod 600 "$ENV_FILE"
 echo -e "${GREEN}✓${NC} Конфигурация Docker Compose создана: $ENV_FILE"
 
 # Создание .env.bot.prod для приложения
@@ -206,6 +211,7 @@ SHOP_SUB_PLANS_TTL=3600
 
 # Subscription Service
 SUB_SERVICE_URL=${SUB_SERVICE_URL}
+SUB_PUBLIC_URL=${SUB_PUBLIC_URL}
 ADMIN_TG_ID=${ADMIN_TG_ID}
 APP_MODE=docker
 
@@ -319,12 +325,13 @@ MESSAGE_HELP='
 '
 BOTENVEOF
 
+chmod 600 "$ENV_BOT_FILE"
 echo -e "${GREEN}✓${NC} Конфигурация бота создана: $ENV_BOT_FILE"
 
 # Подготовка директорий логов с правильными правами
 echo -e "\n${YELLOW}Подготовка директорий логов...${NC}"
 mkdir -p "$INSTALL_DIR/bot_logs"
-chmod -R 777 "$INSTALL_DIR/bot_logs"
+chmod 750 "$INSTALL_DIR/bot_logs"
 echo -e "${GREEN}✓${NC} Директории логов подготовлены"
 
 # Остановка существующих контейнеров
@@ -384,7 +391,8 @@ echo -e "\n${YELLOW}Финальная настройка прав доступ�
 sudo chown -R 1000:1000 /opt/reinar_panel/bot/
 find /opt/reinar_panel/bot/ -type d -exec sudo chmod 755 {} +
 find /opt/reinar_panel/bot/ -type f -exec sudo chmod 644 {} +
-sudo chmod -R 777 /opt/reinar_panel/bot/bot_logs
+sudo chmod 600 "$ENV_FILE" "$ENV_BOT_FILE"
+sudo chmod 750 /opt/reinar_panel/bot/bot_logs
 echo -e "${GREEN}✓${NC} Права установлены"
 
 # Финальное сообщение
@@ -408,9 +416,10 @@ echo -e "  Docker Compose: ${BLUE}$ENV_FILE${NC}"
 echo -e "  Бот:            ${BLUE}$ENV_BOT_FILE${NC}\n"
 
 echo -e "${YELLOW}Важная информация:${NC}"
-echo -e "  BOT_TOKEN:        ${GREEN}${BOT_TOKEN:0:20}...${NC}"
+echo -e "  BOT_TOKEN:        ${GREEN}настроен${NC}"
 echo -e "  ADMIN_TG_ID:      ${GREEN}${ADMIN_TG_ID}${NC}"
 echo -e "  SUB_SERVICE_URL:  ${GREEN}${SUB_SERVICE_URL}${NC}"
+echo -e "  SUB_PUBLIC_URL:   ${GREEN}${SUB_PUBLIC_URL}${NC}"
 
 echo -e "${YELLOW}Тестирование бота:${NC}"
 echo -e "  1. Откройте Telegram и найдите вашего бота"

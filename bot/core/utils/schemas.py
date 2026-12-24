@@ -1,10 +1,8 @@
-import os  # noqa: I001
-from datetime import datetime, UTC
-from typing import Optional
+import os
+from datetime import datetime
 
-from pydantic import BaseModel, field_validator, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 from pydantic_core.core_schema import ValidationInfo
-
 
 
 class UserSubSchema(BaseModel):
@@ -16,26 +14,35 @@ class UserSubSchema(BaseModel):
     is_limited: bool
 
     infinite_expire: bool
-    expire_date: datetime | str
+    expire_date: datetime | str | None = None
     created_at: datetime
 
     infinite_traffic: bool
-    traffic_used_day: int
-    traffic_limit_day: int | None |str
-    traffic_used: int
+    traffic_used_day: float | int
+    traffic_limit_day: int | None | str
+    traffic_used: float | int
     traffic_limit: int | None | str
     sub_nodes_count: int = 0
     offer_prices: list[dict]
 
-    sub_link: Optional[str] = None
-    status: Optional[str] = None
+    sub_link: str | None = None
+    status: str | None = None
 
     @field_validator('expire_date', mode='after')
     @classmethod
-    def validate_expire_date(cls, v: str, info: ValidationInfo):
-        if info.data['infinite_expire']:
+    def validate_expire_date(cls, v: datetime | str | None, info: ValidationInfo):
+        if info.data.get('infinite_expire'):
             return '♾️'
-        return datetime.strptime(v, '%Y-%m-%dT%H:%M:%S.%f%z')
+        if v is None:
+            return '-'
+        if isinstance(v, datetime):
+            return v
+        return datetime.fromisoformat(v)
+
+    @field_validator('traffic_used_day', 'traffic_used', mode='after')
+    @classmethod
+    def validate_traffic_used(cls, v: float | int):
+        return round(v / 1024, 2)
 
     @field_validator('traffic_limit_day', mode='after')
     @classmethod
@@ -62,13 +69,16 @@ class UserSubSchema(BaseModel):
         # Но может быть общий лимит, так что _; не ♾️
         return '-'
 
-
     @field_validator('sub_link', mode='after')
     @classmethod
     def validate_b64_id(cls, v, info: ValidationInfo):
-        # return f'{env.sub_service_url}/sub/{info.data['b64_id']}' # circular import
-
-        return f'{os.getenv('SUB_SERVICE_URL', 'http://127.0.0.1')}/sub/{info.data['b64_id']}'
+        base_url = (
+            os.getenv('SUB_PUBLIC_URL')
+            or os.getenv('SUB_PUBLIC_DOMAIN')
+            or os.getenv('SUB_SERVICE_URL')
+            or 'http://127.0.0.1'
+        ).rstrip('/')
+        return f'{base_url}/sub/{info.data["b64_id"]}'
 
     @field_validator('status', mode='after')
     @classmethod
@@ -111,10 +121,9 @@ class UserSubSchema(BaseModel):
 class ShopSubSchema(BaseModel):
     id: int
     title: str
-    description: str
+    description: str | None = None
     offer_prices: list[dict]
     sub_nodes_count: int = 0
-
 
     @classmethod
     def fast_create(cls, us: dict) -> "ShopSubSchema":
@@ -139,6 +148,7 @@ class SubOfferSchema(BaseModel):
     traffic_limit: int | str | None
 
     field_validator('cost', mode='after')
+
     @classmethod
     def transform_cost(cls, v):
         return f'{v / 100: .2f}'
@@ -201,7 +211,7 @@ class UserSchema(BaseModel):
     @classmethod
     def fast_create(cls, u: dict) -> "UserSchema":
         mapped_data = {
-            "sub_count": u.get("sub_count", 0),
-            "registered_date": u.get("registered_at", datetime.now(UTC)),
+            "sub_count": u["sub_count"],
+            "registered_date": u.get("registered_at") or u.get("registered_date"),
         }
-        return cls.model_validate(mapped_data)  # noqa: W292
+        return cls.model_validate(mapped_data)

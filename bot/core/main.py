@@ -24,7 +24,6 @@ async def main():
     aio_http_session = ClientSession(
         base_url=env.sub_service_url,
     )
-# noqa: W293
     "Redis"
     redis_conn = Redis(**redis_settings, decode_responses=True)
 
@@ -35,8 +34,8 @@ async def main():
     dp.message.register(helping, Command('help'))
 
     "Команды админа"
-    dp.message.register(reset_req_limit, Command('reset_req_limit'))
-    dp.message.register(flush_shop_cache, Command('flush_shop_cache'))
+    dp.message.register(reset_req_limit, Command('reset_req_limit'), F.from_user.id == env.admin_tg_id)
+    dp.message.register(flush_shop_cache, Command('flush_shop_cache'), F.from_user.id == env.admin_tg_id)
 
     dp.message.register(subscriptions_introduction, F.text == '💎 Купить/Продлить')
     dp.message.register(show_user_profile, F.text == '👤 Личный кабинет')
@@ -51,13 +50,12 @@ async def main():
             bot,
             allowed_updates=dp.resolve_used_update_types(),
             aio_http=SubServiceConn(aio_http_session),
-            redis=redis_conn
+            redis=redis_conn,
         )
     finally:
         await aio_http_session.close()
         await redis_conn.aclose()
 
 
-
 if __name__ == '__main__':
-    asyncio.run(main())  # noqa: W292
+    asyncio.run(main())

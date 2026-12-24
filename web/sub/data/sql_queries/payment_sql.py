@@ -50,79 +50,88 @@ class PaymentQueries:
         """
         query = """
         WITH updated_order AS (
-            -- 1. Обновляем статус заказа
-            UPDATE pay_orders SET status=$7
-            WHERE id=$1 AND status=$8 AND user_id=$2 AND sub_plan_id=$5 AND offer_id=$6
-            RETURNING *
+            -- 1. Обновляем статус заказа (допускаем pending и опоздавший expired; пользователь не удалён)
+            UPDATE pay_orders po SET status=$7
+            FROM users u
+            WHERE po.id=$1 AND po.status IN ($8, $9)
+              AND po.user_id=$2 AND po.sub_plan_id=$5 AND po.offer_id=$6
+              AND u.id = po.user_id AND u.is_deleted = false
+            RETURNING po.*
         ),
         inp AS (
             -- 2. Входные переменные
-            SELECT 
-                $1::bigint AS order_id, 
-                $2::bigint AS user_id, 
-                $3::text AS uuid, 
-                $4::text AS b64_id, 
-                $5::int AS sub_plan_id, 
+            SELECT
+                $1::bigint AS order_id,
+                $2::bigint AS user_id,
+                $3::text AS uuid,
+                $4::text AS b64_id,
+                $5::int AS sub_plan_id,
                 true AS is_active
         )
         INSERT INTO user_subs (
-            order_id, user_id, uuid, b64_id, sub_plan_id, is_active, 
-            expire_date, 
+            order_id, user_id, uuid, b64_id, sub_plan_id, is_active,
+            expire_date,
             infinite_expire, infinite_traffic, traffic_limit_day, used_mb_limit
         )
-        SELECT 
+        SELECT
             inp.order_id, inp.user_id, inp.uuid, inp.b64_id, inp.sub_plan_id, inp.is_active,
             -- При ВСТАВКЕ (первая покупка): если infinite_expire, то дата не важна (или ставим NULL / +ttl)
             CASE WHEN NOT spo.infinite_expire THEN NOW() + (spo.ttl_days * INTERVAL '1 day') END,
-            spo.infinite_expire, 
-            spo.infinite_traffic, 
-            spo.traffic_limit_day_mb, 
+            spo.infinite_expire,
+            spo.infinite_traffic,
+            spo.traffic_limit_day_mb,
             spo.traffic_limit_mb
         FROM inp
         JOIN updated_order spo ON spo.id = inp.order_id
-        
-        ON CONFLICT (user_id, sub_plan_id) 
-        DO UPDATE SET 
+
+        ON CONFLICT (user_id, sub_plan_id)
+        DO UPDATE SET
             order_id = EXCLUDED.order_id,
-            is_active = true, 
+            is_active = true,
             is_limited = false,
-            
+
             -- 1. СРОК ДЕЙСТВИЯ (Флаг бессрочности строго берётся из НОВОГО офера)
             infinite_expire = EXCLUDED.infinite_expire,
-            
-            expire_date = CASE 
+
+            expire_date = CASE
                 -- Если офер бессрочный, дата не имеет значения
                 WHEN EXCLUDED.infinite_expire THEN NULL
                 -- Если текущая подписка активна и не истекла -> прибавляем дни офера к expire_date
-                WHEN user_subs.is_active = true AND user_subs.expire_date > NOW() 
+                WHEN user_subs.is_active = true AND user_subs.expire_date > NOW()
                 THEN user_subs.expire_date + (EXCLUDED.expire_date - NOW())
                 -- Если сгорела -> отсчитываем заново от NOW()
                 ELSE EXCLUDED.expire_date
             END,
-        
+
             -- 2. ТРАФИК (Флаг безлимита строго берётся из НОВОГО офера)
             infinite_traffic = EXCLUDED.infinite_traffic,
-        
-            -- 3. ОБЩИЙ ЛИМИТ ТРАФИКА (used_mb_limit)
+
+            -- 3. ОБЩИЙ ЛИМИТ ТРАФИКА (used_mb_limit) и сброс накопленного трафика при переходе безлимит -> лимит
+            used_mb = CASE
+                WHEN NOT EXCLUDED.infinite_traffic AND (user_subs.infinite_traffic OR user_subs.used_mb_limit IS NULL)
+                THEN 0
+                ELSE user_subs.used_mb
+            END,
+
             used_mb_limit = CASE
                 -- Если новый офер БЕЗЛИМИТНЫЙ -> зануляем лимит (он больше не нужен)
                 WHEN EXCLUDED.infinite_traffic THEN NULL
-                
+
                 -- Если старая подписка была безлимитной, а новый офер ОГРАНИЧЕННЫЙ -> ставим лимит из офера
-                WHEN user_subs.infinite_traffic THEN EXCLUDED.used_mb_limit
-                
+                WHEN user_subs.infinite_traffic OR user_subs.used_mb_limit IS NULL THEN EXCLUDED.used_mb_limit
+
                 -- Если и старая, и новая подписка с лимитом -> СУММИРУЕМ трафик
                 ELSE COALESCE(user_subs.used_mb_limit, 0) + EXCLUDED.used_mb_limit
             END,
-        
+
             -- 4. ДНЕВНОЙ ЛИМИТ ТРАФИКА (Строго из нового офера)
             traffic_limit_day = EXCLUDED.traffic_limit_day,
-            
+
             -- Сбрасываем дневной счетчик при активации нового офера
             traffic_used_day_mb = 0
-        
+
         RETURNING id, uuid;
-        """  # noqa: W291, W293
+        """
         uuid = str(uuid4())
         b64_id = base64.urlsafe_b64encode(secrets.token_bytes(env.sub_link_bytes)).decode('utf-8').rstrip('=')
         return await self.conn.fetchrow(
@@ -135,4 +144,5 @@ class PaymentQueries:
             offer_id,
             PayStatuses.success,
             PayStatuses.pending,
+            PayStatuses.expired,
         )
