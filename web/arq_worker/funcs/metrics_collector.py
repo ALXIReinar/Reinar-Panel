@@ -53,10 +53,11 @@ async def collect_traffic_metrics(ctx: dict, nodes: list[dict], aio_http: Client
     )
     sem = asyncio.Semaphore(env.action_on_core_proto_limit)  # Батчинг по 8 нод
     success_count = 0
+    polled_ok_count = 0
     error_count = 0
 
     async def worker(node: dict, pool: Pool):
-        nonlocal success_count, error_count
+        nonlocal success_count, polled_ok_count, error_count
         async with sem:
             try:
                 "Запрашиваем метрики потребления с нод. Запрос вернёт готовые прибавки трафика"
@@ -82,11 +83,13 @@ async def collect_traffic_metrics(ctx: dict, nodes: list[dict], aio_http: Client
                 if batch_id and batch_id == ack:
                     # Повтор уже зафиксированной порции после потери подтверждения.
                     success_count += 1
+                    polled_ok_count += 1
                     return
                 if not re.fullmatch('[0-9a-f]{32}', batch_id) or resp_data['previous_ack'] != ack:
                     raise ValueError('Нарушена последовательность порций метрик')
                 async with pool.acquire() as conn:
                     outbox_event_ids = await PgSql(conn).metrics.accept_batch(node['id'], ack, batch_id, users_traffic)
+                polled_ok_count += 1
                 if users_traffic:
                     if outbox_event_ids:
                         outbox_event_ids = [oe_id['id'] for oe_id in outbox_event_ids]
@@ -123,6 +126,9 @@ async def collect_traffic_metrics(ctx: dict, nodes: list[dict], aio_http: Client
 
     "Запускаем все воркеры"
     await asyncio.gather(*(worker(node, ctx['pg_pool']) for node in nodes))
+    if polled_ok_count > 0:
+        async with ctx['pg_pool'].acquire() as conn:
+            await PgSql(conn).metrics.mark_stale_users_offline(env.effective_offline_threshold_minutes)
     log_event(
         f'\033[36m[ARQ Metrics Collector]\033[0m Сбор метрик завершён | success: \033[32m{success_count}\033[0m; errors: \033[31m{error_count}\033[0m'
     )

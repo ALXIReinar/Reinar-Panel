@@ -57,6 +57,7 @@ class MetricsQueries:
         SELECT m.uuid, m.id, $6, v.node_proto_id
         FROM metered m JOIN vnodes_sub_plans v ON v.sub_plan_id=m.sub_plan_id
         JOIN nodes_protocols np ON np.id=v.node_proto_id AND np.reg_status=$7
+        JOIN nodes n ON n.id=np.node_id AND n.is_active=true
         WHERE m.blocked
         RETURNING id
         """
@@ -70,3 +71,17 @@ class MetricsQueries:
             CoreProtoActions.delete,
             VnodeRegStatuses.success,
         )
+
+    async def mark_stale_users_offline(self, threshold_minutes: int) -> int:
+        """Переводит пользователей без свежего трафика из online в offline."""
+        query = """
+        WITH updated AS (
+            UPDATE users
+            SET online_status = $1
+            WHERE online_status = $2
+              AND updated_at < NOW() - make_interval(mins => $3)
+            RETURNING id
+        )
+        SELECT COUNT(*)::int FROM updated
+        """
+        return await self.conn.fetchval(query, UserStatuses.offline, UserStatuses.online, threshold_minutes)

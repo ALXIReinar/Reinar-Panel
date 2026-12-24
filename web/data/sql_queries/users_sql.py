@@ -142,7 +142,7 @@ class UsersQueries:
             SELECT so.uuid, so.user_sub_id, so.user_id, us.sub_plan_id, np.id AS node_proto_id
             FROM sub_off so
             JOIN del_users du ON du.user_id = so.user_id
-            JOIN user_subs us ON us.user_id = so.user_id AND us.is_limited = false -- Сборный фильтр, который поставит удаляться в фон только тех пользователей, которые точно есть в впн-ядрах
+            JOIN user_subs us ON us.id = so.user_sub_id AND us.is_limited = false -- Сборный фильтр, который поставит удаляться в фон только тех пользователей, которые точно есть в впн-ядрах
             -- Это те пользователи, которые не удалены из-за лимита (is_limited = false) и те, у которых была активна подписка(is_active = true)
             JOIN vnodes_sub_plans vsp ON vsp.sub_plan_id = us.sub_plan_id 
             JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.reg_status = $3
@@ -438,7 +438,7 @@ class UsersQueries:
         WITH sub_changes AS (
             {edit_query}
             -- Обязательные поля для возврата ins/del запросов
-            RETURNING id AS user_sub_id, uuid, sub_plan_id 
+            RETURNING id AS user_sub_id, uuid, sub_plan_id, user_id, is_active, is_limited, infinite_expire, expire_date
         ),
         -- 2. Собираем outbox набор с сохранением sub_plan_id
         outbox_with_metadata AS (
@@ -447,6 +447,7 @@ class UsersQueries:
             JOIN vnodes_sub_plans vsp ON vsp.sub_plan_id = sc.sub_plan_id
             JOIN nodes_protocols np ON vsp.node_proto_id = np.id AND np.reg_status = $2
             JOIN nodes n ON n.id = np.node_id AND n.is_active = true
+            {outbox_filter}
         ),
         insert_outbox AS (
             INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, operation, node_proto_id)
@@ -508,7 +509,7 @@ class UsersQueries:
             "Удаление (выполняется первым, чтобы освободить constraint UNIQUE (user_id, sub_plan_id))"
             if del_sub_ids:
                 deleted_subs = await self.conn.fetch(
-                    query.format(edit_query=del_query),
+                    query.format(edit_query=del_query, outbox_filter=''),
                     CoreProtoActions.delete,
                     VnodeRegStatuses.success,
                     user_id,
@@ -638,8 +639,15 @@ class UsersQueries:
                         for item in add_subs
                     ]
                 )
+                add_outbox_filter = '''
+                JOIN users u ON u.id = sc.user_id
+                WHERE sc.is_active = true
+                  AND NOT sc.is_limited
+                  AND NOT u.is_deleted
+                  AND (sc.infinite_expire OR sc.expire_date > now())
+                '''
                 add_sub_ids = await self.conn.fetch(
-                    query.format(edit_query=add_query),
+                    query.format(edit_query=add_query, outbox_filter=add_outbox_filter),
                     CoreProtoActions.add,
                     VnodeRegStatuses.success,
                     order_ids,

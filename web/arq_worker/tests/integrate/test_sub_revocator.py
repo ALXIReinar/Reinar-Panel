@@ -302,7 +302,7 @@ class TestRevokeSubPlanByExpire:
             stale_pending_id = await conn.fetchval(
                 """
                 INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
-                VALUES ($1, $2, $3, $4, now() - interval '2 hours', false, false, 500)
+                VALUES ($1, $2, $3, $4, now() - interval '25 hours', false, false, 500)
                 RETURNING id
                 """,
                 plan_id,
@@ -313,7 +313,7 @@ class TestRevokeSubPlanByExpire:
             fresh_pending_id = await conn.fetchval(
                 """
                 INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
-                VALUES ($1, $2, $3, $4, now() - interval '15 minutes', false, false, 500)
+                VALUES ($1, $2, $3, $4, now() - interval '2 hours', false, false, 500)
                 RETURNING id
                 """,
                 plan_id,
@@ -324,7 +324,7 @@ class TestRevokeSubPlanByExpire:
             old_paid_id = await conn.fetchval(
                 """
                 INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
-                VALUES ($1, $2, $3, $4, now() - interval '2 hours', false, false, 500)
+                VALUES ($1, $2, $3, $4, now() - interval '25 hours', false, false, 500)
                 RETURNING id
                 """,
                 plan_id,

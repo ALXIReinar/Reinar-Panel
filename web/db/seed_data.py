@@ -139,6 +139,7 @@ async def insert_proto_templates(conn: Connection, templates: list[dict[str, Any
     inserted_protocols = 0
     inserted_extractors = 0
     updated_extractors = 0
+    deleted_extractors = 0
     for template_data in templates:
         # Конвертируем datetime строки в объекты datetime
         template_data = convert_datetime_strings(template_data)
@@ -205,9 +206,28 @@ async def insert_proto_templates(conn: Connection, templates: list[dict[str, Any
                         *[extractor_data[c] for c in columns],
                     )
                     updated_extractors += 1
+
+        # Удаляем устаревшие экстракторы шаблона, отсутствующие в seed_data.json
+        keep_cursors = [extractor["flatten_array_cursor"] for extractor in extractors]
+        if keep_cursors:
+            deleted_rows = await conn.fetch(
+                """
+                DELETE FROM templates_users_extractors
+                WHERE tmp_id = $1 AND NOT (flatten_array_cursor = ANY($2::varchar[]))
+                RETURNING id
+                """,
+                template_id,
+                keep_cursors,
+            )
+        else:
+            deleted_rows = await conn.fetch(
+                "DELETE FROM templates_users_extractors WHERE tmp_id = $1 RETURNING id",
+                template_id,
+            )
+        deleted_extractors += len(deleted_rows)
     print(
         f"✓ proto_templates: {inserted_templates} шаблонов, {inserted_params} параметров, {inserted_protocols} протоколов, "
-        f"экстракторов: {inserted_extractors} новых, {updated_extractors} обновлено"
+        f"экстракторов: {inserted_extractors} новых, {updated_extractors} обновлено, {deleted_extractors} удалено"
     )
 
 

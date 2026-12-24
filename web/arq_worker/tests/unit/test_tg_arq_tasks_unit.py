@@ -34,8 +34,8 @@ class TestSendSubLinkTgUser:
         # Arrange
         user_id = tg_routing_seed['user_with_subs']['user_id']
         user_sub_id = tg_routing_seed['user_with_subs']['sub_id']
-        # Замокируем aiohttp в контексте
-        mock_arq_ctx['aio_http'] = mock_aiohttp_success
+        # Замокируем aiohttp для Telegram в контексте
+        mock_arq_ctx['tg_http'] = mock_aiohttp_success
         # Act
         result = await send_sub_link_tg_user(mock_arq_ctx, user_id, user_sub_id)
         # Assert
@@ -72,11 +72,12 @@ class TestSendSubLinkTgUser:
         from web.arq_worker.tests.conftest import FakeAiohttpSession
 
         mock_aiohttp_error = FakeAiohttpSession(raise_error=True)
-        mock_arq_ctx['aio_http'] = mock_aiohttp_error
+        mock_arq_ctx['tg_http'] = mock_aiohttp_error
+        mock_arq_ctx['job_try'] = 5
         # Act
         result = await send_sub_link_tg_user(mock_arq_ctx, user_id, user_sub_id)
         # Assert
-        # После исправления бага: задача возвращает success=False при ошибке
+        # После исчерпания попыток ретрая задача возвращает success=False
         assert result['success'] is False
         assert 'message' in result
         assert result['message'] == 'Апи телеграма недоступен'
@@ -95,7 +96,7 @@ class TestSendSubLinkTgUser:
         # Arrange
         user_id = tg_routing_seed['user_with_subs']['user_id']
         user_sub_id = tg_routing_seed['user_with_subs']['sub_id']
-        mock_arq_ctx['aio_http'] = mock_aiohttp_success
+        mock_arq_ctx['tg_http'] = mock_aiohttp_success
         # Act
         await send_sub_link_tg_user(mock_arq_ctx, user_id, user_sub_id)
         # Assert

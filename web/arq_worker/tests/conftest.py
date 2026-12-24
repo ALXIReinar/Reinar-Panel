@@ -100,6 +100,7 @@ async def arq_ctx(db_pool, arq_pool):
         'pg_pool': db_pool,
         'arq_redis': arq_pool,
         'aio_http': aio_http,
+        'tg_http': FakeAiohttpSession(),
     }
 
 
@@ -118,6 +119,7 @@ def mock_arq_ctx(db_pool):
         'pg_pool': db_pool,
         'arq_redis': mock_arq,
         'aio_http': FakeAiohttpSession(),
+        'tg_http': FakeAiohttpSession(),
     }
 
 

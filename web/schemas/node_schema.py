@@ -1,4 +1,4 @@
-from datetime import datetime, time  # noqa: I001
+from datetime import datetime  # noqa: I001
 from typing import Annotated
 from pydantic import Field, BaseModel, IPvAnyAddress, field_validator
 
@@ -123,7 +123,7 @@ class PhysicalNode(DatabaseRow):
     is_active: bool | None
     country_code: str | None = None
     created_at: datetime | None
-    updated_at: time | None
+    updated_at: datetime | None
 
 
 class NodeVnodesSummary(BaseModel):

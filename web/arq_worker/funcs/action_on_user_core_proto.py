@@ -1,7 +1,7 @@
 import asyncio  # noqa: I001
 from typing import Literal
 
-from aiohttp import ClientSession, ClientResponseError
+from aiohttp import ClientSession, ClientResponseError, ClientTimeout
 from arq import ArqRedis
 from yarl import URL
 
@@ -78,11 +78,8 @@ async def action_on_core_proto_by_sub_plan(
                 return
             "2. Подбираем тело запроса и эндпоинт в соответствии с operation"
             log_event(
-                f'\033[33m[ARQ]\033[0m Добавление юзера в ядро | uuid: \033[35m{user_uuid}\033[0m; node_proto_id: \033[33m{node["node_proto_id"]}\033[0m; operation: \033[36m{operation}\033[0m; private_ip: \033[33m{node["private_ip"]}\033[0m; api_port: \033[35m{node["api_port"]}\033[0m'
+                f'\033[33m[ARQ]\033[0m Операция над юзером в ядре | user_sub_id: \033[35m{user_sub_id}\033[0m; node_proto_id: \033[33m{node["node_proto_id"]}\033[0m; operation: \033[36m{operation}\033[0m'
             )
-
-            log_event(f'\033[31m{node.keys()}\033[0m')
-            log_event(f'\033[34m{node.values()}\033[0m')
 
             custom_params = CoreProtoActions.custom_params(node, operation_id)
             json_body = {
@@ -106,7 +103,7 @@ async def action_on_core_proto_by_sub_plan(
             "3. Отправляем запрос на ноду"
             try:
                 "3.1. Happy case"
-                async with aio_http.put(url, json=json_body, timeout=30.0) as resp:
+                async with aio_http.put(url, json=json_body, timeout=ClientTimeout(total=30.0)) as resp:
                     resp.raise_for_status()
 
                 success_count += 1

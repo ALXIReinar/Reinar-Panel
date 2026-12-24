@@ -48,7 +48,46 @@ async def test_review_migration(upgrade):
                 # Сверенные идентификаторы известны только в этой фикстуре.
                 await db.execute('UPDATE pay_orders SET sub_plan_id=24, offer_id=42')
             migrate('head')
-            assert await db.fetchval('SELECT version_num FROM alembic_version') == 'f1a2b3c4d5e6'
+            assert await db.fetchval('SELECT version_num FROM alembic_version') == 'a9e3b5c7d1f2'
+            # Проверка колонок и индекса sub_nodes_outbox (retry_count, next_retry_at, last_error)
+            outbox_cols = await db.fetch("""
+                SELECT column_name, data_type, is_nullable, column_default
+                FROM information_schema.columns
+                WHERE table_name = 'sub_nodes_outbox'
+                  AND column_name IN ('retry_count', 'next_retry_at', 'last_error')
+            """)
+            assert {r['column_name']: (r['data_type'], r['is_nullable'], r['column_default']) for r in outbox_cols} == {
+                'retry_count': ('smallint', 'NO', '0'),
+                'next_retry_at': ('timestamp with time zone', 'YES', None),
+                'last_error': ('text', 'YES', None),
+            }
+            assert (
+                await db.fetchval(
+                    "SELECT 1 FROM pg_indexes WHERE tablename = 'sub_nodes_outbox' AND indexname = 'sub_nodes_outbox_retry_idx'"
+                )
+                == 1
+            )
+            # Проверка удаления полных UNIQUE на users(tg_id, tg_username) и сохранения частичных индексов
+            dropped_user_uqs = await db.fetch("""
+                SELECT conname FROM pg_constraint
+                WHERE conrelid = 'users'::regclass
+                  AND conname IN ('users_tg_id_key', 'users_tg_username_key')
+            """)
+            assert dropped_user_uqs == []
+            # Проверка nodes.updated_at -> timestamptz и дефолтов sub_plans
+            nodes_updated_type = await db.fetchval("""
+                SELECT data_type FROM information_schema.columns
+                WHERE table_name = 'nodes' AND column_name = 'updated_at'
+            """)
+            assert nodes_updated_type == 'timestamp with time zone'
+            sub_plans_defaults = await db.fetch("""
+                SELECT column_name, column_default FROM information_schema.columns
+                WHERE table_name = 'sub_plans' AND column_name IN ('is_active', 'description')
+            """)
+            assert dict(sub_plans_defaults) == {
+                'is_active': 'false',
+                'description': "''::character varying",
+            }
             node_id_types = await db.fetch("""
                 SELECT table_name, data_type
                 FROM information_schema.columns
@@ -88,6 +127,39 @@ async def test_review_migration(upgrade):
                 WHERE conrelid='pay_orders'::regclass AND confrelid IN ('sub_plans'::regclass, 'sub_plan_offers'::regclass)""")
             if upgrade:
                 assert tuple(await db.fetchrow('SELECT cost,sub_plan_id,offer_id FROM pay_orders')) == (555, 24, 42)
+            # Проверка: удалённый и активный пользователь могут иметь одинаковые tg_id и tg_username
+            if not upgrade:
+                await db.execute("INSERT INTO online_statuses (title) VALUES ('offline')")
+            await db.execute("INSERT INTO users (tg_id, tg_username, is_deleted) VALUES (777001, 'reused_name', true)")
+            await db.execute("INSERT INTO users (tg_id, tg_username, is_deleted) VALUES (777001, 'reused_name', false)")
+            with pytest.raises(asyncpg.UniqueViolationError):
+                await db.execute(
+                    "INSERT INTO users (tg_id, tg_username, is_deleted) VALUES (777001, 'other_name', false)"
+                )
+            # Проверка триггера record_sub_node_operation_revisions: старый event_id не откатывает новый
+            node_id = await db.fetchval("INSERT INTO nodes (ip, api_port) VALUES ('10.1.1.1', 8000) RETURNING id")
+            vnode_id = await db.fetchval(
+                "INSERT INTO nodes_protocols (node_id, title) VALUES ($1, 'v1') RETURNING id", node_id
+            )
+            await db.execute(
+                """
+                INSERT INTO sub_nodes_outbox (id, user_uuid, operation, user_sub_id, node_proto_id)
+                OVERRIDING SYSTEM VALUE VALUES (100, 'u1', 1, 9001, $1)
+                """,
+                vnode_id,
+            )
+            await db.execute(
+                """
+                INSERT INTO sub_nodes_outbox (id, user_uuid, operation, user_sub_id, node_proto_id)
+                OVERRIDING SYSTEM VALUE VALUES (50, 'u1', 2, 9001, $1)
+                """,
+                vnode_id,
+            )
+            rev_row = await db.fetchrow(
+                "SELECT event_id, revision FROM sub_node_operation_revisions WHERE node_proto_id = $1 AND user_sub_id = 9001",
+                vnode_id,
+            )
+            assert (rev_row['event_id'], rev_row['revision']) == (100, 1)
         finally:
             await db.close()
     finally:

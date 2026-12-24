@@ -17,7 +17,6 @@ from sqlalchemy import (
     String,
     Table,
     Text,
-    Time,
     UniqueConstraint,
     text,
 )
@@ -67,7 +66,7 @@ class Nodes(Base):
     is_active: Mapped[bool | None] = mapped_column(Boolean, server_default=text('true'))
     title: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(True), server_default=text('now()'))
-    updated_at: Mapped[datetime.time | None] = mapped_column(Time(True), server_default=text('now()'))
+    updated_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(True), server_default=text('now()'))
     node_name: Mapped[str | None] = mapped_column(String(64))
     country_code: Mapped[str | None] = mapped_column(String(2))
 
@@ -372,8 +371,6 @@ class Users(Base):
             ['online_status'], ['online_statuses.id'], ondelete='RESTRICT', name='users_online_status_fkey'
         ),
         PrimaryKeyConstraint('id', name='users_pkey1'),
-        UniqueConstraint('tg_id', name='users_tg_id_key'),
-        UniqueConstraint('tg_username', name='users_tg_username_key'),
         Index(
             'users_tg_id_idx',
             'tg_id',
@@ -613,6 +610,7 @@ class SubNodesOutbox(Base):
             ['node_proto_id'], ['nodes_protocols.id'], ondelete='CASCADE', name='sub_nodes_outbox_node_proto_id_fkey'
         ),
         PrimaryKeyConstraint('id', name='sub_nodes_outbox_pkey'),
+        Index('sub_nodes_outbox_retry_idx', 'is_retried', 'next_retry_at'),
     )
 
     id: Mapped[int] = mapped_column(
@@ -627,5 +625,8 @@ class SubNodesOutbox(Base):
     node_proto_id: Mapped[int] = mapped_column(Integer, nullable=False)
     is_retried: Mapped[bool | None] = mapped_column(Boolean, server_default=text('false'))
     created_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(True), server_default=text('now()'))
+    retry_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, server_default=text('0'))
+    next_retry_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(True))
+    last_error: Mapped[str | None] = mapped_column(Text)
 
     node_proto: Mapped['NodesProtocols'] = relationship('NodesProtocols', back_populates='sub_nodes_outbox')

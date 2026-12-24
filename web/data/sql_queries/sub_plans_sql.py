@@ -240,9 +240,14 @@ class SubPlansQueries:
         INSERT INTO sub_nodes_outbox (user_uuid, operation, user_sub_id, node_proto_id)
         SELECT us.uuid, $3, us.id, le.node_proto_id
         FROM user_subs us
+        JOIN users u ON u.id = us.user_id
         JOIN locations_edit le ON le.sub_plan_id = us.sub_plan_id
         JOIN nodes_protocols np ON np.id = le.node_proto_id AND np.reg_status = $4
         JOIN nodes n ON n.id = np.node_id AND n.is_active = true
+        WHERE us.is_active = true
+          AND NOT us.is_limited
+          AND NOT u.is_deleted
+          AND (us.infinite_expire OR us.expire_date > now())
         RETURNING sub_nodes_outbox.id
         """
         query_add = """
