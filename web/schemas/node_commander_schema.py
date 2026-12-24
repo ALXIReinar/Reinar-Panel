@@ -11,8 +11,8 @@ from web.utils.logger_config import log_event  # noqa: F401
 
 class RemoteExecBaseSchema(BaseModel):
     node_proto_id: int
-    private_ip: IPvAnyAddress
-    api_port: int = Field(gt=0, le=65535)
+    private_ip: IPvAnyAddress | None = None
+    api_port: int | None = Field(default=None, gt=0, le=65535)
 
 
 class ExecCMDNodeSchema(RemoteExecBaseSchema):
@@ -32,8 +32,7 @@ class ExecCMDNodeSchema(RemoteExecBaseSchema):
             r'\$\(',  # Command substitution
             r'[\(\)]',  # Subshell execution
             r'[\{\}]',  # Brace expansion
-            r'>+\s*/dev/',  # Запись/append в /dev/
-            r'>+\s*/etc/',  # Запись/append в /etc/
+            r'[<>]',  # Любые перенаправления ввода/вывода (>, >>, <, <<, 2>)
             r'rm\s+-rf\s+/\*?',  # Рекурсивное удаление от корня
             r':\(\)\{',  # Fork bomb
             r'curl.*\|.*sh',  # Curl pipe to shell
@@ -56,8 +55,8 @@ class ExecCMDNodeSchema(RemoteExecBaseSchema):
 
     @field_validator('private_ip', mode='after')
     @classmethod
-    def validate_private_ip(cls, v: str):
-        return str(v)
+    def validate_private_ip(cls, v):
+        return str(v) if v is not None else None
 
 
 class ReadConfigSchema(BaseModel):

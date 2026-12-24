@@ -234,20 +234,34 @@ async def edit_vnodes_loadout(
 
     # Редачим связки локаций(виртуальные ноды) с тарифным планом
     if attached:
-        job = await arq.enqueue_job('pointed_bulk_action', attached, CoreProtoActions.word_add)
-        log_event(
-            f"Закинули в фон вставку впн-пользователей на новые ноды(локации) | sub_plan_id: \033[35m{plan_id}\033[0m; job_id: \033[31m{job.job_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m",
-            request=request,
-        )
-        add_job = job.job_id
+        try:
+            job = await arq.enqueue_job('pointed_bulk_action', attached, CoreProtoActions.word_add)
+            add_job = job.job_id if job is not None else None
+            log_event(
+                f"Закинули в фон вставку впн-пользователей на новые ноды(локации) | sub_plan_id: \033[35m{plan_id}\033[0m; job_id: \033[31m{add_job}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m",
+                request=request,
+            )
+        except Exception as exc:
+            log_event(
+                f"Сбой постановки задачи ARQ после коммита (locations/add): изменения зафиксированы, доставка через outbox | sub_plan_id: \033[35m{plan_id}\033[0m; error: \033[31m{repr(exc)}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m",
+                request=request,
+                level='ERROR',
+            )
 
     if detached:
-        job = await arq.enqueue_job('pointed_bulk_action', detached, CoreProtoActions.word_delete)
-        log_event(
-            f"Закинули в фон удаление впн-пользователей с только что удалённых локаций | sub_plan_id: \033[36m{plan_id}\033[0m; job_id: \033[31m{job.job_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m",
-            request=request,
-        )
-        del_job = job.job_id
+        try:
+            job = await arq.enqueue_job('pointed_bulk_action', detached, CoreProtoActions.word_delete)
+            del_job = job.job_id if job is not None else None
+            log_event(
+                f"Закинули в фон удаление впн-пользователей с только что удалённых локаций | sub_plan_id: \033[36m{plan_id}\033[0m; job_id: \033[31m{del_job}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m",
+                request=request,
+            )
+        except Exception as exc:
+            log_event(
+                f"Сбой постановки задачи ARQ после коммита (locations/delete): изменения зафиксированы, доставка через outbox | sub_plan_id: \033[36m{plan_id}\033[0m; error: \033[31m{repr(exc)}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m",
+                request=request,
+                level='ERROR',
+            )
 
     return {
         "success": True,

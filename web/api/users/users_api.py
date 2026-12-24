@@ -114,7 +114,14 @@ async def bulk_create_users(body: UserBulkCreateSchema, request: Request, db: Pg
             )
             raise HTTPException(status_code=404, detail={'success': False, 'message': str(exc)}) from exc
         if event_ids:
-            job_ids = await put_to_arq_bg_bulk(arq, event_ids, CoreProtoActions.word_add)
+            try:
+                job_ids = await put_to_arq_bg_bulk(arq, event_ids, CoreProtoActions.word_add)
+            except Exception as exc:
+                log_event(
+                    f'Сбой постановки задачи ARQ после коммита (bulk/add): изменения зафиксированы, доставка через outbox | error: \033[31m{repr(exc)}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+                    request=request,
+                    level='ERROR',
+                )
 
     log_event(
         f'Создано пользователей | created_users_len: {len(created_users)}; assigned_subs: \033[36m{assigned_count}\033[0m; admin_id: \033[32m{request.state.admin_id}\033[0m',
@@ -150,7 +157,14 @@ async def bulk_assign_plan(body: BulkAssignPlanSchema, request: Request, db: PgS
 
     job_ids = None
     if event_ids:
-        job_ids = await put_to_arq_bg_bulk(arq, event_ids, CoreProtoActions.word_add)
+        try:
+            job_ids = await put_to_arq_bg_bulk(arq, event_ids, CoreProtoActions.word_add)
+        except Exception as exc:
+            log_event(
+                f'Сбой постановки задачи ARQ после коммита (bulk/assign-plan): изменения зафиксированы, доставка через outbox | error: \033[31m{repr(exc)}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+                request=request,
+                level='ERROR',
+            )
 
     log_event(
         f'Массово выданы подписки | sub_plan_id: \033[35m{body.sub_plan_id}\033[0m; assigned: \033[32m{assigned_count}\033[0m; events: \033[33m{len(event_ids)}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
@@ -200,7 +214,14 @@ async def _bulk_action(
     "2. Пробрасываем фоновую задачу на исполнение 'action' на ядрах"
     job_ids = None
     if affected_event_ids:  # Вызываем ARQ только если есть что исполнять на ядрах
-        job_ids = await put_to_arq_bg_bulk(arq, affected_event_ids, body.action)
+        try:
+            job_ids = await put_to_arq_bg_bulk(arq, affected_event_ids, body.action)
+        except Exception as exc:
+            log_event(
+                f'Сбой постановки задачи ARQ после коммита (bulk/action): изменения зафиксированы, доставка через outbox | action: \033[35m{body.action}\033[0m; error: \033[31m{repr(exc)}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+                request=request,
+                level='ERROR',
+            )
 
     log_event(
         f'Обновлено подписок: {affected_subs}; событий для ядер: {len(affected_event_ids)}. Закинули исполнение операции в фон | job_ids: \033[31m{job_ids}\033[0m; action: \033[32m{body.action}\033[0m; admin_id: \033[32m{request.state.admin_id}\033[0m',
@@ -229,9 +250,16 @@ async def bulk_delete_users(body: UserBulkDeleteSchema, request: Request, db: Pg
     deleted_users, delete_events_ids = await db.users.bulk_delete(body.user_ids)
 
     "2. Удаление на впн-ядрах"
-    job_ids = []
+    job_ids: str | list[str] = []
     if delete_events_ids:  # Вызываем ARQ только если есть что удалять из ядер
-        job_ids = await put_to_arq_bg_bulk(arq, delete_events_ids, CoreProtoActions.word_delete)
+        try:
+            job_ids = await put_to_arq_bg_bulk(arq, delete_events_ids, CoreProtoActions.word_delete)
+        except Exception as exc:
+            log_event(
+                f'Сбой постановки задачи ARQ после коммита (bulk/delete): изменения зафиксированы, доставка через outbox | error: \033[31m{repr(exc)}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+                request=request,
+                level='ERROR',
+            )
 
     log_event(
         f'Удалено пользователей: {deleted_users}; событий для ядер: {len(delete_events_ids)}; admin_id: \033[32m{request.state.admin_id}\033[0m',
@@ -301,19 +329,33 @@ async def edit_user_sub(
 
     "Фоновая на удаления из впн-ядер"
     if user_subs_del:
-        del_jobs = await put_to_arq_bg_single(arq, user_subs_del, CoreProtoActions.word_delete)
-        log_event(
-            f'\033[35m[User Subs Editor]\033[0m Отправка удаления впн-пользователей в фон | user_id: \033[34m{user_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
-            request=request,
-        )
+        try:
+            del_jobs = await put_to_arq_bg_single(arq, user_subs_del, CoreProtoActions.word_delete)
+            log_event(
+                f'\033[35m[User Subs Editor]\033[0m Отправка удаления впн-пользователей в фон | user_id: \033[34m{user_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+                request=request,
+            )
+        except Exception as exc:
+            log_event(
+                f'\033[35m[User Subs Editor]\033[0m Сбой постановки задачи ARQ после коммита (delete): изменения зафиксированы, доставка через outbox | user_id: \033[34m{user_id}\033[0m; error: \033[31m{repr(exc)}\033[0m',
+                request=request,
+                level='ERROR',
+            )
 
     "Фоновая на вставку в впн-ядра"
     if users_subs_add:
-        log_event(
-            f'\033[35m[User Subs Editor]\033[0m Отправка вставок подписок пользователя в фон на впн-ядра | user_id: \033[34m{user_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
-            request=request,
-        )
-        add_jobs = await put_to_arq_bg_single(arq, users_subs_add, CoreProtoActions.word_add)
+        try:
+            add_jobs = await put_to_arq_bg_single(arq, users_subs_add, CoreProtoActions.word_add)
+            log_event(
+                f'\033[35m[User Subs Editor]\033[0m Отправка вставок подписок пользователя в фон на впн-ядра | user_id: \033[34m{user_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+                request=request,
+            )
+        except Exception as exc:
+            log_event(
+                f'\033[35m[User Subs Editor]\033[0m Сбой постановки задачи ARQ после коммита (add): изменения зафиксированы, доставка через outbox | user_id: \033[34m{user_id}\033[0m; error: \033[31m{repr(exc)}\033[0m',
+                request=request,
+                level='ERROR',
+            )
 
     return {
         'success': True,

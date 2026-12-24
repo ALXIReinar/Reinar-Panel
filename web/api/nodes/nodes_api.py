@@ -317,14 +317,16 @@ async def reinit_vnodes_api(
         level='ERROR',
     )
     if status == 422:
+        detail_obj = node_resp.get('detail')
+        err_data = detail_obj if isinstance(detail_obj, dict) else node_resp
         raise HTTPException(
             status_code=422,
             detail={
                 'success': False,
                 'message': 'Шаблон виртуальной ноды не прошёл проверку на нод-клиенте, память нод-клиента не изменена',
-                'node_proto_id': node_resp.get('node_proto_id'),
-                'field': node_resp.get('field'),
-                'reason': node_resp.get('reason'),
+                'node_proto_id': err_data.get('node_proto_id'),
+                'field': err_data.get('field'),
+                'reason': err_data.get('reason'),
             },
         )
     raise HTTPException(

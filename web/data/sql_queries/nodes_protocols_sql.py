@@ -5,6 +5,8 @@ from asyncpg import Connection, ForeignKeyViolationError, Pool, UniqueViolationE
 
 from web.utils.anything import CoreProtoActions, VnodeRegStatuses, wildcard_to_ilike
 
+_UNSET: object = object()
+
 
 class NodesProtocolsQueries:
     """Запросы для работы с виртуальными нодами (протоколы на физических нодах)"""
@@ -166,11 +168,11 @@ class NodesProtocolsQueries:
         title: str | None = None,
         metrics_port: int | None = None,
         proto_port: int | None = None,
-        sub_node_address: str | None | int = None,
+        sub_node_address: str | int | None | object = _UNSET,
         user_visible: bool | None = None,
         constant_node_data_obj: dict | None = None,
-        reload_core_command: str | int | None = None,
-        metrics_command: str | int | None = 0,
+        reload_core_command: str | int | None | object = _UNSET,
+        metrics_command: str | int | None | object = _UNSET,
     ) -> tuple[int, str]:
         """
         Универсальное обновление виртуальной ноды.
@@ -205,7 +207,7 @@ class NodesProtocolsQueries:
             params.append(proto_port)
             param_idx += 1
 
-        if sub_node_address != 0:
+        if sub_node_address is not _UNSET and sub_node_address != 0:
             updates.append(f"sub_node_address = ${param_idx}")
             params.append(sub_node_address)
             param_idx += 1
@@ -220,12 +222,12 @@ class NodesProtocolsQueries:
             params.append(constant_node_data_obj)
             param_idx += 1
 
-        if reload_core_command != 0:
+        if reload_core_command is not _UNSET and reload_core_command != 0:
             updates.append(f"reload_core_command = ${param_idx}")
             params.append(reload_core_command)
             param_idx += 1
 
-        if metrics_command != 0:
+        if metrics_command is not _UNSET and metrics_command != 0:
             updates.append(f"metrics_command = ${param_idx}")
             params.append(metrics_command)
             param_idx += 1
@@ -307,7 +309,7 @@ class NodesProtocolsQueries:
         '''
         return await self.conn.fetchrow(query, node_proto_id)
 
-    async def update_config_link(self, node_proto_id: int, sub_ready_link: str):
+    async def update_config_link(self, node_proto_id: int, sub_ready_link: str | None):
         query = 'UPDATE nodes_protocols SET updated_at = NOW(), config_link = $2 WHERE id = $1'
         await self.conn.execute(query, node_proto_id, sub_ready_link)
 

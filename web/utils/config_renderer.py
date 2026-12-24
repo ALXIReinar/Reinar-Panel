@@ -34,7 +34,7 @@ async def generate_config_link_from_raw_content(
         if not isinstance(config_dict, dict):
             raise ValueError("Конвертер должен вернуть объект JSON")
 
-    # 2. Делаем все ключи плоскими (nested.key.path -> nested___key___path)
-    flat_config = flatten(config_dict, separator='___')
+    # 2. Делаем все ключи плоскими (nested.key.path -> nested___key___path); None -> ""
+    flat_config = {k: ('' if v is None else v) for k, v in flatten(config_dict, separator='___').items()}
 
     return render_link(url_template, flat_config)

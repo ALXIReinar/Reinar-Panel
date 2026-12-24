@@ -36,7 +36,14 @@ async def push_reinit(
     """
     url = str(URL.build(scheme='http', host=str(private_ip), port=api_port, path=NodeUris.reinit))
     async with aio_http.post(url, json={'node_proto_ids': node_proto_ids}) as resp:
-        return resp.status, await resp.json()
+        try:
+            payload = await resp.json()
+        except (ClientError, ValueError):
+            raw_text = await resp.text() if hasattr(resp, 'text') else ''
+            payload = {'success': False, 'message': raw_text[:500] or f'HTTP {resp.status}'}
+        if not isinstance(payload, dict):
+            payload = {'success': False, 'message': str(payload)[:500]}
+        return resp.status, payload
 
 
 async def fetch_node_vitals(aio_http: ClientSession, private_ip: str, api_port: int) -> tuple[int, dict]:

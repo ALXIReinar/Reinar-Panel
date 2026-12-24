@@ -113,6 +113,11 @@ def ip_in_networks(ip: str, networks: list[IPv4Network | IPv6Network]) -> bool:
     return any(address in network for network in networks)
 
 
+def node_client_headers() -> dict[str, str]:
+    """Заголовки авторизации для исходящих запросов web → node_client."""
+    return {'X-Node-Secret': env.node_client_secret} if env.node_client_secret else {}
+
+
 def agent_peer(request: Request) -> str:
     """Доверяем только прямому адресу WG. Владелец записи проверяется в SQL."""
     if (

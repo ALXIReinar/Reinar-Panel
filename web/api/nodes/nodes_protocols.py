@@ -263,6 +263,15 @@ async def update_node_protocol_api(
         reload_core_command=body.reload_core_command,
     )
 
+    "Некорректный запрос обновления"
+    if status_code == 400:
+        log_event(
+            f"Некорректный запрос обновления виртуальной ноды | node_proto_id: \033[31m{np_id}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m",
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=400, detail={'success': False, 'message': message})
+
     "Конфликт портов на сервере"
     if status_code == 409:
         log_event(
@@ -281,8 +290,9 @@ async def update_node_protocol_api(
         )
         raise HTTPException(status_code=404, detail={'success': False, 'message': message})
 
+    updated_fields = sorted(body.model_fields_set)
     log_event(
-        f"Виртуальная нода обновлена | node_proto_id: \033[32m{np_id}\033[0m; node_proto_body: \033[36m{repr(body)}\033[0m;admin_id: \033[32m{request.state.admin_id}\033[0m",
+        f"Виртуальная нода обновлена | node_proto_id: \033[32m{np_id}\033[0m; updated_fields: \033[36m{updated_fields}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m",
         request=request,
     )
     return {'success': True, 'message': message}
