@@ -142,11 +142,11 @@ class TestTokenPayloadSchema:
         schema = TokenPayloadSchema(id=1, user_agent=ua, ip="127.0.0.1")
         assert len(schema.user_agent) == 200
 
-    def test_user_agent_too_long_validation_error(self):
-        """User agent длиннее 200 символов вызывает ошибку валидации"""
+    def test_user_agent_too_long_is_truncated(self):
+        """User agent длиннее 200 символов обрезается до 200 символов без ошибки валидации"""
         ua = "A" * 250
-        with pytest.raises(ValidationError):
-            TokenPayloadSchema(id=1, user_agent=ua, ip="127.0.0.1")
+        schema = TokenPayloadSchema(id=1, user_agent=ua, ip="127.0.0.1")
+        assert len(schema.user_agent) == 200
 
     def test_user_agent_html_escaping(self):
         """HTML символы в user_agent должны экранироваться"""

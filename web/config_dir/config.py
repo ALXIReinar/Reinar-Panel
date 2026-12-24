@@ -100,6 +100,7 @@ class Settings(BaseSettings):
     # Приватная сеть нод (WireGuard), CIDR через запятую: с этих адресов без JWT доступны только служебные
     # маршруты /api/v1/server/* (/startup, register/confirm), остальная админка — по JWT. Без значения по умолчанию
     nodes_private_network: list[IPv4Network | IPv6Network] | str
+    node_client_secret: str
     domain: str
 
     # ARQ Settings
@@ -109,7 +110,7 @@ class Settings(BaseSettings):
     node_metrics_queue_limit: int = 10
 
     # Sandbox settings
-    lru_cache_max_size: int = os.getenv("LRU_CACHE_MAX_SIZE", 1000)
+    lru_cache_max_size: int = 1000
     template_runner_socket: str = "/run/reinar-template/runner.sock"
     template_runner_deadline_seconds: float = Field(default=3, gt=0)
     # Необязательные настройки политики библиотек сервиса подписок:

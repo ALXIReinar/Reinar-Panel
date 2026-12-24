@@ -20,11 +20,11 @@ from web.schemas.node_commander_schema import (
     UserCoreProtoActionSchema,
     WriteConfigSchema,
 )
-from web.config_dir.config import NodeExecAiohttpDep, ArqDep
+from web.config_dir.config import NodeExecAiohttpDep, ArqDep, env
 from web.data.postgres import PgSqlDep
 from web.data.redis_storage import RedisDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
-from web.utils.anything import NodeUris, ExecHistoryStatuses, CoreProtoActions
+from web.utils.anything import NodeUris, ExecHistoryStatuses, CoreProtoActions, ip_in_networks
 from web.data.redis_storage import CommandWhitelistCache
 from web.utils.logger_config import log_event
 
@@ -41,28 +41,48 @@ async def execute_cmd_on_node(
     redis: RedisDep,
 ):
     """Выполнение команды на удалённой ноде с валидацией"""
+    node_info = await db.nodes_protocols.get_node_for_config_file(body.node_proto_id)
+    if node_info is None:
+        log_event(
+            f'Виртуальная нода не найдена при remote_execute | node_proto_id: \033[31m{body.node_proto_id}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Виртуальная нода не найдена'})
+
+    target_ip = str(node_info['private_ip']) if node_info['private_ip'] else ''
+    target_port = node_info['api_port']
+    if not target_ip or not target_port or not ip_in_networks(target_ip, env.nodes_private_network):
+        log_event(
+            f'Запрещённый адрес ноды при remote_execute | node_proto_id: \033[31m{body.node_proto_id}\033[0m; private_ip: \033[33m{target_ip}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(
+            status_code=400,
+            detail={'success': False, 'message': 'Приватный IP ноды не задан или не входит в NODES_PRIVATE_NETWORK'},
+        )
+
     log_event(
-        f'Исполняем команду на ноде | node_proto_id: \033[32m{body.node_proto_id}\033[0m; private_ip: \033[33m{body.private_ip}\033[0m; api_port: \033[35m{body.api_port}\033[0m; cmd: \033[36m{body.cmd}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        f'Исполняем команду на ноде | node_proto_id: \033[32m{body.node_proto_id}\033[0m; private_ip: \033[33m{target_ip}\033[0m; api_port: \033[35m{target_port}\033[0m; cmd: \033[36m{body.cmd}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
         request=request,
     )
 
     "Проверка по белому списку"
     if not await CommandWhitelistCache.is_whitelisted(body.cmd, redis, db):
         log_event(
-            f'Команда не прошла по Whitelist | node_proto_id: \033[32m{body.node_proto_id}\033[0m; cmd: \033[36m{body.cmd}\033[0m; base_cmd: \033[37m{body.cmd}\033[0m; private_ip: \033[33m{body.private_ip}\033[0m; api_port: \033[35m{body.api_port}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            f'Команда не прошла по Whitelist | node_proto_id: \033[32m{body.node_proto_id}\033[0m; cmd: \033[36m{body.cmd}\033[0m; base_cmd: \033[37m{body.cmd}\033[0m; private_ip: \033[33m{target_ip}\033[0m; api_port: \033[35m{target_port}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
             request=request,
         )
         raise HTTPException(
             status_code=400, detail={'success': False, 'message': f'Команда {body.cmd} вне белого списка'}
         )
 
-    "Фиксиурем запрос на удалённое исполнение команды"
-    action_id = await db.remote_command_history.save_action(
-        body.node_proto_id, body.private_ip, body.api_port, body.cmd
-    )
+    "Фиксируем запрос на удалённое исполнение команды"
+    action_id = await db.remote_command_history.save_action(body.node_proto_id, target_ip, target_port, body.cmd)
 
     "Отправка команды на ноду"
-    url = str(URL.build(scheme='http', host=str(body.private_ip), port=body.api_port, path=NodeUris.exec_cmd))
+    url = str(URL.build(scheme='http', host=target_ip, port=target_port, path=NodeUris.exec_cmd))
     try:
         async with aio_http.post(url, json={'command': body.cmd}) as resp:
             resp.raise_for_status()
@@ -110,7 +130,7 @@ async def execute_cmd_on_node(
             action_id=action_id, status=ExecHistoryStatuses.failed_on_admin, status_code=500, exception_text=str(e)
         )
         log_event(
-            f'Ошибка на админке | error: {str(e)}; node_proto_id: \033[32m{body.node_proto_id}\033[0m; private_ip: \033[31m{body.private_ip}\033[0m; api_port: \033[33m{body.api_port}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+            f'Ошибка на админке | error: {str(e)}; node_proto_id: \033[32m{body.node_proto_id}\033[0m; private_ip: \033[31m{target_ip}\033[0m; api_port: \033[33m{target_port}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
             request=request,
             level='ERROR',
         )
@@ -268,10 +288,11 @@ async def config_file_write(
                 )
             resp.raise_for_status()
             resp_json = await resp.json()
-            new_config_link = resp_json['config_link']
+            new_config_link = resp_json.get('config_link')
 
-        "Сохраняем новую конфиг-ссылку"
-        await db.nodes_protocols.update_config_link(body.node_proto_id, new_config_link)
+        "Сохраняем новую конфиг-ссылку, если шаблон её сформировал"
+        if new_config_link is not None:
+            await db.nodes_protocols.update_config_link(body.node_proto_id, new_config_link)
         log_event(
             f'Нода записала конфиг-файл | node_proto_id: \033[32m{body.node_proto_id}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
             request=request,

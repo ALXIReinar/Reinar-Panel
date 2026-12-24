@@ -1,9 +1,12 @@
 from datetime import datetime  # noqa: I001
+from ipaddress import ip_address
 from typing import Annotated
 from pydantic import Field, BaseModel, IPvAnyAddress, field_validator
 
+from web.config_dir.config import env
 from web.schemas.nodes_protocols_schema import VNodeListItem
 from web.schemas.response_schema import DatabaseRow, MessageResponse
+from web.utils.anything import ip_in_networks
 
 # По nodes.title нод-клиент находит себя (/startup, переменная NODE_TITLE): длина и набор символов —
 # такие, чтобы имя без сюрпризов проходило в URL и в install.sh (буквы любых алфавитов, цифры, пробел, _ . -)
@@ -21,6 +24,21 @@ def _normalize_country_code(v: str | None) -> str | None:
     return cleaned
 
 
+def _validate_private_ip(v: IPvAnyAddress | str | None) -> str | None:
+    """Проверяет, что private_ip — валидный IP внутри NODES_PRIVATE_NETWORK и не loopback/link-local."""
+    if v is None:
+        return None
+    try:
+        addr = ip_address(str(v).strip())
+    except ValueError as exc:
+        raise ValueError('private_ip должен быть валидным IP-адресом') from exc
+    if addr.is_loopback or addr.is_unspecified or addr.is_link_local:
+        raise ValueError('private_ip не может быть loopback, link-local или неопределённым адресом')
+    if not ip_in_networks(str(addr), env.nodes_private_network):
+        raise ValueError('private_ip должен входить в NODES_PRIVATE_NETWORK')
+    return str(addr)
+
+
 class NodeCreateSchema(BaseModel):
     """Схема для создания физической ноды"""
 
@@ -31,10 +49,15 @@ class NodeCreateSchema(BaseModel):
     is_active: bool = Field(default=True, description="Активна ли нода")
     country_code: str | None = Field(default=None, description="Код страны ISO 3166-1 alpha-2 (DE, FI, NL...)")
 
-    @field_validator('ip', 'private_ip', mode='after')
+    @field_validator('ip', mode='after')
     @classmethod
     def ipvany2str(cls, v):
         return str(v)
+
+    @field_validator('private_ip', mode='after')
+    @classmethod
+    def validate_private_ip(cls, v):
+        return _validate_private_ip(v)
 
     @field_validator('country_code', mode='before')
     @classmethod
@@ -60,6 +83,11 @@ class NodeUpdateSchema(BaseModel):
     )
     is_active: bool | None = Field(None, description="Активна ли нода")
     country_code: str | None = Field(None, description="Код страны ISO 3166-1 alpha-2; null или '' очищает поле")
+
+    @field_validator('private_ip', mode='after')
+    @classmethod
+    def validate_private_ip(cls, v):
+        return _validate_private_ip(v)
 
     @field_validator('country_code', mode='before')
     @classmethod

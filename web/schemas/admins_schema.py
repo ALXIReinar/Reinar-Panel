@@ -95,17 +95,13 @@ class TokenPayloadSchema(BaseModel):
 
     @field_validator('user_agent', mode='before')
     @classmethod
-    def coerce_user_agent(cls, value: str | None) -> str:
-        return '' if value is None else value
-
-    @field_validator('user_agent', mode='after')
-    @classmethod
-    def sanitize_user_agent(cls, value: str) -> str:
-        # Экранируем HTML и удаляем потенциально опасные символы
-        sanitized = html.escape(value)
-        # Удаляем управляющие символы
+    def sanitize_user_agent(cls, value: str | None) -> str:
+        if value is None:
+            return ''
+        # Экранируем HTML и удаляем потенциально опасные символы до проверки max_length
+        sanitized = html.escape(str(value))
         sanitized = ''.join(char for char in sanitized if ord(char) >= 32)
-        return sanitized[:200]  # Обрезаем до максимума
+        return sanitized[:200]
 
 
 class AdminLogInSchema(BaseModel):
