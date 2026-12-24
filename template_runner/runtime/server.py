@@ -4,6 +4,7 @@ import math
 import os
 import signal
 import socket
+import struct
 import sys
 import time
 from collections import OrderedDict
@@ -25,15 +26,24 @@ from template_runner.core.protocol import (
     write_frame,
     write_payload,
 )
+from template_runner.runtime.relay import CORE_SOCKET_DIR_ENV_VAR, validate_core_socket_path
 
 _MAX_SOURCE_SIZE = 1024 * 1024
 _RESPONSE_WRITE_TIMEOUT = 5.0
+_PEERCRED_STRUCT = struct.Struct("3i")
 
 
 class Worker:
-    def __init__(self, permitted: frozenset[str], *, policy_path: Path | None = None):
+    def __init__(
+        self,
+        permitted: frozenset[str],
+        *,
+        policy_path: Path | None = None,
+        core_socket_dir: Path | None = None,
+    ):
         self.permitted = permitted
         self.policy_path = policy_path
+        self.core_socket_dir = core_socket_dir
         self.process: asyncio.subprocess.Process | None = None
 
     async def start(self) -> None:
@@ -41,6 +51,8 @@ class Worker:
         worker_env = {name: os.environ[name] for name in ("PATH", "PYTHONPATH", POLICY_ENV_VAR) if name in os.environ}
         if self.policy_path is not None:
             worker_env[POLICY_ENV_VAR] = str(self.policy_path)
+        if self.core_socket_dir is not None:
+            worker_env[CORE_SOCKET_DIR_ENV_VAR] = str(self.core_socket_dir)
         try:
             self.process = await asyncio.create_subprocess_exec(
                 sys.executable,
@@ -96,6 +108,8 @@ class TemplateServer:
         policy_path: Path | None = None,
         check_installed: bool = True,
         policy_context: str | None = None,
+        core_socket_dir: Path | None = None,
+        allowed_uids: frozenset[int] | None = None,
     ):
         if workers < 1 or queue_limit < 0 or max_deadline <= 0 or not math.isfinite(max_deadline):
             raise ValueError("Некорректные лимиты исполнителя")
@@ -103,7 +117,12 @@ class TemplateServer:
         effective_allowed = effective_base | permitted
         if check_installed:
             ensure_packages_installed(effective_allowed, context=policy_context)
-        self.workers = [Worker(permitted, policy_path=policy_path) for _ in range(workers)]
+        self._configured_core_socket_dir = core_socket_dir.resolve() if core_socket_dir is not None else None
+        self.core_socket_dir: Path | None = self._configured_core_socket_dir
+        self.allowed_uids = allowed_uids
+        self.workers = [
+            Worker(permitted, policy_path=policy_path, core_socket_dir=self.core_socket_dir) for _ in range(workers)
+        ]
         self.allowed_packages = sorted(effective_allowed)
         self.max_pending = workers + queue_limit
         self.max_deadline = max_deadline
@@ -115,7 +134,9 @@ class TemplateServer:
 
     async def start(self, path: Path) -> asyncio.Server:
         path.parent.mkdir(parents=True, exist_ok=True)
+        self.core_socket_dir = (self._configured_core_socket_dir or path.parent).resolve()
         for worker in self.workers:
+            worker.core_socket_dir = self.core_socket_dir
             async with asyncio.timeout(self.max_deadline):
                 await worker.start()
             self.idle.append(worker)
@@ -200,6 +221,21 @@ class TemplateServer:
             job.cancel()
             await asyncio.gather(disconnect, job, return_exceptions=True)
 
+    def _is_peer_authorized(self, writer: asyncio.StreamWriter) -> bool:
+        if self.allowed_uids is None:
+            return True
+        if not hasattr(socket, "SO_PEERCRED"):
+            return False
+        sock = writer.get_extra_info("socket")
+        if sock is None:
+            return False
+        try:
+            raw_cred = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, _PEERCRED_STRUCT.size)
+            _, peer_uid, _ = _PEERCRED_STRUCT.unpack(raw_cred)
+        except OSError:
+            return False
+        return peer_uid in self.allowed_uids
+
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
         if task is not None:
@@ -207,6 +243,9 @@ class TemplateServer:
         write_timeout = min(_RESPONSE_WRITE_TIMEOUT, self.max_deadline)
         aborted = False
         try:
+            if not self._is_peer_authorized(writer):
+                aborted = True
+                return
             while True:
                 request = await read_frame(reader, frame_timeout=self.max_deadline)
                 duration_limit = request.get("deadline")
@@ -232,6 +271,9 @@ class TemplateServer:
                     async with asyncio.timeout(deadline - time.monotonic()):
                         payload = await read_payload(reader)
                         request["source"] = await self._source(reader, writer, script_id)
+                    if request.get("core_socket") is not None:
+                        validated_core = validate_core_socket_path(request.get("core_socket"), self.core_socket_dir)
+                        request["core_socket"] = str(validated_core)
                     result = await self._run_until_disconnect(reader, request, payload, deadline)
                 except TemplateError as exc:
                     error_frame: dict[str, Any] = {"error": exc.code}
@@ -268,7 +310,9 @@ class TemplateServer:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Локальный исполнитель скриптов шаблонов")
     parser.add_argument("--socket", type=Path, required=True)
-    parser.add_argument("--socket-mode", type=lambda mode: int(mode, 8), default=0o770)
+    parser.add_argument("--socket-mode", type=lambda mode: int(mode, 8), default=0o660)
+    parser.add_argument("--core-socket-dir", type=Path, default=None)
+    parser.add_argument("--allowed-uid", action="append", type=int, default=None)
     parser.add_argument("--role", default=None, help="Роль политики библиотек из YAML (например: admin, sub, node)")
     parser.add_argument("--policy", type=Path, default=None, help="Путь к YAML-файлу политики библиотек")
     parser.add_argument("--allow", action="append", default=[])
@@ -297,6 +341,8 @@ async def serve(args: argparse.Namespace) -> None:
         policy_path=getattr(args, "policy", None),
         extra_allow=list(args.allow),
     )
+    raw_allowed_uids = getattr(args, "allowed_uid", None)
+    allowed_uids = frozenset(raw_allowed_uids) if raw_allowed_uids else None
     server = TemplateServer(
         workers=args.workers,
         queue_limit=args.queue_limit,
@@ -306,6 +352,8 @@ async def serve(args: argparse.Namespace) -> None:
         policy_path=resolved_policy_path,
         check_installed=True,
         policy_context=policy_context,
+        core_socket_dir=getattr(args, "core_socket_dir", None),
+        allowed_uids=allowed_uids,
     )
     exited = asyncio.Event()
     loop = asyncio.get_running_loop()

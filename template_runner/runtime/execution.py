@@ -221,7 +221,7 @@ async def execute(
     declared = {name.strip().partition(".")[0] for name in (libraries or "").split(",") if name.strip()}
     if not declared <= (permitted | TemplateCompiler.allowed_packages):
         raise TemplateError("dependency_denied")
-    if scope_id is None:
+    if scope_id is None or validate:
         scope = _initialize(code, libraries)
     else:
         key = (scope_id, source, libraries)

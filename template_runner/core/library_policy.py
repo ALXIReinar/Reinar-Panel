@@ -44,12 +44,22 @@ class MissingPolicyPackagesError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class ModuleRestriction:
+    """Декларативные ограничения песочницы для конкретного пакета из YAML-политики."""
+
+    allowed_submodules: frozenset[str] | None = None
+    allowed_attrs: frozenset[str] | None = None
+    blocked_attrs: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
 class LibraryPolicy:
     """Кэшируемое представление политики библиотек из YAML."""
 
     path: Path
     base: frozenset[str]
     roles: Mapping[str, frozenset[str]]
+    module_restrictions: Mapping[str, ModuleRestriction] = MappingProxyType({})
 
     def role_extra(self, role: str) -> frozenset[str]:
         if role not in self.roles:
@@ -65,6 +75,39 @@ def _normalize_package_list(raw: object, section: str, path: Path) -> frozenset[
     if not isinstance(raw, list) or not all(isinstance(item, str) and item.strip() for item in raw):
         raise ValueError(f"Некорректная секция '{section}' в {path}: ожидается список непустых строк")
     return frozenset(item.strip() for item in raw)
+
+
+def _parse_module_restrictions(raw: object, path: Path) -> Mapping[str, ModuleRestriction]:
+    if raw is None:
+        return MappingProxyType({})
+    if not isinstance(raw, dict):
+        raise ValueError(f"Некорректная секция 'module_restrictions' в {path}: ожидается словарь")
+    restrictions: dict[str, ModuleRestriction] = {}
+    for module_name, cfg in raw.items():
+        if not isinstance(module_name, str) or not module_name.strip() or not isinstance(cfg, dict):
+            raise ValueError(f"Некорректная запись в 'module_restrictions' ({path}): {module_name!r}")
+        key = module_name.strip()
+        allowed_submodules: frozenset[str] | None = None
+        if "allowed_submodules" in cfg:
+            allowed_submodules = _normalize_package_list(
+                cfg["allowed_submodules"], f"module_restrictions.{key}.allowed_submodules", path
+            )
+        allowed_attrs: frozenset[str] | None = None
+        if "allowed_attrs" in cfg:
+            allowed_attrs = _normalize_package_list(
+                cfg["allowed_attrs"], f"module_restrictions.{key}.allowed_attrs", path
+            )
+        blocked_attrs: frozenset[str] = frozenset()
+        if "blocked_attrs" in cfg:
+            blocked_attrs = _normalize_package_list(
+                cfg["blocked_attrs"], f"module_restrictions.{key}.blocked_attrs", path
+            )
+        restrictions[key] = ModuleRestriction(
+            allowed_submodules=allowed_submodules,
+            allowed_attrs=allowed_attrs,
+            blocked_attrs=blocked_attrs,
+        )
+    return MappingProxyType(restrictions)
 
 
 def resolve_policy_path(path: str | Path | None = None) -> Path:
@@ -93,7 +136,13 @@ def _load_policy_cached(resolved_path: Path) -> LibraryPolicy:
         str(role_name): _normalize_package_list(pkgs, f"roles.{role_name}", resolved_path)
         for role_name, pkgs in raw_roles.items()
     }
-    return LibraryPolicy(path=resolved_path, base=base, roles=MappingProxyType(roles))
+    module_restrictions = _parse_module_restrictions(data.get("module_restrictions"), resolved_path)
+    return LibraryPolicy(
+        path=resolved_path,
+        base=base,
+        roles=MappingProxyType(roles),
+        module_restrictions=module_restrictions,
+    )
 
 
 def load_library_policy(path: str | Path | None = None) -> LibraryPolicy:

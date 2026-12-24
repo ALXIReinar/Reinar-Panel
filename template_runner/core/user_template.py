@@ -29,8 +29,8 @@ def create_vpn_like_user(
     try:
         if (
             not isinstance(required_user_data_obj, dict)
-            or not isinstance(constant_user_data_obj, dict)
-            or not isinstance(constant_node_data_obj, dict)
+            or (constant_user_data_obj is not None and not isinstance(constant_user_data_obj, dict))
+            or (constant_node_data_obj is not None and not isinstance(constant_node_data_obj, dict))
         ):
             raise TypeError('Поля шаблона пользователя и констант ноды должны быть JSON-объектами')
         required_user_obj = resolve_user_template(
@@ -40,8 +40,8 @@ def create_vpn_like_user(
         )
         final_user_obj = {
             **required_user_obj,
-            **constant_user_data_obj,
-            **constant_node_data_obj,
+            **(constant_user_data_obj or {}),
+            **(constant_node_data_obj or {}),
             'user_uuid': user_uuid,
             'user_sub_id': str(user_sub_id),
         }

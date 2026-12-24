@@ -98,35 +98,43 @@ class TemplateClient:
             raise TemplateError("unavailable") from exc
 
     async def _request(self, script: str, request: dict[str, Any], payload: bytes) -> Any:
-        reader, writer = await self._connection()
-        reusable = False
-        try:
-            await write_frame(writer, request)
-            await write_payload(writer, payload)
-            response = await read_frame(reader)
-            if response.get("error") == "source_required":
-                await write_frame(writer, {"source": script})
+        force_new = False
+        while True:
+            reader, writer, reused = await self._connection(force_new=force_new)
+            reusable = False
+            try:
+                await write_frame(writer, request)
+                await write_payload(writer, payload)
                 response = await read_frame(reader)
-            reusable = True
-            if error := response.get("error"):
-                raise TemplateError(error, detail=response.get("detail"))
-            result = response["result"]
-            if response.get("bytes"):
-                return b64decode(result, validate=True)
-            return result
-        finally:
-            if reusable and not self._closed:
-                self._idle.append((reader, writer))
-            else:
-                writer.close()
+                if response.get("error") == "source_required":
+                    await write_frame(writer, {"source": script})
+                    response = await read_frame(reader)
+                reusable = True
+                if error := response.get("error"):
+                    raise TemplateError(error, detail=response.get("detail"))
+                result = response["result"]
+                if response.get("bytes"):
+                    return b64decode(result, validate=True)
+                return result
+            except (EOFError, OSError):
+                if not reused or force_new:
+                    raise
+                force_new = True
+            finally:
+                if reusable and not self._closed:
+                    self._idle.append((reader, writer))
+                else:
+                    writer.close()
 
-    async def _connection(self) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-        while self._idle:
-            reader, writer = self._idle.pop()
-            if not reader.at_eof() and not writer.is_closing():
-                return reader, writer
-            writer.close()
-        return await asyncio.open_unix_connection(self.socket_path)
+    async def _connection(self, *, force_new: bool = False) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, bool]:
+        if not force_new:
+            while self._idle:
+                reader, writer = self._idle.pop()
+                if not reader.at_eof() and not writer.is_closing():
+                    return reader, writer, True
+                writer.close()
+        reader, writer = await asyncio.open_unix_connection(self.socket_path)
+        return reader, writer, False
 
 
 async def _run_readiness_check(socket_path: str, deadline_seconds: float) -> int:

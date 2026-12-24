@@ -23,7 +23,7 @@ def render_link(template: str, values: dict) -> str:
         value = values.get(key, '')
         if isinstance(value, (dict, list)):
             raise LinkTemplateError('Для подстановки требуется скалярное значение')
-        text = str(value)
+        text = '' if value is None else str(value)
         size += match.start() - offset + len(text)
         if size > MAX_LENGTH:
             raise LinkTemplateError('Слишком длинная конфиг-ссылка')
