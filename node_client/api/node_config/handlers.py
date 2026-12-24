@@ -1,5 +1,7 @@
 import asyncio
+import os
 import shutil
+import stat
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,7 +45,8 @@ async def create_backup(filepath: str, node_proto_id: int | None = None) -> str:
 
 def _copy_backup(filepath: str, node_proto_id: int | None = None) -> str:
     backup_dir = _backup_dir()
-    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup_dir.mkdir(parents=True, exist_ok=True, mode=stat.S_IRWXU)
+    os.chmod(backup_dir, stat.S_IRWXU)
 
     source_path = Path(filepath)
     if not source_path.exists():
@@ -54,8 +57,9 @@ def _copy_backup(filepath: str, node_proto_id: int | None = None) -> str:
     backup_name = f"{prefix}{source_path.name}_{timestamp_ms}.backup"
     backup_path = backup_dir / backup_name
 
-    # Копируем файл с сохранением метаданных
+    # Копируем файл с сохранением метаданных и ограничиваем права до 0600
     shutil.copy2(filepath, backup_path)
+    os.chmod(backup_path, 0o600)
 
     return str(backup_path)
 

@@ -22,7 +22,7 @@ class ConfigWriteSchema(BaseModel):
     node_proto_id: int = Field(description="ID виртуальной ноды")
     path: str = Field(..., min_length=1, description="Путь к конфигурационному файлу")
     content: str = Field(..., description="Новое содержимое файла")
-    tmp_link: str = Field(..., description="Шаблон ссылки (proto_templates.url_tmp)")
+    tmp_link: str | None = Field(default=None, description="Шаблон ссылки (proto_templates.url_tmp)")
     transfer_users: bool = Field(
         default=False,
         description="Перенести списки пользователей из старого файла в новый (админка: передан flatten_json_users_key)",
@@ -43,7 +43,7 @@ class ConfigWriteResponseSchema(BaseModel):
     success: bool
     message: str
     path: str
-    config_link: str
+    config_link: str | None = None
 
 
 class ConfigBackupsRequestSchema(BaseModel):
@@ -91,7 +91,7 @@ class ConfigRollbackRequestSchema(BaseModel):
     node_proto_id: int = Field(description="ID виртуальной ноды")
     path: str = Field(..., min_length=1, description="Путь к конфигурационному файлу")
     version_id: str = Field(..., min_length=1, max_length=255, description="Имя файла бэкапа")
-    tmp_link: str = Field(default="", description="Шаблон ссылки (proto_templates.url_tmp)")
+    tmp_link: str | None = Field(default=None, description="Шаблон ссылки (proto_templates.url_tmp)")
     transfer_users: bool = Field(
         default=False,
         description="Перенести текущих пользователей из активного конфига при откате",
@@ -102,5 +102,5 @@ class ConfigRollbackResponseSchema(BaseModel):
     success: bool = True
     message: str
     path: str
-    config_link: str
+    config_link: str | None = None
     restored_version_id: str

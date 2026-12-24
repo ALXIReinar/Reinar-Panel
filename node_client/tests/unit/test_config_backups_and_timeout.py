@@ -85,20 +85,31 @@ async def test_config_backups_list_read_and_rollback(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_execute_streaming_command_timeout_returns_partial_stdout_200(monkeypatch):
+async def test_execute_streaming_command_timeout_returns_partial_stdout_200(monkeypatch, tmp_path):
     """H-01: блокирующая/стриминговая команда завершается по таймауту (200, timed_out=True) с возвратом stdout."""
+    import tempfile
+
     monkeypatch.setattr(node_env, "command_timeout", 1)
-    app = FastAPI()
-    app.include_router(main_router)
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/api/v1/server/node/execute",
-            json={"command": "python3 -u -c 'import time; print(\"stream-line-1\", flush=True); time.sleep(10)'"},
-        )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["success"] is False
-        assert data["timed_out"] is True
-        assert data["exit_code"] == -1
-        assert "stream-line-1" in data["stdout"]
+    script = tempfile.NamedTemporaryFile("w", suffix=".py", prefix="s_", dir="/tmp", delete=False)
+    try:
+        script.write('import time\nprint("stream-line-1", flush=True)\ntime.sleep(10)\n')
+        script.close()
+        app = FastAPI()
+        app.include_router(main_router)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.post(
+                "/api/v1/server/node/execute",
+                json={"command": f"python3 -u {script.name}"},
+            )
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["success"] is False
+            assert data["timed_out"] is True
+            assert data["exit_code"] == -1
+            assert "stream-line-1" in data["stdout"]
+    finally:
+        import asyncio
+        from pathlib import Path
+
+        await asyncio.to_thread(Path(script.name).unlink, missing_ok=True)

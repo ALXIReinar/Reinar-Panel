@@ -11,7 +11,7 @@ from starlette.responses import JSONResponse
 
 from node_client.api.proto_core.write_behind_caching_file import CoreBuffersDep
 from node_client.config import AioHttpAdminDep
-from node_client.exceptions import AdminPanelError, NodeInitError
+from node_client.exceptions import AdminPanelError, NodeAuditError, NodeInitError
 from node_client.schemas.node_startup_schema import ReinitRequestSchema
 from node_client.utils.logger_config import log_event
 
@@ -49,6 +49,37 @@ async def reinit_nodes(
         return JSONResponse(
             status_code=422,
             content={"success": False, "node_proto_id": e.node_proto_id, "field": e.field, "reason": e.reason},
+        )
+    except NodeAuditError as e:
+        log_event(
+            f"Ошибка строгого аудита при реинициализации, нода откачена | node_proto_id: \033[31m{e.node_proto_id}\033[0m; reason: \033[34m{e.reason}\033[0m",
+            request=request,
+            level='ERROR',
+        )
+        return JSONResponse(
+            status_code=422,
+            content={
+                "success": False,
+                "node_proto_id": e.node_proto_id,
+                "field": "audit",
+                "reason": e.reason,
+                "message": f"Ошибка аудита виртуальной ноды {e.node_proto_id}: {e.reason}",
+            },
+        )
+    except (ValueError, OSError) as e:
+        log_event(
+            f"Ошибка аудита/ФС при реинициализации: \033[31m{repr(e)}\033[0m",
+            request=request,
+            level='ERROR',
+        )
+        return JSONResponse(
+            status_code=422,
+            content={
+                "success": False,
+                "field": "audit",
+                "reason": str(e),
+                "message": f"Ошибка аудита при реинициализации: {e}",
+            },
         )
 
     log_event(

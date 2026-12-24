@@ -155,17 +155,21 @@ def decode_stream(data: str | bytes | None) -> str:
 
 
 def run_shell_with_pgroup_timeout(command: str, timeout: int) -> subprocess.CompletedProcess[str]:
-    """Запускает команду в отдельной группе процессов; при таймауте убивает всю группу и возвращает накопленный вывод."""
-    proc = subprocess.Popen(
-        command,
-        # Эндпоинт намеренно выполняет shell-команды: админка шлёт только команды из whitelist_commands,
-        # доступ к нод-клиенту — только из приватной сети (OnlyAdminAccessMiddleware)
-        shell=True,  # nosemgrep
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
+    """Запускает команду без shell (argv через shlex.split) в отдельной группе процессов; при таймауте убивает группу."""
+    args = shlex.split(command)
+    if not args:
+        raise ValueError("Пустая команда")
+    try:
+        proc = subprocess.Popen(
+            args,
+            shell=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+    except FileNotFoundError as exc:
+        return subprocess.CompletedProcess(command, 127, '', f'Command not found: {args[0]} ({exc})')
     try:
         out, err = proc.communicate(timeout=timeout)
         return subprocess.CompletedProcess(command, proc.returncode, out, err)

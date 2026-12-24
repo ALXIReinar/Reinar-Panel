@@ -14,3 +14,11 @@ def test_no_expressions(template):
 def test_two_stages():
     template = 'scheme://{custom}@{n_address}:{{ ports___0 }}'
     assert generate_link_from_json(template, {'ports': [443]}) == (True, 'scheme://{custom}@{n_address}:443')
+
+
+def test_null_value_renders_as_empty_string_not_none():
+    """#29: null-значение в JSON-конфиге подставляется как пустая строка, а не 'None'."""
+    template = 'vless://u@h:443?sni={{ sni }}&sid={{ sid }}'
+    ok, link = generate_link_from_json(template, {'sni': None, 'sid': 'abcd'})
+    assert ok is True
+    assert link == 'vless://u@h:443?sni=&sid=abcd'
