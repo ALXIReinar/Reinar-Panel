@@ -51,6 +51,7 @@ src/
 - Выводи все видимые тексты (заголовки, кнопки, колонки, плейсхолдеры, тултипы, тосты, валидацию) только через `t("domain.section.key")` из `src/locales/en.json`.
 - Не пиши сырые текстовые литералы в JSX, кроме технических значений вроде IP, портов, кодов протоколов.
 - При добавлении ключа в `src/locales/en.json` TypeScript проверяет его наличие в вызовах `t(...)`.
+- **Не читай `src/locales/en.json` целиком заранее** (900+ строк висят в контексте): ищи нужный неймспейс через `grep` непосредственно перед добавлением ключей.
 
 ## Команды
 
@@ -64,7 +65,10 @@ pnpm run madge         # поиск циклических импортов
 pnpm run test          # Vitest (unit и компонентные тесты)
 ```
 
-В монорепо ReinarPanel запускай команды и через `./run.py frontend <dev|build|test|typecheck|check|gen-api>`.
+В монорепо ReinarPanel запускай команды и через `./run.py frontend <dev|build|test|typecheck|check|gen-api|api-inspect|verify-ui>`:
+- `./run.py frontend api-inspect <фильтр>` — компактный просмотр маршрутов и схем из `frontend/openapi.json` (вместо чтения 5500-строчного `schema.d.ts` кусками).
+- `./run.py frontend test` — автоматически передаёт `--reporter=dot` и убирает рекламный баннер `i18next Locize` при не-TTY запуске (полный лог в `.claude/logs/vitest-frontend.log`).
+- `./run.py frontend verify-ui --routes /,/nodes` — пакетный Playwright-обход экранов (`1280×800`, `1440×900`, `dark`/`light`, console/network/API-запросы/DOM-переполнения, скриншоты в `/tmp/playwright-mcp/`).
 
 ## Автоматические проверки (хуки)
 
@@ -74,13 +78,17 @@ pnpm run test          # Vitest (unit и компонентные тесты)
 - **правка через Bash**: Biome сообщает те же ошибки без автофикса. Правь через Edit/Write.
 - **конец хода (Stop)**: `tsc --noEmit`, полный Biome по диффу, `knip`, `madge` (циклы), `semgrep` (`typescript` + `react`).
 
-Реакция:
-- чини только относящееся к задаче;
-- используй `any`, `@ts-ignore`, `@ts-expect-error`, `biome-ignore`, `nosemgrep` только с конкретной причиной в том же комментарии.
+Правила экономии ходов с хуками и статикой:
+- **Двухступенчатый чек**: перед полным прогоном сначала запускай быстрый preflight `pnpm run typecheck && pnpm run knip`, и только после зелёного preflight — `lint`, `madge`, `test`, `build`.
+- **Biome `PostToolUse`**: добавляй импорт и его использование строго в **одном** `edit_file` (иначе Biome сразу удалит «неиспользуемый» импорт). После удаления кода не вызывай второй `edit_file` для чистки освободившихся импортов — Biome уже удалил их.
+- Не ставь `export` на внутренние типы/хелперы, не используемые вне модуля (их ловит `knip`).
+- Чини только относящееся к задаче; используй `any`, `@ts-ignore`, `@ts-expect-error`, `biome-ignore`, `nosemgrep` только с конкретной причиной в том же комментарии.
 
 ## MCP-инструменты и проверка в браузере
 
-- **Playwright MCP (`playwright`)**: после UI-правок проверяй визуал и runtime в headless Chromium (`1440×900` и `1280×800`). Осмотри скриншоты. Требуй 0 ошибок консоли и 0 неожиданных `4xx`/`5xx`.
+- **Пакетная проверка (`verify-ui`) + Playwright MCP (`playwright`)**: для массового обхода маршрутов, тем, viewport'ов и проверки layout-регрессий используй `./run.py frontend verify-ui` (скриншоты сохраняются в `/tmp/playwright-mcp/`). Playwright MCP применяй точечно для сложных интерактивных сценариев (формы, модалки, сохранение).
+- **Визуальный осмотр скриншотов**: открывай PNG с `MediaResolution: "medium"` (`high` — только для разбора конкретного дефекта) либо делегируй осмотр субагенту с чистым контекстом, чтобы не раздувать основной контекст.
+- На большом контексте не выноси одиночные служебные вызовы (`browser_close`, `update_steps`) в отдельный ход — объединяй их с последним рабочим действием.
 - **Context7 MCP (`context7`)**: сверяй актуальный API Tailwind v4, React 19, TanStack Query/Table v8, React Router v7, CodeMirror 6.
 - **shadcn MCP (`shadcn`)**: подбирай и добавляй компоненты реестра. Не изобретай примитивы вручную.
 - В конце фронтенд-задачи запускай чеклист `frontend-verify`.

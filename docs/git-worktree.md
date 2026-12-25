@@ -14,7 +14,17 @@ git worktree add -b backlog/task-1 "$worktree_dir" HEAD
 cd "$worktree_dir"
 ```
 
-`git worktree add` берёт указанный коммит. `prepare` копирует локальный harness, правила и навыки Codex, генерирует проектные хуки и ссылается на Python-окружение исходного checkout. Скрипт берёт тестовый Compose-файл из рабочего дерева исходного checkout. Для параллельного запуска в нём должны быть удалены фиксированные `container_name`.
+`git worktree add` берёт указанный коммит. `prepare` копирует локальный harness, правила и навыки Codex/Antigravity (`.agents/skills`, `.claude/skills`), генерирует проектные хуки и ссылается на Python-окружение исходного checkout. Скрипт берёт тестовый Compose-файл из рабочего дерева исходного checkout. Для параллельного запуска в нём должны быть удалены фиксированные `container_name`.
+
+## Обновить харнесс в существующем worktree
+
+После доработки `devharness/`, `run.py`, скиллов или правил в основном checkout синхронизируй существующий worktree без сброса БД, секретов и кода ветки:
+
+```bash
+/usr/bin/python3 -m devharness.worktree sync ../ReinarPanel-fe-web
+# С копированием обновлённого frontend/CLAUDE.md:
+/usr/bin/python3 -m devharness.worktree sync ../ReinarPanel-fe-web --with-frontend-claude
+```
 
 ## Запустить стек и тесты
 
@@ -23,11 +33,20 @@ cd "$worktree_dir"
 ```bash
 ./run.py env up
 ./run.py env init
-./run.py env status
+./run.py env status           # PG, Redis, Alembic, шаблоны + статус Web/Sub API, Mock node и Vite dev
 ./run.py web tests -q
 ./run.py sub tests -q
 ./run.py arq_worker tests -q
 ./run.py node_client tests -q --protocol '*'
+```
+
+Для фронтенд-worktree также доступны:
+
+```bash
+./run.py env dev-api up --service web
+./run.py frontend api-inspect <фильтр>     # компактный просмотр схем из frontend/openapi.json
+./run.py frontend test                     # компактный вывод Vitest (--reporter=dot, без баннера Locize)
+./run.py frontend verify-ui --routes /,/nodes  # пакетная Playwright-проверка (скриншоты в /tmp/playwright-mcp/)
 ```
 
 `prepare` создаёт единый `.claude/test-stack.env` для всех сервисов worktree с отдельными портами и томами (`reinar_test_wt_<name>`). `./run.py env up` поднимает PostgreSQL и Redis, `./run.py env init` накатывает миграции и `seed_data.json`, а `./run.py <сервис> tests` и MCP `test-postgresql` автоматически подключаются к этой БД. Окружение Python общее, поэтому изменения зависимостей требуют отдельной `.venv`.
