@@ -64,6 +64,7 @@ class OrderItem(DatabaseRow):
 class OutboxEvent(DatabaseRow):
     id: int
     user_sub_id: int
+    user_id: int | None = None
     node_proto_id: int
     operation: int
     is_retried: bool | None

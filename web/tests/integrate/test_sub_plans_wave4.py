@@ -57,3 +57,33 @@ async def test_plan_hide_config_settings_crud(client, sub_plan_seed):
     listing = (await client.get(f"{PLANS}/all")).json()["plans"]
     plan = next(p for p in listing if p["id"] == plan_id)
     assert plan["hide_config_settings"] is True
+
+
+@pytest.mark.asyncio
+async def test_plans_all_server_sorting(client, db_pool):
+    """Блок A: GET /plans/all поддерживает order_by (position, is_active, id) и order_dir (asc, desc)."""
+    p1 = await db_pool.fetchval(
+        "INSERT INTO sub_plans (title, position, is_active) VALUES ('sort_plan_a', 30, true) RETURNING id"
+    )
+    p2 = await db_pool.fetchval(
+        "INSERT INTO sub_plans (title, position, is_active) VALUES ('sort_plan_b', 10, false) RETURNING id"
+    )
+    p3 = await db_pool.fetchval(
+        "INSERT INTO sub_plans (title, position, is_active) VALUES ('sort_plan_c', 20, true) RETURNING id"
+    )
+    created = {p1, p2, p3}
+
+    def pick(resp):
+        assert resp.status_code == 200
+        return [p["id"] for p in resp.json()["plans"] if p["id"] in created]
+
+    assert pick(await client.get(f"{PLANS}/all", params={"order_by": "position", "order_dir": "asc"})) == [p2, p3, p1]
+    assert pick(await client.get(f"{PLANS}/all", params={"order_by": "position", "order_dir": "desc"})) == [p1, p3, p2]
+    # is_active DESC -> активные (true) сначала, внутри по position ASC (p3=20, p1=30), затем неактивные (p2)
+    assert pick(await client.get(f"{PLANS}/all", params={"order_by": "is_active", "order_dir": "desc"})) == [p3, p1, p2]
+    # is_active ASC -> неактивные (false) сначала (p2), затем активные по position ASC (p3, p1)
+    assert pick(await client.get(f"{PLANS}/all", params={"order_by": "is_active", "order_dir": "asc"})) == [p2, p3, p1]
+    assert pick(await client.get(f"{PLANS}/all", params={"order_by": "id", "order_dir": "desc"})) == [p3, p2, p1]
+    # Невалидное значение order_by отклоняется валидацией
+    bad = await client.get(f"{PLANS}/all", params={"order_by": "title"})
+    assert bad.status_code == 422

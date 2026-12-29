@@ -93,14 +93,33 @@ class SubPlansQueries:
         query = "UPDATE sub_plans SET is_deleted=true WHERE id=$1 AND NOT is_deleted"
         await self.conn.execute(query, plan_id)
 
-    async def all(self, limit: int, offset: int):
+    async def all(self, limit: int, offset: int, order_by: str = 'position', order_dir: str = 'asc'):
         """Получить список всех групп подписок с витринными данными (офферы, локации, активные подписки)."""
-        query = """
+        plans_order_by: dict[tuple[str, str], tuple[str, str]] = {
+            ('position', 'asc'): ('sp.position ASC NULLS LAST, sp.id ASC', 'pp.position ASC NULLS LAST, pp.id ASC'),
+            ('position', 'desc'): ('sp.position DESC NULLS LAST, sp.id ASC', 'pp.position DESC NULLS LAST, pp.id ASC'),
+            ('is_active', 'asc'): (
+                'sp.is_active ASC, sp.position ASC NULLS LAST, sp.id ASC',
+                'pp.is_active ASC, pp.position ASC NULLS LAST, pp.id ASC',
+            ),
+            ('is_active', 'desc'): (
+                'sp.is_active DESC, sp.position ASC NULLS LAST, sp.id ASC',
+                'pp.is_active DESC, pp.position ASC NULLS LAST, pp.id ASC',
+            ),
+            ('id', 'asc'): ('sp.id ASC', 'pp.id ASC'),
+            ('id', 'desc'): ('sp.id DESC', 'pp.id DESC'),
+        }
+
+        cte_order, outer_order = plans_order_by.get(
+            (order_by, order_dir),
+            plans_order_by[('position', 'asc')],
+        )
+        query = f"""
         WITH page_plans AS (
             SELECT sp.id, sp.title, sp.description, sp.is_active, sp.position, sp.hide_config_settings
             FROM sub_plans sp
             WHERE NOT sp.is_deleted
-            ORDER BY sp.position ASC NULLS LAST, sp.id ASC
+            ORDER BY {cte_order}
             LIMIT $1 OFFSET $2
         ),
         plan_offers AS (
@@ -162,7 +181,7 @@ class SubPlansQueries:
         LEFT JOIN plan_offers po ON po.sub_plan_id = pp.id
         LEFT JOIN plan_locations pl ON pl.sub_plan_id = pp.id
         LEFT JOIN plan_active_subs pas ON pas.sub_plan_id = pp.id
-        ORDER BY pp.position ASC NULLS LAST, pp.id ASC
+        ORDER BY {outer_order}
         """
         return await self.conn.fetch(query, limit, offset)
 

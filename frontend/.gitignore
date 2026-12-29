@@ -1,0 +1,8 @@
+!*.json
+!src/locales/*.json
+!lib/
+!lib/**
+openapi.json
+dist/
+node_modules/
+coverage/

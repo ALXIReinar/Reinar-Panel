@@ -1,5 +1,7 @@
+from typing import Literal
+
 from asyncpg import ForeignKeyViolationError, UniqueViolationError
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from starlette.requests import Request
 
 from web.config_dir.config import ArqDep
@@ -177,15 +179,23 @@ async def delete_sub_plan(plan_id: int, request: Request, db: PgSqlDep, _: JWTCo
 
 
 @router.get('/all', response_model=SubPlansResponseSchema)
-async def get_all_sub_plans(request: Request, db: PgSqlDep, _: JWTCookieDep, limit: int = 20, offset: int = 0):
+async def get_all_sub_plans(
+    request: Request,
+    db: PgSqlDep,
+    _: JWTCookieDep,
+    limit: int = 20,
+    offset: int = 0,
+    order_by: Literal['position', 'is_active', 'id'] = Query('position'),
+    order_dir: Literal['asc', 'desc'] = Query('asc'),
+):
     """
     Получить список всех групп подписок
 
     !Добавить флаг-возможность скрывать настройки конфига от пользователя!
     """
-    plans = await db.sub_plans.all(limit, offset)
+    plans = await db.sub_plans.all(limit, offset, order_by=order_by, order_dir=order_dir)
     log_event(
-        f'Отдали список групп подписок | plans_len: \033[32m{len(plans)}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        f'Отдали список групп подписок | plans_len: \033[32m{len(plans)}\033[0m; order_by: \033[36m{order_by}\033[0m; order_dir: \033[35m{order_dir}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
         request=request,
     )
     return {'success': True, 'plans': plans}

@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Query, Request
 
 from web.data.postgres import PgSqlDep
@@ -37,8 +39,24 @@ async def get_outbox(
     _: JWTCookieDep,
     last_id: int | None = Query(None, ge=1, le=2**63 - 1),
     limit: int = Query(50, ge=1, le=200),
+    user_sub_id: int | None = Query(None, ge=1),
+    node_proto_id: int | None = Query(None, ge=1),
+    operation: int | None = Query(None, ge=1, le=2),
+    is_retried: bool | None = Query(None),
+    sort_dir: Literal['asc', 'desc'] = Query('asc'),
 ):
-    """События, ожидающие обработки, по возрастанию ID."""
-    events = await db.dashboard.outbox(last_id, limit)
-    log_event(f'Отдали очередь синхронизации | admin_id: \033[32m{request.state.admin_id}\033[0m', request=request)
+    """События, ожидающие обработки, с фильтрами и направлением сортировки по ID."""
+    events = await db.dashboard.outbox(
+        last_id,
+        limit,
+        user_sub_id=user_sub_id,
+        node_proto_id=node_proto_id,
+        operation=operation,
+        is_retried=is_retried,
+        sort_dir=sort_dir,
+    )
+    log_event(
+        f'Отдали очередь синхронизации | count: \033[36m{len(events)}\033[0m; sort_dir: \033[35m{sort_dir}\033[0m; admin_id: \033[32m{request.state.admin_id}\033[0m',
+        request=request,
+    )
     return {'events': events}

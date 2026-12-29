@@ -44,14 +44,41 @@ class DashboardQueries:
             limit,
         )
 
-    async def outbox(self, last_id: int | None, limit: int):
-        """Необработанные события, начиная с самых старых."""
+    async def outbox(
+        self,
+        last_id: int | None,
+        limit: int,
+        *,
+        user_sub_id: int | None = None,
+        node_proto_id: int | None = None,
+        operation: int | None = None,
+        is_retried: bool | None = None,
+        sort_dir: str = 'asc',
+    ):
+        """Необработанные события с серверными фильтрами и сортировкой по ID."""
+        # Строгий allowlist направлений курсора и сортировки по o.id для sub_nodes_outbox.
+        outbox_sort_clause: dict[str, tuple[str, str]] = {
+            'asc': ('>', 'ASC'),
+            'desc': ('<', 'DESC'),
+        }
+        cmp_op, order_dir = outbox_sort_clause.get(sort_dir, outbox_sort_clause['asc'])
         return await self.conn.fetch(
-            """
-            SELECT id, user_sub_id, node_proto_id, operation, is_retried, created_at
-            FROM sub_nodes_outbox WHERE $1::bigint IS NULL OR id > $1
-            ORDER BY id LIMIT $2
+            f"""
+            SELECT o.id, o.user_sub_id, us.user_id, o.node_proto_id, o.operation, o.is_retried, o.created_at
+            FROM sub_nodes_outbox o
+            LEFT JOIN user_subs us ON us.id = o.user_sub_id
+            WHERE ($1::bigint IS NULL OR o.id {cmp_op} $1)
+              AND ($3::bigint IS NULL OR o.user_sub_id = $3)
+              AND ($4::integer IS NULL OR o.node_proto_id = $4)
+              AND ($5::smallint IS NULL OR o.operation = $5)
+              AND ($6::boolean IS NULL OR COALESCE(o.is_retried, false) = $6)
+            ORDER BY o.id {order_dir}
+            LIMIT $2
         """,
             last_id,
             limit,
+            user_sub_id,
+            node_proto_id,
+            operation,
+            is_retried,
         )

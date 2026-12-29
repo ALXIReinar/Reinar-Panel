@@ -89,29 +89,34 @@ async def execute_cmd_on_node(
             status_code = resp.status
             resp_data = await resp.json()
 
-        timed_out = resp_data['timed_out']
+        timed_out = bool(resp_data.get('timed_out', False))
+        message = resp_data.get('message') or ''
+        stdout = resp_data.get('stdout') or ''
+        stderr = resp_data.get('stderr') or ''
+        cmd_success = bool(resp_data.get('success', False))
+        exit_code = resp_data.get('exit_code')
         history_status = ExecHistoryStatuses.failed_on_node if timed_out else ExecHistoryStatuses.success
         await db.remote_command_history.update_action(
             action_id=action_id,
             status=history_status,
-            stdout=resp_data['stdout'],
-            stderr=resp_data['stderr'],
-            exit_code=resp_data['exit_code'],
+            stdout=stdout,
+            stderr=stderr,
+            exit_code=exit_code,
             status_code=status_code,
-            node_success=resp_data['success'],
-            exception_text=resp_data['message'] if timed_out else None,
+            node_success=cmd_success,
+            exception_text=message if timed_out else None,
         )
         log_event(
-            f'Результат команды на ноде | node_proto_id: \033[32m{body.node_proto_id}\033[0m; cmd_success: \033[33m{resp_data["success"]}\033[0m; timed_out: \033[35m{timed_out}\033[0m; status_code: \033[37m{status_code}\033[0m; stdout: {resp_data["stdout"][:30]}; stderr: {resp_data["stderr"][:30]}',
+            f'Результат команды на ноде | node_proto_id: \033[32m{body.node_proto_id}\033[0m; cmd_success: \033[33m{cmd_success}\033[0m; timed_out: \033[35m{timed_out}\033[0m; status_code: \033[37m{status_code}\033[0m; stdout: {stdout[:30]}; stderr: {stderr[:30]}',
             request=request,
             level='WARNING' if timed_out else 'INFO',
         )
         return {
-            'success': resp_data['success'],
-            'stdout': resp_data['stdout'],
-            'stderr': resp_data['stderr'],
+            'success': cmd_success,
+            'stdout': stdout,
+            'stderr': stderr,
             'timed_out': timed_out,
-            'message': resp_data['message'],
+            'message': message,
         }
 
     except ClientResponseError as e:
