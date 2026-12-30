@@ -23,6 +23,8 @@ def _sanitize_tg_text(text: str) -> str:
 async def send_sub_link_tg_user(
     ctx: dict, user_id: int, user_sub_id: int, db: PgSql | None = None, tg_http: ClientSession | None = None
 ):
+    if db is None or tg_http is None:
+        raise RuntimeError('Зависимости db и tg_http не внедрены')
     user = await db.get_user_tg_notify(user_id, user_sub_id)
     if not user or not user['tg_id']:
         log_event(

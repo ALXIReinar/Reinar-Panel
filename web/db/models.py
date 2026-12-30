@@ -293,7 +293,7 @@ class ProtoTemplates(Base):
     check_status: Mapped[str | None] = mapped_column(String(20), server_default=text("'n/a'::character varying"))
     probe_data: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"), nullable=False)
 
-    core: Mapped['NodesCores'] = relationship('NodesCores', back_populates='proto_templates')
+    core: Mapped[NodesCores] = relationship('NodesCores', back_populates='proto_templates')
     templates_statuses: Mapped['TemplatesStatuses'] = relationship(
         'TemplatesStatuses', back_populates='proto_templates'
     )

@@ -273,7 +273,7 @@ async def _validate_user_injectors(
         required_tpl = template['required_user_data_obj']
         constant_user = template['constant_user_data_obj']
         for node_constants in constant_sets:
-            batch = []
+            batch: list[dict] = []
             for user_uuid, user_sub_id in _EXTRACTOR_PROBE_USERS:
                 ok, user_obj = create_vpn_like_user(
                     user_uuid,
@@ -282,7 +282,7 @@ async def _validate_user_injectors(
                     constant_user,
                     node_constants,
                 )
-                if not ok:
+                if not ok or not isinstance(user_obj, dict):
                     raise HTTPException(
                         status_code=422,
                         detail={
