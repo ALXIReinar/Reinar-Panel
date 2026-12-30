@@ -264,7 +264,7 @@ if [ "$TEMPLATE_RUNNER_DIR" != "$INSTALL_DIR/template_runner" ]; then
     rm -rf "$INSTALL_DIR/template_runner"
     mkdir -p "$INSTALL_DIR/template_runner/core" "$INSTALL_DIR/template_runner/runtime"
     install -m 0644 "$TEMPLATE_RUNNER_DIR/"*.py "$INSTALL_DIR/template_runner/"
-    install -m 0644 "$TEMPLATE_RUNNER_DIR/core/"*.py "$INSTALL_DIR/template_runner/core/"
+    install -m 0644 "$TEMPLATE_RUNNER_DIR/core/"*.py "$TEMPLATE_RUNNER_DIR/core/library_policy.yaml" "$INSTALL_DIR/template_runner/core/"
     install -m 0644 "$TEMPLATE_RUNNER_DIR/runtime/"*.py "$INSTALL_DIR/template_runner/runtime/"
 fi
 

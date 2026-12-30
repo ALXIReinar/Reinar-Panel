@@ -4,7 +4,7 @@ set -Eeuo pipefail
 usage() {
     cat <<'EOF'
 Использование: scripts/sync-reinar-vds.sh [--dry-run] [--deploy] ЦЕЛЬ ФАЙЛ...
-Цели: sub, web, arq_worker, node_client, vnode_checker.
+Цели: sub, web, arq_worker, node_client, vnode_checker, frontend.
 Файлы указываются относительно корня репозитория. По умолчанию только копирование.
 --dry-run показывает число отличающихся файлов. Подробности доступны в логе.
 --deploy после копирования применяет код в указанном сервисе, даже если файлы совпали.
@@ -38,6 +38,7 @@ case $target in
     arq_worker) prefix=web/arq_worker/; destination=/opt/reinar_panel ;;
     node_client) prefix=node_client/; destination=/opt/reinar_panel/node ;;
     vnode_checker) prefix=vnode_checker/; destination=/root/Reinar-Panel ;;
+    frontend) prefix=frontend/dist/; destination=/opt/reinar_panel ;;
     *) reject "неизвестная цель $target" ;;
 esac
 if [[ $target == vnode_checker && $deploy == true ]]; then
@@ -151,6 +152,10 @@ activate() {
         node_client)
             systemctl restart reinar-node && wait_for_node
             ;;
+        frontend)
+            docker ps --filter "name=^/caddy-admin$" --filter "status=running" --format '{{.Names}}' |
+                grep -Fxq "caddy-admin"
+            ;;
     esac
 }
 
@@ -226,8 +231,14 @@ if [[ $deploy == true ]]; then
                 node_was_active=true
             fi
             ;;
+        frontend)
+            docker ps --filter "name=^/caddy-admin$" --filter "status=running" --format '{{.Names}}' |
+                grep -Fxq "caddy-admin"
+            docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/www/html"}}{{.Source}}{{end}}{{end}}' caddy-admin |
+                grep -Fxq "$destination/frontend/dist"
+            ;;
     esac
-    if [[ $target != node_client ]]; then
+    if [[ $target != node_client && $target != frontend ]]; then
         (cd -- "$compose_dir" && docker compose ps --status running --services "$service") | grep -Fxq "$service"
         if [[ $target == web || $target == arq_worker ]]; then
             docker inspect --format '{{range .Mounts}}{{if eq .Destination "/app/web"}}{{.Source}}{{end}}{{end}}' "$service" |
@@ -266,7 +277,7 @@ if (( ${#changed[@]} )); then
 fi
 
 if [[ $deploy == true ]]; then
-    if [[ $target != node_client ]]; then
+    if [[ $target != node_client && $target != frontend ]]; then
         cd -- "$compose_dir"
     fi
     if [[ $target == sub ]]; then

@@ -78,9 +78,11 @@ services:
       timeout: 10s
       retries: 3
       start_period: 20s
-#    restart: unless-stopped
     environment:
       - ENV_FILE=/run/secrets/env.api.prod
+    # Доступ к UNIX-сокету template-runner (0750/0660, 10001:10001) без ослабления прав на сокет
+    group_add:
+      - "10001"
     network_mode: host
     volumes:
       - web_logs:/app/web/web_logs
