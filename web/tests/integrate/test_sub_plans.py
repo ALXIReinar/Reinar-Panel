@@ -5,6 +5,134 @@
 
 import pytest
 
+PLANS = "/api/v1/private/subscriptions/plans"
+
+
+@pytest.mark.asyncio
+async def test_offer_lifecycle(client, sub_plan_seed):
+    plan = f"{PLANS}/{sub_plan_seed['plan_id_1']}"
+    other = f"{PLANS}/{sub_plan_seed['plan_id_2']}"
+    body = {
+        "ttl_days": 14,
+        "cost": 0,
+        "position": 8,
+        "is_active": True,
+        "traffic_limit_day_mb": 100,
+        "traffic_limit_mb": 900,
+        "infinite_traffic": False,
+        "infinite_expire": True,
+    }
+    created = await client.post(f"{plan}/offers", json=body)
+    assert created.status_code == 201
+    offer_id = created.json()["offer_id"]
+    assert created.json() == {"success": True, "offer_id": offer_id}
+    assert type(offer_id) is int
+    assert (await client.post(f"{plan}/offers", json=body)).status_code == 409
+    assert (await client.post(f"{other}/offers", json=body)).status_code == 201
+    inactive = await client.post(f"{plan}/offers", json={**body, "is_active": False})
+    assert inactive.status_code == 201
+    assert (await client.delete(f"{other}/offers/{offer_id}")).status_code == 404
+    offers = (await client.get(plan)).json()["plan"]["offers"]
+    offer = next(o for o in offers if o["offer_id"] == offer_id)
+    assert {key: offer[key] for key in body} == body
+    deleted = await client.delete(f"{plan}/offers/{offer_id}")
+    assert deleted.status_code == 200
+    assert deleted.json() == {"success": True}
+    assert (await client.delete(f"{plan}/offers/{offer_id}")).status_code == 404
+    remaining = (await client.get(plan)).json()["plan"]["offers"]
+    assert {o["offer_id"] for o in remaining} == {sub_plan_seed["offer_id_1"], inactive.json()["offer_id"]}
+
+
+@pytest.mark.asyncio
+async def test_offer_create_validation(client, sub_plan_seed):
+    url = f"{PLANS}/{sub_plan_seed['plan_id_1']}/offers"
+    body = {"ttl_days": 1, "cost": 0}
+    assert (await client.post(f"{PLANS}/99999/offers", json=body)).status_code == 404
+    for change in ({"cost": -1}, {"ttl_days": 0}, {"traffic_limit_mb": -2}):
+        assert (await client.post(url, json={**body, **change})).status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{}, {"offers": []}, {"title": "Новый тариф"}])
+async def test_offer_optional(client, sub_plan_seed, body):
+    url = f"{PLANS}/{sub_plan_seed['plan_id_1']}"
+    result = await client.put(url, json=body)
+    assert result.status_code == 200
+    assert result.json()["offer_update_count"] == 0
+    assert (await client.get(url)).json()["plan"]["title"] == body.get("title", "Basic Plan")
+    assert (await client.put(f"{PLANS}/99999", json=body)).status_code == 404
+
+
+@pytest.fixture
+async def offer_batch(db_pool, sub_plan_seed):
+    plan_id = sub_plan_seed["plan_id_1"]
+    second = await db_pool.fetchval(
+        """INSERT INTO sub_plan_offers (sub_plan_id, ttl_days, cost, is_active, position, traffic_limit_mb)
+           VALUES ($1, 7, 50, true, 2, 800) RETURNING id""",
+        plan_id,
+    )
+    return f"{PLANS}/{plan_id}", sub_plan_seed["offer_id_1"], second
+
+
+@pytest.mark.asyncio
+async def test_offer_batch(client, offer_batch):
+    url, first, second = offer_batch
+    changes = [{"offer_id": first, "cost": 0}, {"offer_id": second, "ttl_days": 10, "infinite_traffic": True}]
+    response = await client.put(url, json={"offers": changes})
+    assert response.status_code == 200
+    assert response.json()["offer_update_count"] == 2
+    rows = {o["offer_id"]: o for o in (await client.get(url)).json()["plan"]["offers"]}
+    assert (rows[first]["cost"], rows[first]["ttl_days"], rows[first]["traffic_day_limit"]) == (0, 30, 10240)
+    assert (rows[second]["cost"], rows[second]["ttl_days"], rows[second]["traffic_limit"]) == (50, 10, 800)
+    assert rows[second]["infinite_traffic"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("foreign", [True, False])
+async def test_offer_rollback(client, offer_batch, sub_plan_seed, foreign):
+    url, first, second = offer_batch
+    other = f"{PLANS}/{sub_plan_seed['plan_id_2']}"
+    before = (await client.get(url)).json()
+    untouched = (await client.get(other)).json()
+    changes = [
+        {"offer_id": first, "position": 1, "cost": 800},
+        {"offer_id": sub_plan_seed["offer_id_2"] if foreign else second, "position": 1},
+    ]
+    result = await client.put(url, json={"title": "Откат", "offers": changes})
+    assert result.status_code == (404 if foreign else 409)
+    assert (await client.get(url)).json() == before
+    assert (await client.get(other)).json() == untouched
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "day,total", [("traffic_limit_day_mb", "traffic_limit_mb"), ("traffic_limit_day", "traffic_limit_total")]
+)
+async def test_offer_limits(client, sub_plan_seed, day, total):
+    url = f"{PLANS}/{sub_plan_seed['plan_id_1']}"
+    for value, expected in [(0, 0), (20, 20), (None, None), (40, 40), (-1, None)]:
+        change = {"offer_id": sub_plan_seed["offer_id_1"], day: value, total: value}
+        assert (await client.put(url, json={"offers": [change]})).status_code == 200
+        offer = (await client.get(url)).json()["plan"]["offers"][0]
+        assert offer["traffic_day_limit"] == offer["traffic_limit"] == expected
+        assert offer["traffic_limit_day_mb"] == offer["traffic_limit_mb"] == expected
+        assert offer["infinite_traffic"] is False
+
+
+@pytest.mark.asyncio
+async def test_offer_foreign_update(client, sub_plan_seed):
+    other = f"{PLANS}/{sub_plan_seed['plan_id_2']}"
+    change = {"offer_id": sub_plan_seed["offer_id_2"], "cost": 1}
+    result = await client.put(f"{PLANS}/{sub_plan_seed['plan_id_1']}", json={"offers": [change]})
+    assert result.status_code == 404
+    assert (await client.get(other)).json()["plan"]["offers"][0]["cost"] == 2000
+
+
+@pytest.mark.asyncio
+async def test_offer_delete_existing(client, sub_plan_seed):
+    url = f"{PLANS}/{sub_plan_seed['plan_id_1']}/offers/{sub_plan_seed['offer_id_1']}"
+    assert (await client.delete(url)).status_code == 200
+
 
 class TestCreateSubPlan:
     """Тесты для POST /api/v1/private/subscriptions/plans/create"""
@@ -205,6 +333,8 @@ class TestUpdateSubPlan:
         data = response.json()
         assert data["success"] is True
         assert data["detache_job_id"] == "test-job-12345"
+        assert data.get("detach_job_id") == "test-job-12345"
+        assert "attach_job_id" in data and data["attach_job_id"] == data["attache_job_id"]
         assert data["attache_job_id"] is None  # Добавления не было
         async with db_pool.acquire() as conn:
             event = await conn.fetchrow(
@@ -334,12 +464,14 @@ class TestDeleteSubPlan:
 
         # Проверяем что план действительно удалён
         async with db_pool.acquire() as conn:
-            exists = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM sub_plans WHERE id = $1)", plan_id)
+            exists = await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM sub_plans WHERE id = $1 AND NOT is_deleted)", plan_id
+            )
             assert exists is False
 
     @pytest.mark.asyncio
-    async def test_delete_plan_cascade(self, client, sub_plan_seed, virtual_node_seed, db_pool):
-        """CASCADE удаление связей в vnodes_sub_plans"""
+    async def test_delete_plan_keeps_links(self, client, sub_plan_seed, virtual_node_seed, db_pool):
+        """Сохранение связей в vnodes_sub_plans"""
         plan_id = sub_plan_seed["plan_id_1"]
         vnode_id = virtual_node_seed["vnode_id_1"]
 
@@ -362,16 +494,34 @@ class TestDeleteSubPlan:
         response = await client.delete(f"/api/v1/private/subscriptions/plans/{plan_id}")
         assert response.status_code == 200
 
-        # Проверяем что связь тоже удалилась (CASCADE)
+        # Проверяем что связь сохранилась для действующих подписок
         async with db_pool.acquire() as conn:
             link_exists_after = await conn.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM vnodes_sub_plans WHERE id = $1)", link_id
             )
-            assert link_exists_after is False
+            assert link_exists_after is True
 
 
 class TestGetAllSubPlans:
     """Тесты для GET /api/v1/private/subscriptions/plans/all"""
+
+    @pytest.mark.asyncio
+    async def test_independent_counts(self, client, sub_plan_seed, virtual_node_seed, db_pool):
+        plan_id = sub_plan_seed["plan_id_1"]
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO sub_plan_offers (sub_plan_id, ttl_days, cost) VALUES ($1, 60, 100), ($1, 90, 150)",
+                plan_id,
+            )
+            await conn.execute(
+                "INSERT INTO vnodes_sub_plans (sub_plan_id, node_proto_id) VALUES ($1, $2), ($1, $3)",
+                plan_id,
+                virtual_node_seed["vnode_id_1"],
+                virtual_node_seed["vnode_id_2"],
+            )
+        response = await client.get("/api/v1/private/subscriptions/plans/all?limit=20")
+        plan = next(plan for plan in response.json()["plans"] if plan["id"] == plan_id)
+        assert (plan["sub_nodes_count"], plan["offers_count"]) == (2, 3)
 
     @pytest.mark.asyncio
     async def test_get_all_plans_empty(self, client, db_seed):
@@ -492,3 +642,28 @@ class TestGetSubPlanById:
         assert response.status_code == 404
         data = response.json()
         assert data["detail"] == "Группа подписок не найдена"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('active', [True, False])
+async def test_archive_plan(client, db_pool, sub_plan_seed, active):
+    import asyncpg
+
+    pid = sub_plan_seed['plan_id_1']
+    url = f'{PLANS}/{pid}'
+    title = await db_pool.fetchval(
+        'UPDATE sub_plans SET is_active=$2, position=401 WHERE id=$1 RETURNING title', pid, active
+    )
+    for _ in range(2):
+        assert (await client.delete(url)).json() == {'success': True, 'message': 'Группа подписок удалена'}
+    assert await db_pool.fetchval('SELECT count(*) FROM sub_plan_offers WHERE sub_plan_id=$1', pid) > 0
+    assert await db_pool.fetchval('SELECT is_active FROM sub_plans WHERE id=$1 AND is_deleted', pid) is active
+    assert (await client.get(url)).status_code == 404
+    assert (await client.put(url, json={'title': 'Скрытый'})).status_code == 404
+    assert (await client.post(f'{url}/offers', json={'ttl_days': 1, 'cost': 10})).status_code == 404
+    assert (await client.put(f'{url}/locations', json={'add_vnodes': [1], 'remove_vnodes': []})).status_code == 404
+    assert (await client.delete(f"{url}/offers/{sub_plan_seed['offer_id_1']}")).status_code == 404
+    assert all(p['id'] != pid for p in (await client.get(f'{PLANS}/all')).json()['plans'])
+    await db_pool.execute('INSERT INTO sub_plans(title, position, is_active) VALUES ($1,401,true)', title)
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await db_pool.execute('UPDATE sub_plans SET is_deleted=false WHERE id=$1', pid)

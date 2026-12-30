@@ -4,9 +4,11 @@ Write-Behind Caching для батчинга операций с конфиг-ф
 
 import asyncio
 import os
+import tempfile
 import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import quote
 from weakref import WeakValueDictionary
@@ -17,15 +19,25 @@ import orjson
 from fastapi.params import Depends
 from pydantic import ValidationError
 from starlette.requests import Request
+from yarl import URL
 
+from node_client.api.node_config.handlers import create_backup
 from node_client.api.sandbox.hot_reload_executor import HotReloadExecutor
 from node_client.api.sandbox.script_runner import TemplateScript, invoke_script
-from node_client.config import TMP_DIR, AdminPanelUris, AuditModes, env
-from node_client.exceptions import AdminPanelError, NodeInitError, NodeNotRegisteredError
+from node_client.config import AdminPanelUris, AuditModes, env
+from node_client.exceptions import (
+    AdminPanelError,
+    NodeAuditError,
+    NodeInitError,
+    NodeNotRegisteredError,
+    NodeStateCorruptedError,
+)
 from node_client.schemas.node_startup_schema import VnodeServiceDataSchema
 from node_client.utils.logger_config import log_event
-from template_runner.client import TemplateClient
-from template_runner.protocol import TemplateError
+from node_client.utils.tmp_url_render import generate_link_from_json
+from template_runner.core.client import TemplateClient
+from template_runner.core.link import LinkTemplateError
+from template_runner.core.protocol import TemplateError
 
 
 async def _transform_users(script, users: list[dict]) -> list:
@@ -63,6 +75,7 @@ class ConfigWriteBuffer:
         # Локал стейт для инжекторов, скриптов сбора/парсинга метрик.
         # Переносное хранилище между изолированными окружениями скриптов
         self.local_state: dict[int, dict] = {}
+        self.metrics_pending: dict[int, tuple[str, dict]] = {}
 
         # Метаданные нод {node_proto_id: {filepath, injectors, reload_command, скомпилированные скрипты}}
         self.node_metadata: dict[int, dict] = {}
@@ -76,6 +89,8 @@ class ConfigWriteBuffer:
         self.dirty_versions: dict[int, int] = {}
         self.operation_revisions: dict[int, dict[str, int]] = {}
         self.retry_after: dict[int, float] = {}
+        # Ноды с битым/пустым .state.json: мутации и запись конфига заблокированы во избежание потери пользователей
+        self.corrupted_nodes: dict[int, str] = {}
         self.config_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         self.metrics_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
         # Реинициализации идут строго по одной: иначе устаревший ответ админки может примениться последним
@@ -106,7 +121,15 @@ class ConfigWriteBuffer:
 
         # quote: «#», «?», «/» в имени ноды иначе обрезают или ломают путь
         uri = AdminPanelUris.startup.format(node_title=quote(env.node_title, safe=''))
-        url = f"http://{env.admin_panel_private_ip}:{env.admin_panel_port}{uri}"
+        url = str(
+            URL.build(
+                scheme='http',
+                host=str(env.admin_panel_private_ip),
+                port=env.admin_panel_port,
+                path=uri,
+                encoded=True,
+            )
+        )
         payload = {"node_proto_ids": node_proto_ids}
         if len(node_proto_ids) == 0:
             log_event(
@@ -216,11 +239,15 @@ class ConfigWriteBuffer:
                 metadata = await self.compile_node(item)
                 compiled[item['node_proto_id']] = metadata
 
-            await self.apply_nodes(compiled)
-
             removed = list(data.get('missing', []))
+            if not node_proto_ids:
+                stale_ids = sorted(set(self.node_metadata) - set(compiled) - set(removed))
+                removed.extend(stale_ids)
+
             for node_proto_id in removed:
                 await self.remove_node(node_proto_id)
+
+            await self.apply_nodes(compiled)
 
         return list(compiled), removed
 
@@ -437,11 +464,15 @@ class ConfigWriteBuffer:
                 self.local_state[node_proto_id] = {}
                 self.worker_tasks[node_proto_id] = asyncio.create_task(self._node_worker(node_proto_id))
         # Аудит — после того, как все новые ноды полностью созданы: исключение аудита (AUDIT_MODE=strict)
-        # не оставляет ноду с метаданными, но без очереди и воркера
+        # откатывает проблемную ноду из памяти, не оставляя осиротевший воркер
         for node_proto_id in new_ids:
             # Контрольная точка с pending восстанавливается штатным сбросом.
             if node_proto_id not in self.dirty_versions:
-                await self._audit_state(node_proto_id, initial_state=node_proto_id in without_state)
+                try:
+                    await self._audit_state(node_proto_id, initial_state=node_proto_id in without_state)
+                except (ValueError, OSError) as exc:
+                    await self.remove_node(node_proto_id)
+                    raise NodeAuditError(node_proto_id, str(exc)) from exc
         log_event(
             f'\033[36m[Metadata reinit]\033[0m Аудит проведён для новых виртуальных нод в нод-клиенте | new_ids: \033[33m{len(new_ids)}\033[0m'
         )
@@ -471,16 +502,18 @@ class ConfigWriteBuffer:
             log_event(f"Выполнение pending задач записи | node_proto_id: \033[33m{node_proto_id}\033[0m")
             await asyncio.gather(*pending, return_exceptions=True)
 
-        async with self.config_lock(node_proto_id):
+        async with self.metrics_locks.setdefault(node_proto_id, asyncio.Lock()), self.config_lock(node_proto_id):
             for storage in (
                 self.node_metadata,
                 self.node_queues,
                 self.pending_writes,
                 self.buffer_storage,
                 self.local_state,
+                self.metrics_pending,
                 self.dirty_versions,
                 self.operation_revisions,
                 self.retry_after,
+                self.corrupted_nodes,
             ):
                 storage.pop(node_proto_id, None)
 
@@ -490,10 +523,20 @@ class ConfigWriteBuffer:
         """Общая блокировка записи конфига и публикации метаданных виртуальной ноды."""
         return self.config_locks.setdefault(node_proto_id, asyncio.Lock())
 
+    def _ensure_not_corrupted(self, node_id: int) -> None:
+        reason = self.corrupted_nodes.get(node_id)
+        if reason is not None:
+            log_event(
+                f"Операция отклонена: повреждён .state.json | node_proto_id: \033[31m{node_id}\033[0m; reason: {reason}",
+                level='CRITICAL',
+            )
+            raise NodeStateCorruptedError(node_id, reason)
+
     async def accept_versioned_users(
         self, node_id: int, users: list[dict], action: Literal["add", "delete"], revisions: dict[str, int]
     ) -> None:
         """Фиксирует пользователей и ревизии вместе до подтверждения приёма."""
+        self._ensure_not_corrupted(node_id)
         users_by_uuid = self.buffer_storage[node_id].copy()
         latest = self.operation_revisions.get(node_id, {}).copy()
         for user in users:
@@ -575,6 +618,8 @@ class ConfigWriteBuffer:
             )
             raise NodeNotRegisteredError(node_proto_id)
 
+        self._ensure_not_corrupted(node_proto_id)
+
         uuid = user_obj['user_uuid']
 
         # Сценарий 1: Пользователь УЖЕ в буфере
@@ -621,6 +666,8 @@ class ConfigWriteBuffer:
                 level='ERROR',
             )
             raise NodeNotRegisteredError(node_proto_id)
+
+        self._ensure_not_corrupted(node_proto_id)
 
         uuid = user_obj['user_uuid']
 
@@ -698,6 +745,8 @@ class ConfigWriteBuffer:
             )
             raise NodeNotRegisteredError(node_proto_id)
 
+        self._ensure_not_corrupted(node_proto_id)
+
         action_map = {"add": self.add_user, "delete": self.delete_user}
 
         # Только буфер и очередь: запись конфига и перезапуск ядра — дело воркера (одной записью на всю пачку)
@@ -723,14 +772,24 @@ class ConfigWriteBuffer:
                 return False
 
             state_config = orjson.loads(state_config)
+            if not isinstance(state_config, dict):
+                raise ValueError("Корень .state.json должен быть JSON-объектом")
             users_arr = state_config.get('users', [])
+            if not isinstance(users_arr, list):
+                raise ValueError("Поле 'users' в .state.json должно быть списком")
+            revisions = state_config.get('revisions', {})
+            if not isinstance(revisions, dict):
+                raise ValueError("Поле 'revisions' в .state.json должно быть объектом")
             # Создаём маппинг {uuid: user_obj}
-            self.buffer_storage[node_id] = {}
+            loaded_users: dict[str, dict] = {}
             for user_obj in users_arr:
-                # Парсим flatten ключ к user_identifier, составляем пару {user_identifier: user_obj}
+                if not isinstance(user_obj, dict) or 'user_uuid' not in user_obj:
+                    raise ValueError("Некорректная запись пользователя в .state.json")
                 user_identifier_value = user_obj['user_uuid']
-                self.buffer_storage[node_id][user_identifier_value] = user_obj
-            self.operation_revisions[node_id] = state_config.get('revisions', {})
+                loaded_users[user_identifier_value] = user_obj
+            self.buffer_storage[node_id] = loaded_users
+            self.operation_revisions[node_id] = revisions
+            self.corrupted_nodes.pop(node_id, None)
             if state_config.get('pending'):
                 self.dirty_versions[node_id] = 1
             log_event(
@@ -738,10 +797,14 @@ class ConfigWriteBuffer:
             )
         except Exception as e:
             log_event(
-                f"Ошибка загрузки пользователей из State-конфига. Убедитесь, что существует файл \"\033[33m{metadata.get('filepath')}.state.json\033[0m\" | node_proto_id: \033[31m{node_id}\033[0m; error: \033[34m{e}\033[0m",
+                f"Ошибка загрузки пользователей из State-конфига. Файл \"\033[33m{metadata.get('filepath')}.state.json\033[0m\" повреждён | node_proto_id: \033[31m{node_id}\033[0m; error: \033[34m{e}\033[0m",
                 level='ERROR',
             )
-            # Продолжаем с пустым буфером
+            log_event(
+                f"КРИТИЧНО: нода помечена как повреждённая (мутации и запись конфига заблокированы во избежание потери пользователей) | node_proto_id: \033[31m{node_id}\033[0m",
+                level='CRITICAL',
+            )
+            self.corrupted_nodes[node_id] = str(e)
             self.buffer_storage[node_id] = {}
             self.operation_revisions[node_id] = {}
         return True
@@ -821,6 +884,12 @@ class ConfigWriteBuffer:
         НЕ читаем конфиг для получения пользователей - используем буфер!
         """
         async with self.config_lock(node_id):
+            if node_id in self.corrupted_nodes:
+                log_event(
+                    f"\033[34m[Write]\033[0m Запись отменена: повреждён .state.json | node_proto_id: \033[31m{node_id}\033[0m",
+                    level='CRITICAL',
+                )
+                return
             metadata = self.node_metadata[node_id]
             version = self.dirty_versions.get(node_id)
             users = self.buffer_storage[node_id].copy()
@@ -877,6 +946,172 @@ class ConfigWriteBuffer:
                     level='CRITICAL',
                 )
 
+    async def reset_node_users_state(self, node_proto_id: int) -> None:
+        """Синхронизирует буфер и .state.json после перезаписи конфига без переноса пользователей."""
+        meta = self.get_metadata(node_proto_id)
+        self.buffer_storage[node_proto_id] = {}
+        self.dirty_versions.pop(node_proto_id, None)
+        self.corrupted_nodes.pop(node_proto_id, None)
+        revisions = self.operation_revisions.get(node_proto_id, {})
+        await self._write_user_state(meta['filepath'], {}, revisions, pending=False)
+
+    async def read_config_file(
+        self,
+        node_proto_id: int,
+        *,
+        exclude_users: bool = True,
+        source_file: Path | None = None,
+        error_prefix: str = 'Ошибка чтения файла',
+        extra_payload: dict | None = None,
+    ) -> tuple[int, dict]:
+        """Читает конфиг (или бэкап) под config_lock с опциональной вырезкой пользователей."""
+        async with self.config_lock(node_proto_id):
+            meta = self.get_metadata(node_proto_id)
+            config_path = meta['filepath']
+            target_file = source_file or Path(config_path)
+            try:
+                if not await asyncio.to_thread(target_file.exists):
+                    return 404, {'success': False, 'message': 'Файл не найден', 'path': config_path}
+                if not await asyncio.to_thread(target_file.is_file):
+                    return 400, {'success': False, 'message': 'Указанный путь не является файлом', 'path': config_path}
+
+                content = await asyncio.to_thread(target_file.read_text, encoding='utf-8')
+                if exclude_users:
+                    json_content = await self.read_config_json(node_proto_id, content)
+                    for inj in meta.get('injectors', []):
+                        cursor = inj.get('flatten_array_cursor')
+                        if cursor:
+                            flatten_key2value(json_content, cursor, delete_obj=True)
+                    content = (await self.dump_config(node_proto_id, json_content)).decode('utf-8')
+
+                payload: dict = {'success': True, 'content': content, 'path': config_path}
+                if extra_payload:
+                    payload.update(extra_payload)
+                return 200, payload
+            except PermissionError:
+                log_event(
+                    f'Нет прав на чтение файла | node_proto_id: \033[33m{node_proto_id}\033[0m; file_path: \033[35m{config_path}\033[0m',
+                    level='WARNING',
+                )
+                return 403, {'success': False, 'message': 'Нет прав для чтения файла', 'path': config_path}
+            except UnicodeDecodeError:
+                return 400, {
+                    'success': False,
+                    'message': 'Файл не является текстовым или имеет неподдерживаемую кодировку',
+                    'path': config_path,
+                }
+            except Exception as exc:
+                return 500, {'success': False, 'message': f'{error_prefix}: {exc}', 'path': config_path}
+
+    async def write_config_file(
+        self,
+        node_proto_id: int,
+        raw_content: str,
+        tmp_link: str | None,
+        *,
+        transfer_users: bool = False,
+        success_message: str = 'Файл успешно записан',
+        target_label: str = 'новом конфиге',
+        error_prefix: str = 'Ошибка записи файла',
+        extra_payload: dict | None = None,
+    ) -> tuple[int, dict]:
+        """Атомарно записывает конфиг ноды под config_lock с бэкапом, рендером ссылки и синхронизацией буфера."""
+        async with self.config_lock(node_proto_id):
+            meta = self.get_metadata(node_proto_id)
+            file_path = Path(meta['filepath'])
+            try:
+                new_file_json = await self.read_config_json(node_proto_id, raw_content)
+
+                file_existed = await asyncio.to_thread(file_path.exists)
+                if file_existed and transfer_users:
+                    current_text = await asyncio.to_thread(file_path.read_text, encoding='utf-8')
+                    current_json = await self.read_config_json(node_proto_id, current_text)
+                    for inj in meta.get('injectors', []):
+                        cursor = inj.get('flatten_array_cursor')
+                        if cursor:
+                            users_list = flatten_key2value(current_json, cursor)
+                            if users_list is Exception:
+                                return 422, {
+                                    'success': False,
+                                    'message': f"Курсор пользователей '{cursor}' не найден в текущем конфиге",
+                                    'path': str(file_path),
+                                }
+                            replace_res = flatten_key2value(
+                                new_file_json, cursor, new_last_obj=users_list, replace_last_obj=True
+                            )
+                            if replace_res is Exception:
+                                return 422, {
+                                    'success': False,
+                                    'message': f"Курсор пользователей '{cursor}' не найден в {target_label}",
+                                    'path': str(file_path),
+                                }
+
+                config_link: str | None = None
+                if tmp_link:
+                    try:
+                        _, config_link = generate_link_from_json(tmp_link, new_file_json)
+                    except LinkTemplateError as exc:
+                        return 422, {'success': False, 'message': str(exc)}
+
+                    if not config_link or not config_link.strip():
+                        return 422, {'success': False, 'message': 'URL-шаблон вернул пустую ссылку'}
+
+                if file_existed:
+                    backup_path = await create_backup(str(file_path), node_proto_id)
+                    if backup_path:
+                        log_event(
+                            f"Создан бэкап конфига | node_proto_id: \033[33m{node_proto_id}\033[0m; backup: \033[32m{backup_path}\033[0m",
+                            level='INFO',
+                        )
+
+                new_content = await self.dump_config(node_proto_id, new_file_json)
+                await self._write_config_atomic(str(file_path), new_content)
+                if not transfer_users:
+                    await self.reset_node_users_state(node_proto_id)
+
+                payload: dict = {
+                    'success': True,
+                    'message': success_message,
+                    'path': str(file_path),
+                    'config_link': config_link,
+                }
+                if extra_payload:
+                    payload.update(extra_payload)
+                return 200, payload
+            except PermissionError:
+                return 403, {'success': False, 'message': 'Нет прав для записи файла', 'path': str(file_path)}
+            except Exception as exc:
+                return 500, {'success': False, 'message': f'{error_prefix}: {exc}', 'path': str(file_path)}
+
+    async def rollback_config_file(
+        self,
+        node_proto_id: int,
+        backup_file: Path,
+        tmp_link: str | None,
+        *,
+        transfer_users: bool = False,
+    ) -> tuple[int, dict]:
+        """Восстанавливает конфиг из бэкапа под config_lock (с опциональным переносом пользователей и рендером ссылки)."""
+        try:
+            restored_raw = await asyncio.to_thread(backup_file.read_text, encoding='utf-8')
+        except PermissionError:
+            meta = self.get_metadata(node_proto_id)
+            return 403, {'success': False, 'message': 'Нет прав для записи файла', 'path': meta['filepath']}
+        except Exception as exc:
+            meta = self.get_metadata(node_proto_id)
+            return 500, {'success': False, 'message': f'Ошибка отката файла: {exc}', 'path': meta['filepath']}
+
+        return await self.write_config_file(
+            node_proto_id,
+            restored_raw,
+            tmp_link,
+            transfer_users=transfer_users,
+            success_message='Конфиг восстановлен из бэкапа',
+            target_label='бэкапе конфига',
+            error_prefix='Ошибка отката файла',
+            extra_payload={'restored_version_id': backup_file.name},
+        )
+
     async def _reload_core(self, reload_command: str) -> bool:
         """Выполняет команду перезагрузки ядра"""
         try:
@@ -913,6 +1148,8 @@ class ConfigWriteBuffer:
         state_filepath = f"{metadata['filepath']}.state.json"
 
         try:
+            if node_id in self.corrupted_nodes:
+                raise ValueError(f"Повреждён файл состояния .state.json: {self.corrupted_nodes[node_id]}")
             # 1. Читаем фарш (state.json) и конфиг
             if initial_state and not self.buffer_storage[node_id] and not self.operation_revisions[node_id]:
                 state_users = []
@@ -1006,32 +1243,32 @@ class ConfigWriteBuffer:
             raise
 
     @staticmethod
-    async def _write_config_atomic(filepath: str, bytes_content: bytes):
-        """
-        Атомарная запись конфига через временный файл
-
-        - file_format: по дефолту всегда JSON(1)
-        """
-        now = time.monotonic()
-
-        # Используем только имя файла
-        filename = os.path.basename(filepath)
-        tmp_filepath = TMP_DIR / f"{filename}.{now}.tmp"
-
+    def _write_config_atomic_sync(filepath: str, bytes_content: bytes) -> None:
+        target = Path(filepath)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
         try:
-            # 1. Пишем во временный файл
-            async with aiofiles.open(tmp_filepath, mode='wb') as f:
-                await f.write(bytes_content)
-            # 2. Атомарно подменяем старый файл новым. mv в POSIX - один такт процессорного времени, - либо да, либо нет
-            os.replace(str(tmp_filepath), filepath)
+            with os.fdopen(fd, 'wb') as f:
+                f.write(bytes_content)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp_name, 0o600)
+            os.replace(tmp_name, str(target))
+        except Exception:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+
+    @staticmethod
+    async def _write_config_atomic(filepath: str, bytes_content: bytes):
+        """Атомарная запись конфига через временный файл в той же директории (без EXDEV) с fsync и правами 0600."""
+        try:
+            await asyncio.to_thread(ConfigWriteBuffer._write_config_atomic_sync, filepath, bytes_content)
             log_event(f"Конфиг атомарно обновлён: \033[33m{filepath}\033[0m")
         except Exception as e:
             log_event(
                 f'Ошибка атомарной записи "\033[35m{filepath}\033[0m"; error: \033[34m{e}\033[0m', level='CRITICAL'
             )
-            # Удаляем временный файл при ошибке
-            if tmp_filepath.exists():
-                tmp_filepath.unlink()
             raise
 
     @staticmethod
@@ -1105,19 +1342,24 @@ def flatten_key2value(
         if idx == len(keys) - 1:
             # Удаляем объект
             if delete_obj:
-                # Если ключ - индекс в массиве
-                del current[key]
+                try:
+                    del current[key]
+                except (KeyError, IndexError, TypeError):
+                    return Exception
                 return None
             # Подменяем содержимое
             if replace_last_obj and new_last_obj is not None:
-                current[key] = new_last_obj
+                try:
+                    current[key] = new_last_obj
+                except (KeyError, IndexError, TypeError):
+                    return Exception
                 return None
 
         # Простой select. Продвигаемся дальше
         try:
             current = current[key]
-        except (ValueError, TypeError, KeyError):
-            current = current.get(key, Exception)
+        except (ValueError, TypeError, KeyError, IndexError):
+            current = current.get(key, Exception) if isinstance(current, dict) else Exception
 
         # Ранний выход, если ключ не найден
         if current is Exception:

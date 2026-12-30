@@ -45,11 +45,7 @@ async def lifespan(web_app: FastAPI):
         await web_app.state.arq_pool.close()
 
 
-app = FastAPI(
-    lifespan=lifespan,
-    response_model=env.post_processing_responses,
-    response_model_exclude_unset=env.post_processing_responses,
-)
+app = FastAPI(lifespan=lifespan)
 
 app.include_router(main_router)
 app.include_router(tg_router)
@@ -57,4 +53,6 @@ app.include_router(tg_router)
 
 if __name__ == '__main__':
     # uvicorn.run('web.sub.main:app', log_config=None, host="0.0.0.0", port=env.uvicorn_port, workers=env.uvicorn_workers)
-    uvicorn.run('web.sub.main:app', host="0.0.0.0", port=env.uvicorn_port, workers=env.uvicorn_workers)
+    uvicorn.run(
+        'web.sub.main:app', host="0.0.0.0", port=env.uvicorn_port, workers=env.uvicorn_workers, proxy_headers=False
+    )

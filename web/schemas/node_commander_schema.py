@@ -1,16 +1,18 @@
 import re  # noqa: I001
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, IPvAnyAddress, Field, field_validator
 
-from web.utils.anything import Constants, RecordDict
+from web.utils.anything import Constants
+from web.schemas.response_schema import DatabaseRow, MessageResponse
 from web.utils.logger_config import log_event  # noqa: F401
 
 
 class RemoteExecBaseSchema(BaseModel):
     node_proto_id: int
-    private_ip: IPvAnyAddress
-    api_port: int = Field(gt=0, le=65535)
+    private_ip: IPvAnyAddress | None = None
+    api_port: int | None = Field(default=None, gt=0, le=65535)
 
 
 class ExecCMDNodeSchema(RemoteExecBaseSchema):
@@ -30,8 +32,7 @@ class ExecCMDNodeSchema(RemoteExecBaseSchema):
             r'\$\(',  # Command substitution
             r'[\(\)]',  # Subshell execution
             r'[\{\}]',  # Brace expansion
-            r'>+\s*/dev/',  # Запись/append в /dev/
-            r'>+\s*/etc/',  # Запись/append в /etc/
+            r'[<>]',  # Любые перенаправления ввода/вывода (>, >>, <, <<, 2>)
             r'rm\s+-rf\s+/\*?',  # Рекурсивное удаление от корня
             r':\(\)\{',  # Fork bomb
             r'curl.*\|.*sh',  # Curl pipe to shell
@@ -54,8 +55,8 @@ class ExecCMDNodeSchema(RemoteExecBaseSchema):
 
     @field_validator('private_ip', mode='after')
     @classmethod
-    def validate_private_ip(cls, v: str):
-        return str(v)
+    def validate_private_ip(cls, v):
+        return str(v) if v is not None else None
 
 
 class ReadConfigSchema(BaseModel):
@@ -84,5 +85,87 @@ class UserCoreProtoActionSchema(BaseModel):
     node_proto_id: int
 
 
+class CommandExecuted(BaseModel):
+    success: bool
+    stdout: str | None
+    stderr: str | None
+    timed_out: bool = False
+    message: str | None = None
+
+
+class ConfigRead(MessageResponse):
+    file_content: str
+    active_subs_count: int = 0
+
+
+class ConfigBackupItem(BaseModel):
+    version_id: str
+    filename: str
+    created_at: str
+    size_bytes: int
+
+
+class ConfigBackupsResponse(BaseModel):
+    success: bool = True
+    node_proto_id: int
+    path: str
+    backups: list[ConfigBackupItem]
+
+
+class ConfigBackupReadResponse(MessageResponse):
+    node_proto_id: int
+    version_id: str
+    path: str
+    file_content: str
+
+
+class ConfigRollbackRequest(BaseModel):
+    node_proto_id: int = Field(..., ge=1)
+    version_id: str = Field(..., min_length=1, max_length=255)
+    flatten_json_users_key: list[str] | None = Field(
+        None,
+        description='Если передано, переносит текущих пользователей в восстанавливаемый конфиг',
+    )
+
+
+class ConfigRollbackResponse(MessageResponse):
+    tip: str
+    sub_ready_link: str | None
+    restored_version_id: str
+
+
+class ConfigWritten(MessageResponse):
+    tip: str
+    sub_ready_link: str | None
+
+
+class CoreActionQueued(MessageResponse):
+    job_id: str
+
+
+class CommandHistoryItem(DatabaseRow):
+    id: int
+    status: int
+    command: str
+    exit_code: int | None
+    node_proto_id: int | None
+    api_port: int | None
+    private_ip: str | None
+    created_at: datetime | None
+    updated_at: datetime | None
+    status_code: int | None
+    node_success: bool | None
+
+
+class CommandHistoryDetail(CommandHistoryItem):
+    stdout: str | None
+    stderr: str | None
+    exception_text: str | None
+
+
+class CommandDetailResponse(BaseModel):
+    record: CommandHistoryDetail
+
+
 class CommandHistoryResponseSchema(BaseModel):
-    records: list[RecordDict]
+    records: list[CommandHistoryItem]

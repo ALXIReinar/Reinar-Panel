@@ -1,9 +1,10 @@
-from aiohttp import ClientResponseError, ClientSession
+from aiohttp import ClientResponseError, ClientSession, ClientTimeout
 from arq import ArqRedis
+from yarl import URL
 
+from template_runner import create_vpn_like_user
 from web.arq_worker.data.postgres import PgSql
 from web.arq_worker.depends_fabric import aiohttp_dep, arq_dep, pg_sql_dep
-from web.arq_worker.funcs.metrics_collector import create_vpn_like_user
 from web.arq_worker.utils.anything import CoreProtoActions, NodeUris
 from web.arq_worker.utils.arq_logger_config import log_event
 
@@ -64,8 +65,7 @@ async def bulk_action_users_by_node(
         )
         return {'success': False, 'message': 'Нет впн-пользователей для ядра'}
 
-    # url = f"http://localhost:8200{NodeUris.proto_core_bulk_action}"
-    url = f"http://{private_ip}:{api_port}{NodeUris.proto_core_bulk_action}"
+    url = str(URL.build(scheme='http', host=str(private_ip), port=api_port, path=NodeUris.proto_core_bulk_action))
     json_body = {
         'node_proto_id': node_proto_id,
         'core_port': metrics_port,
@@ -76,7 +76,7 @@ async def bulk_action_users_by_node(
     }
     try:
         "2. Отправляем запрос на ноду, для изменений в впн-ядре"
-        async with aio_http.put(url, json=json_body, timeout=60.0) as resp:
+        async with aio_http.put(url, json=json_body, timeout=ClientTimeout(total=60.0)) as resp:
             resp.raise_for_status()
 
         await db.core_proto_bulk.success_bulk_action_core_proto_users(outbox_event_ids)
@@ -85,21 +85,24 @@ async def bulk_action_users_by_node(
         )
         return {'success': True, 'message': 'Пользователи бульк оперированы из впн инстанса'}
     except ClientResponseError as err:
-        if err.status == 422:
+        if 400 <= err.status < 500 and err.status not in (428, 429):
+            await db.outbox.mark_dlq(outbox_event_ids, f'HTTP {err.status}: {err.message}')
             log_event(
-                f'\033[31m[ARQ Bulk Delete]\033[0m Ошибка валидации в Инстансе ядре. Неправильные | action: \033[33m{operation}\033[0m; node_proto_id: \033[33m{node_proto_id}\033[0m; error: {err}',
+                f'\033[31m[ARQ Bulk Action]\033[0m Невосстановимая 4xx ошибка от нод-клиента, события переведены в DLQ | action: \033[33m{operation}\033[0m; node_proto_id: \033[33m{node_proto_id}\033[0m; status: \033[31m{err.status}\033[0m; error: {err}',
                 level='WARNING',
             )
             return {
                 'success': False,
-                'message': 'Не удалось прокинуть Бульк операцию пользователей в ядро. 422 от нод-клиента',
+                'message': f'Не удалось прокинуть Бульк операцию пользователей в ядро. {err.status} от нод-клиента',
             }
+        await db.outbox.record_last_error(outbox_event_ids, f'HTTP {err.status}: {err.message}')
         log_event(
-            f'\033[31m[ARQ Bulk Action]\033[0m HTTP ошибка | action: \033[33m{operation}\033[0m; node_proto_id: \033[33m{node_proto_id}\033[0m; operation: \033[36mbulk-add\033[0m; status: \033[31m{err.status}\033[0m',
+            f'\033[31m[ARQ Bulk Action]\033[0m HTTP ошибка | action: \033[33m{operation}\033[0m; node_proto_id: \033[33m{node_proto_id}\033[0m; operation: \033[36mbulk-{CoreProtoActions.id2name[operation]}\033[0m; status: \033[31m{err.status}\033[0m',
             level='ERROR',
         )
 
     except Exception as e:
+        await db.outbox.record_last_error(outbox_event_ids, f'{type(e).__name__}: {e}')
         log_event(
             f'\033[31m[ARQ Bulk Action]\033[0m Ошибка запроса на \033[33m{CoreProtoActions.id2name[operation]}\033[0m. Ретрай | action: \033[33m{operation}\033[0m; node_proto_id: \033[33m{node_proto_id}\033[0m; users_len: {len(users)}; error: \033[36m{e}\033[0m',
             level='ERROR',

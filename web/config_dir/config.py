@@ -2,7 +2,7 @@ import logging  # noqa: I001
 import os
 from datetime import timedelta
 from functools import lru_cache
-from ipaddress import IPv4Network, IPv6Network, ip_network
+from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 from pathlib import Path
 from typing import Annotated
 
@@ -12,11 +12,12 @@ from arq.connections import ArqRedis, RedisSettings
 from asyncpg import Connection
 from fastapi import Depends
 from passlib.context import CryptContext
-from pydantic import BaseModel, Field, field_validator, IPvAnyAddress
+from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from dotenv import load_dotenv
 from starlette.requests import Request
 
+from template_runner.client import TemplateClient
 from web.config_dir.env_modes import AppMode, APP_MODE_CONFIG
 
 env_files = os.getenv('ENV_FILE') or 'web/.env.api.prod'
@@ -93,14 +94,16 @@ class Settings(BaseSettings):
 
     uvicorn_workers: int
     uvicorn_port: int
-    post_processing_responses: bool
     app_mode: AppMode
     trusted_proxies: set[str] | list[str] | str
     allowed_ips: set[str] | list[str] | str
     # Приватная сеть нод (WireGuard), CIDR через запятую: с этих адресов без JWT доступны только служебные
     # маршруты /api/v1/server/* (/startup, register/confirm), остальная админка — по JWT. Без значения по умолчанию
     nodes_private_network: list[IPv4Network | IPv6Network] | str
+    node_client_secret: str
     domain: str
+    # Публичный домен сервиса подписок (для генерации клиентской ссылки и QR в админке)
+    sub_domain: str | None = None
 
     # ARQ Settings
     arq_queue_name: str
@@ -109,7 +112,7 @@ class Settings(BaseSettings):
     node_metrics_queue_limit: int = 10
 
     # Sandbox settings
-    lru_cache_max_size: int = os.getenv("LRU_CACHE_MAX_SIZE", 1000)
+    lru_cache_max_size: int = 1000
     template_runner_socket: str = "/run/reinar-template/runner.sock"
     template_runner_deadline_seconds: float = Field(default=3, gt=0)
     # Необязательные настройки политики библиотек сервиса подписок:
@@ -121,7 +124,7 @@ class Settings(BaseSettings):
     @classmethod
     def allowed_ips_validator(cls, v):
         raw_items = v.split(',') if isinstance(v, str) else v
-        return set(str(IPvAnyAddress(ip.strip())) for ip in raw_items)
+        return {str(ip_address(cleaned)) for ip in raw_items if (cleaned := str(ip).strip())}
 
     @field_validator('nodes_private_network', mode='before')
     @classmethod
@@ -129,6 +132,19 @@ class Settings(BaseSettings):
         raw_items = v.split(',') if isinstance(v, str) else v
         # strict: '10.0.0.1/24' вместо '10.0.0.0/24' — ошибка настройки, а не молча расширенная сеть
         return [ip_network(item.strip()) for item in raw_items if str(item).strip()]
+
+    @field_validator('sub_domain', mode='before')
+    @classmethod
+    def sub_domain_validator(cls, v):
+        if v is None:
+            return None
+        cleaned = str(v).strip().rstrip('/')
+        if not cleaned:
+            return None
+        if cleaned.startswith(('http://', 'https://')):
+            return cleaned
+        scheme = 'http' if cleaned.startswith(('localhost', '127.0.0.1')) else 'https'
+        return f'{scheme}://{cleaned}'
 
     model_config = SettingsConfigDict(extra='allow', env_file_encoding='utf-8')
 
@@ -230,3 +246,11 @@ async def get_cmd_exec_aiohttp(request: Request) -> ClientSession:
 
 
 NodeExecAiohttpDep = Annotated[ClientSession, Depends(get_cmd_exec_aiohttp)]
+
+
+async def get_template_client(request: Request) -> TemplateClient:
+    """Общий клиент создаёт и закрывает lifespan приложения."""
+    return request.app.state.template_runner
+
+
+TemplateClientDep = Annotated[TemplateClient, Depends(get_template_client)]

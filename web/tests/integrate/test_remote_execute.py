@@ -29,6 +29,8 @@ class TestRemoteExecuteSuccess:
                 "stderr": "",
                 "exit_code": 0,
                 "command": "systemctl status nginx",
+                "timed_out": False,
+                "message": None,
             }
         )
 
@@ -81,6 +83,8 @@ class TestRemoteExecuteSuccess:
                 "stderr": "",
                 "exit_code": 0,
                 "command": "df -h",
+                "timed_out": False,
+                "message": None,
             }
         )
 
@@ -247,6 +251,8 @@ class TestRemoteExecuteHistoryUpdates:
                 "stderr": "warning: test",
                 "exit_code": 0,
                 "command": "echo test",
+                "timed_out": False,
+                "message": None,
             }
         )
 

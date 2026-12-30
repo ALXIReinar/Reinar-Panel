@@ -7,11 +7,12 @@ from starlette.types import Scope, Receive, Send, ASGIApp
 from web.config_dir.config import env
 from web.config_dir.env_modes import AppMode
 from web.data.postgres import PgSql
-from web.utils.anything import get_client_ip_by_scope, ip_in_networks
-from web.utils.jwt_factory import get_jwt_decode_payload, reissue_aT
+from web.utils.anything import get_client_ip_by_scope
+from web.utils.jwt_factory import get_jwt_decode_payload, reissue_aT, reissue_aT_by_rt
 from web.utils.logger_config import log_event
 
 import time
+import re
 
 
 class ASGILoggingMiddleware:
@@ -77,16 +78,15 @@ class AuthUXASGIMiddleware:
         # ВАЖНО: LoggingMiddleware должна стоять РАНЬШЕ этой в списке middleware
         client_ip = scope['state'].get('client_ip')
 
-        "Полный доступ от Выбранных ip"
-        if client_ip in env.allowed_ips:
+        # Только три маршрута с AgentPeerDep проходят к проверке WG без JWT.
+        if scope.get('method') == 'POST' and re.fullmatch(
+            r'/api/v1/server/nodes/(?:[^/]+/startup|protocols/(?:register|confirm))', url
+        ):
             await self.app(scope, receive, send)
             return
 
-        "Служебные маршруты: локальные скрипты админки (например, создание админа) и нод-клиенты из приватной сети"
-        # Только /api/v1/server/*: нод-клиенту из NODES_PRIVATE_NETWORK остальная админка без JWT недоступна
-        if url.startswith('/api/v1/server/') and (
-            client_ip == '127.0.0.1' or ip_in_networks(client_ip, env.nodes_private_network)
-        ):
+        "Полный доступ от Выбранных ip"
+        if client_ip in env.allowed_ips:
             await self.app(scope, receive, send)
             return
 
@@ -97,6 +97,36 @@ class AuthUXASGIMiddleware:
 
         request = Request(scope)  # Используем только для cookie
         encoded_access_token = request.cookies.get('access_token')
+
+        # Браузер удаляет 15-минутную куку access_token по Max-Age: перевыпускаем aT по rT
+        if encoded_access_token is None:
+            refresh_token = request.cookies.get('refresh_token')
+            if not refresh_token:
+                log_event("Отсутствуют access_token и refresh_token", request=request, level='WARNING')
+                response = JSONResponse(
+                    status_code=401, content={'success': False, 'message': 'Нужна повторная аутентификация'}
+                )
+                await response(scope, receive, send)
+                return
+
+            app_instance = scope['app']
+            async with app_instance.state.pg_pool.acquire() as conn:
+                db = PgSql(conn)
+                reissued = await reissue_aT_by_rt(refresh_token, db)
+            if reissued == 401:
+                log_event("Отсутствует access_token и невалидный refresh_token", request=request, level='WARNING')
+                response = JSONResponse(
+                    status_code=401, content={'success': False, 'message': 'Нужна повторная аутентификация'}
+                )
+                await response(scope, receive, send)
+                return
+
+            new_token, admin_id, session_id = reissued
+            scope['state']['new_a_t'] = new_token
+            scope['state']['admin_id'] = admin_id
+            scope['state']['session_id'] = session_id
+            await self.app(scope, receive, send)
+            return
 
         "Проверка Access Token"
         if (access_token := get_jwt_decode_payload(encoded_access_token)) == 401:
@@ -133,6 +163,17 @@ class AuthUXASGIMiddleware:
                 return
 
             scope['state']['new_a_t'] = new_token
+        else:
+            # При перевыпуске сеанс уже проверен в reissue_aT.
+            async with scope['app'].state.pg_pool.acquire() as conn:
+                active = await PgSql(conn).auth.is_session_active(int(access_token['sub']), access_token['s_id'])
+            if not active:
+                log_event("Сеанс завершён или истёк", request=request, level="WARNING")
+                response = JSONResponse(
+                    status_code=401, content={'success': False, 'message': 'Нужна повторная аутентификация'}
+                )
+                await response(scope, receive, send)
+                return
 
         scope['state']['admin_id'] = int(access_token['sub'])
         scope['state']['session_id'] = access_token['s_id']

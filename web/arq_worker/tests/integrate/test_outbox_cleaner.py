@@ -46,29 +46,35 @@ class TestRetryStuckCoreProtoActions:
         assert result['stuck_len'] >= 2  # Минимум 2 залипших (outbox_a, outbox_b)
         # Проверяем что is_retried установлен в true
         async with db_pool.acquire() as conn:
-            # Outbox A и Outbox B должны быть помечены как ретраенные
+            # Outbox A и Outbox B должны получить retry_count=1 и next_retry_at (без перевода в DLQ)
             outbox_a = await conn.fetchrow(
                 """
-                SELECT is_retried FROM sub_nodes_outbox WHERE id = $1
+                SELECT is_retried, retry_count, next_retry_at FROM sub_nodes_outbox WHERE id = $1
             """,
                 seed['should_retry']['outbox_a']['id'],
             )
             outbox_b = await conn.fetchrow(
                 """
-                SELECT is_retried FROM sub_nodes_outbox WHERE id = $1
+                SELECT is_retried, retry_count, next_retry_at FROM sub_nodes_outbox WHERE id = $1
             """,
                 seed['should_retry']['outbox_b']['id'],
             )
-            assert outbox_a['is_retried'] is True
-            assert outbox_b['is_retried'] is True
-            # Outbox C (свежая) НЕ должна быть помечена
+            assert outbox_a['is_retried'] is False
+            assert outbox_a['retry_count'] == 1
+            assert outbox_a['next_retry_at'] is not None
+            assert outbox_b['is_retried'] is False
+            assert outbox_b['retry_count'] == 1
+            assert outbox_b['next_retry_at'] is not None
+            # Outbox C (свежая) НЕ должна быть затронута
             outbox_c = await conn.fetchrow(
                 """
-                SELECT is_retried FROM sub_nodes_outbox WHERE id = $1
+                SELECT is_retried, retry_count, next_retry_at FROM sub_nodes_outbox WHERE id = $1
             """,
                 seed['should_not_retry']['outbox_c']['id'],
             )
             assert outbox_c['is_retried'] is False
+            assert outbox_c['retry_count'] == 0
+            assert outbox_c['next_retry_at'] is None
 
     async def test_retry_stuck_no_stuck_actions(self, arq_ctx, db_pool, db_seed):
         """
@@ -106,10 +112,10 @@ class TestRetryStuckCoreProtoActions:
         # Assert
         assert result['success'] is True
         async with db_pool.acquire() as conn:
-            # Проверяем ТОЛЬКО outbox_a, outbox_b, outbox_e помечены как ретраенные
+            # Проверяем ТОЛЬКО outbox_a, outbox_b, outbox_e получили retry_count=1
             all_outbox = await conn.fetch(
                 """
-                SELECT id, is_retried, created_at
+                SELECT id, is_retried, retry_count, next_retry_at, created_at
                 FROM sub_nodes_outbox
                 WHERE id IN ($1, $2, $3, $4, $5)
                 ORDER BY id
@@ -120,20 +126,20 @@ class TestRetryStuckCoreProtoActions:
                 seed['should_not_retry']['outbox_d']['id'],
                 seed['should_not_retry']['outbox_e']['id'],
             )
-            # Outbox A и Outbox B должны быть ретраенные
+            # Outbox A и Outbox B должны получить retry_count=1
             outbox_a = next(o for o in all_outbox if o['id'] == seed['should_retry']['outbox_a']['id'])
             outbox_b = next(o for o in all_outbox if o['id'] == seed['should_retry']['outbox_b']['id'])
-            assert outbox_a['is_retried'] is True
-            assert outbox_b['is_retried'] is True
-            # Outbox C (свежая < 1 час) НЕ должна быть ретраенная
+            assert outbox_a['retry_count'] == 1 and outbox_a['is_retried'] is False
+            assert outbox_b['retry_count'] == 1 and outbox_b['is_retried'] is False
+            # Outbox C (свежая < 1 час) НЕ должна быть затронута
             outbox_c = next(o for o in all_outbox if o['id'] == seed['should_not_retry']['outbox_c']['id'])
-            assert outbox_c['is_retried'] is False
-            # Outbox D (уже ретраился) остался is_retried=true
+            assert outbox_c['retry_count'] == 0 and outbox_c['is_retried'] is False
+            # Outbox D (уже в DLQ) остался is_retried=true, retry_count=0
             outbox_d = next(o for o in all_outbox if o['id'] == seed['should_not_retry']['outbox_d']['id'])
-            assert outbox_d['is_retried'] is True
-            # Outbox E (no nodes) должен быть помечен как ретраенный (попал в SQL выборку)
+            assert outbox_d['is_retried'] is True and outbox_d['retry_count'] == 0
+            # Outbox E попал в SQL выборку (активная нода) и получил retry_count=1
             outbox_e = next(o for o in all_outbox if o['id'] == seed['should_not_retry']['outbox_e']['id'])
-            assert outbox_e['is_retried'] is True
+            assert outbox_e['retry_count'] == 1 and outbox_e['is_retried'] is False
 
     async def test_retry_stuck_atomic_update(self, arq_ctx, arq_pool, outbox_cleaner_seed, db_pool):
         """
@@ -162,14 +168,16 @@ class TestRetryStuckCoreProtoActions:
         # Assert
         assert result['success'] is True
         async with db_pool.acquire() as conn:
-            # 1. Проверяем что is_retried обновлён
+            # 1. Проверяем что retry_count инкрементирован и next_retry_at выставлен
             updated_state = await conn.fetchrow(
                 """
-                SELECT is_retried FROM sub_nodes_outbox WHERE id = $1
+                SELECT is_retried, retry_count, next_retry_at FROM sub_nodes_outbox WHERE id = $1
             """,
                 seed['should_retry']['outbox_a']['id'],
             )
-            assert updated_state['is_retried'] is True
+            assert updated_state['retry_count'] == 1
+            assert updated_state['next_retry_at'] is not None
+            assert updated_state['is_retried'] is False
             # 2. Проверяем что задачи поставлены (косвенно через stuck_len)
             assert result['stuck_len'] >= 2
 
@@ -225,15 +233,16 @@ class TestRetryStuckCoreProtoActions:
         result = await retry_stuck_core_proto_actions(arq_ctx)
         # Assert
         assert result['success'] is True
-        # Проверяем что outbox_e попал в SQL выборку (is_retried=true)
+        # Проверяем что outbox_e попал в SQL выборку (retry_count=1)
         async with db_pool.acquire() as conn:
             outbox_e = await conn.fetchrow(
                 """
-                SELECT is_retried FROM sub_nodes_outbox WHERE id = $1
+                SELECT is_retried, retry_count FROM sub_nodes_outbox WHERE id = $1
             """,
                 seed['should_not_retry']['outbox_e']['id'],
             )
-            assert outbox_e['is_retried'] is True
+            assert outbox_e['retry_count'] == 1
+            assert outbox_e['is_retried'] is False
             # Но задача для него НЕ должна быть поставлена (len(sub_nodes)=0)
             # Это косвенно проверяется отсутствием ошибок в логах
             # Прямую проверку сделать сложно, так как ARQ не хранит детали задач
@@ -258,12 +267,12 @@ class TestRetryStuckCoreProtoActions:
             pay_order_id = await conn.fetchval(
                 """
                 INSERT INTO pay_orders (
-                    user_id, status, 
+                    sub_plan_id, offer_id, user_id, status,
                     infinite_expire, infinite_traffic, 
                     traffic_limit_mb, traffic_limit_day_mb, 
                     ttl_days, cost
                 )
-                SELECT $1, 2, 
+                SELECT sub_plan_id, id, $1, 2,
                     infinite_expire, infinite_traffic,
                     traffic_limit_mb, traffic_limit_day_mb,
                     ttl_days, cost
@@ -310,8 +319,10 @@ class TestRetryStuckCoreProtoActions:
         assert result['stuck_len'] == 1  # Одна нода
         async with db_pool.acquire() as conn:
             events = await conn.fetch("""
-                SELECT o.operation, o.is_retried, r.event_id = o.id AS is_latest
+                SELECT o.operation, o.is_retried, o.retry_count, r.event_id = o.id AS is_latest
                 FROM sub_nodes_outbox o
                 JOIN sub_node_operation_revisions r USING (node_proto_id, user_sub_id)
             """)
-        assert [dict(event) for event in events] == [{"operation": 1, "is_retried": True, "is_latest": True}]
+        assert [dict(event) for event in events] == [
+            {"operation": 1, "is_retried": False, "retry_count": 1, "is_latest": True}
+        ]

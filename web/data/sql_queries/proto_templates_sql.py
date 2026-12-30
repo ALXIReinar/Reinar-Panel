@@ -1,48 +1,106 @@
-from asyncpg import Connection, UniqueViolationError
+import asyncio
+
+from asyncpg import Connection, Pool, UniqueViolationError
 from asyncpg.exceptions import ForeignKeyViolationError
 
 from web.schemas.templates_schema import UserInjector
+from web.utils.anything import wildcard_to_ilike
 
 
 class ProtoTemplatesQueries:
     def __init__(self, conn: Connection):
         self.conn = conn
 
-    async def get_all(self, last_id: int | None, sort_by: str, limit: int):
-        """Получить список всех шаблонов с пагинацией и фильтрацией по proto_id"""
-        # Формируем WHERE условия
-        where_conditions = []
-        params = [limit]
-        param_idx = 2
-        # Cursor condition (для пагинации)
-        if last_id is not None:
-            if sort_by == 'asc':
-                where_conditions.append(f"pt.id > ${param_idx}")
-            else:
-                where_conditions.append(f"pt.id < ${param_idx}")
-            params.append(last_id)
-            param_idx += 1
-        # Фильтр по proto_id (если указан)
-        # proto_join = ''
-        # if proto_id is not None:
-        #     proto_join = 'JOIN protocols p ON p.tmp_id = pt.id'
-        #     where_conditions.append(f"p.id = ${param_idx}")
-        #     params.append(proto_id)
-        #     param_idx += 1
+    async def get_all(
+        self,
+        pool: Pool,
+        last_id: int | None,
+        sort_by: str,
+        limit: int,
+        search: str | None = None,
+        core_id: int | None = None,
+        status: int | None = None,
+        is_accepted: bool | None = None,
+    ):
+        """Получить список шаблонов с серверным поиском, фильтрами, total и counts_by_core (параллельно через пул)."""
+        direction = 'ASC' if sort_by == 'asc' else 'DESC'
+        base_conditions: list[str] = []
+        base_params: list[object] = []
+        param_idx = 1
 
-        # Собираем WHERE clause
-        where_clause = ''
-        if where_conditions:
-            where_clause = 'WHERE ' + ' AND '.join(where_conditions)
-        query = f"""
-        SELECT pt.id, pt.title, pt.url_tmp, pt.status, pt.is_accepted, pt.proto_python_lib
+        if search is not None and search.strip():
+            base_conditions.append(f"pt.title ILIKE ${param_idx} ESCAPE '\\'")
+            base_params.append(wildcard_to_ilike(search.strip()))
+            param_idx += 1
+
+        if status is not None:
+            base_conditions.append(f"pt.status = ${param_idx}")
+            base_params.append(status)
+            param_idx += 1
+
+        if is_accepted is not None:
+            base_conditions.append(f"pt.is_accepted = ${param_idx}")
+            base_params.append(is_accepted)
+            param_idx += 1
+
+        base_where = 'WHERE ' + ' AND '.join(base_conditions) if base_conditions else ''
+        counts_query = f"""
+        SELECT pt.core_id, COUNT(*)::int AS cnt
         FROM proto_templates pt
-        {where_clause}
-        ORDER BY pt.id {sort_by}
-        LIMIT $1
+        {base_where}
+        GROUP BY pt.core_id
         """
-        tmps = await self.conn.fetch(query, *params)
-        return tmps
+
+        filtered_conditions = list(base_conditions)
+        filtered_params = list(base_params)
+        if core_id is not None:
+            filtered_conditions.append(f"pt.core_id = ${param_idx}")
+            filtered_params.append(core_id)
+            param_idx += 1
+
+        filtered_where = 'WHERE ' + ' AND '.join(filtered_conditions) if filtered_conditions else ''
+        total_query = f"SELECT COUNT(*)::int FROM proto_templates pt {filtered_where}"
+
+        page_conditions = list(filtered_conditions)
+        page_params = list(filtered_params)
+        if last_id is not None:
+            op = '>' if sort_by == 'asc' else '<'
+            page_conditions.append(f"pt.id {op} ${param_idx}")
+            page_params.append(last_id)
+            param_idx += 1
+
+        page_where = 'WHERE ' + ' AND '.join(page_conditions) if page_conditions else ''
+        limit_placeholder = f"${param_idx}"
+        page_params.append(limit)
+        page_query = f"""
+        SELECT pt.id, pt.title, pt.url_tmp, pt.status, pt.is_accepted, pt.proto_python_lib, pt.check_status,
+               pt.core_id, nc.title AS core_title
+        FROM proto_templates pt
+        JOIN nodes_cores nc ON nc.id = pt.core_id
+        {page_where}
+        ORDER BY pt.id {direction}
+        LIMIT {limit_placeholder}
+        """
+
+        async def _fetch_counts():
+            async with pool.acquire() as conn:
+                return await conn.fetch(counts_query, *base_params)
+
+        async def _fetch_total():
+            async with pool.acquire() as conn:
+                return await conn.fetchval(total_query, *filtered_params)
+
+        async def _fetch_page():
+            async with pool.acquire() as conn:
+                return await conn.fetch(page_query, *page_params)
+
+        async with asyncio.TaskGroup() as tg:
+            t_counts = tg.create_task(_fetch_counts())
+            t_total = tg.create_task(_fetch_total())
+            t_page = tg.create_task(_fetch_page())
+
+        counts_by_core = {int(row['core_id']): int(row['cnt']) for row in t_counts.result()}
+        return t_page.result(), int(t_total.result() or 0), counts_by_core
 
     async def get_by_id(self, tmp_id: int, *, for_update: bool = False):
         """Возвращает шаблон с инжекторами. По запросу блокирует строку шаблона до конца транзакции."""
@@ -64,9 +122,11 @@ class ProtoTemplatesQueries:
         SELECT pt.id, pt.title, pt.url_tmp, pt.status, pt.is_accepted, pt.required_user_data_obj, pt.constant_user_data_obj,
                pt.proto_python_lib, pt.sub_prepare_script, pt.sub_required_libs, pt.api_bulk_delete_user_script, pt.metrics_parser_code, pt.metrics_command,
                pt.bulk_delete_script_custom_params, pt.api_metrics_script, pt.api_bulk_add_user_script, pt.bulk_add_script_custom_params, pt.description,
-               pt.json2config_script, pt.config2json_script, pt.conf_converter_libs,
+               pt.json2config_script, pt.config2json_script, pt.conf_converter_libs, pt.cli_cmds, pt.check_status,
+               pt.probe_data, pt.core_id, nc.title AS core_title,
                COALESCE(ui.user_injectors, '[]'::json) AS user_injectors
         FROM proto_templates pt
+        JOIN nodes_cores nc ON nc.id = pt.core_id
         LEFT JOIN user_injectors ui ON ui.tmp_id = pt.id
         WHERE pt.id = $1
         """  # noqa: W291, W293
@@ -79,23 +139,26 @@ class ProtoTemplatesQueries:
 
         return {'template': template}
 
-    async def create(self, title: str) -> tuple[int, str, int | None]:
+    async def create(self, title: str, core_id: int = 1) -> tuple[int, str, int | None]:
         """
         Создать новый шаблон
 
         Returns:
             tuple[status_code, message, template_id]
             - 201, 'Шаблон создан', template_id - успех
+            - 404, 'VPN-ядро не найдено', None - неизвестный core_id
             - 409, 'Шаблон с таким названием уже существует', None - конфликт
         """
-        query = "INSERT INTO proto_templates (title) VALUES ($1) RETURNING id"
+        query = "INSERT INTO proto_templates (title, core_id) VALUES ($1, $2) RETURNING id"
 
         try:
-            tmp_id = await self.conn.fetchval(query, title)
+            tmp_id = await self.conn.fetchval(query, title, core_id)
             return 201, 'Шаблон создан', tmp_id
 
         except UniqueViolationError:
             return 409, 'Шаблон с таким названием уже существует', None
+        except ForeignKeyViolationError:
+            return 404, 'VPN-ядро не найдено', None
 
     async def update(
         self,
@@ -117,7 +180,11 @@ class ProtoTemplatesQueries:
         json2config_script: str | None | int,
         config2json_script: str | None | int,
         conf_converter_libs: str | None | int,
-        cli_cmds: list | None | int,
+        cli_cmds: list | None,
+        description: str | None = None,
+        is_accepted: bool | None = None,
+        probe_data: dict | None = None,
+        core_id: int | None = None,
     ) -> tuple[int, str]:
         """
         Обновить шаблон (универсальный метод для всех полей)
@@ -134,12 +201,27 @@ class ProtoTemplatesQueries:
             - 404, 'Шаблон не найден' - не существует
         """
         updates = []
-        params = []
+        params: list[object] = []
         param_idx = 1
 
         if title is not None:
             updates.append(f"title = ${param_idx}")
             params.append(title)
+            param_idx += 1
+
+        if core_id is not None:
+            updates.append(f"core_id = ${param_idx}")
+            params.append(core_id)
+            param_idx += 1
+
+        if description is not None:
+            updates.append(f"description = ${param_idx}")
+            params.append(description)
+            param_idx += 1
+
+        if is_accepted is not None:
+            updates.append(f"is_accepted = ${param_idx}")
+            params.append(is_accepted)
             param_idx += 1
 
         if url_tmp is not None:
@@ -157,27 +239,27 @@ class ProtoTemplatesQueries:
             params.append(constant_user_data_obj)
             param_idx += 1
 
-        if proto_python_lib is not None and proto_python_lib != 0:
+        if proto_python_lib != 0:
             updates.append(f"proto_python_lib = ${param_idx}")
             params.append(proto_python_lib)
             param_idx += 1
 
-        if sub_prepare_script is not None and sub_prepare_script != 0:
+        if sub_prepare_script != 0:
             updates.append(f"sub_prepare_script = ${param_idx}")
             params.append(sub_prepare_script)
             param_idx += 1
 
-        if sub_required_libs is not None and sub_required_libs != 0:
+        if sub_required_libs != 0:
             updates.append(f"sub_required_libs = ${param_idx}")
             params.append(sub_required_libs)
             param_idx += 1
 
-        if api_bulk_delete_user_script is not None and api_bulk_delete_user_script != 0:
+        if api_bulk_delete_user_script != 0:
             updates.append(f"api_bulk_delete_user_script = ${param_idx}")
             params.append(api_bulk_delete_user_script)
             param_idx += 1
 
-        if api_bulk_add_user_script is not None and api_bulk_add_user_script != 0:
+        if api_bulk_add_user_script != 0:
             updates.append(f"api_bulk_add_user_script = ${param_idx}")
             params.append(api_bulk_add_user_script)
             param_idx += 1
@@ -202,22 +284,22 @@ class ProtoTemplatesQueries:
             params.append(bulk_add_script_custom_params)
             param_idx += 1
 
-        if api_metrics_script is not None and api_metrics_script != 0:
+        if api_metrics_script != 0:
             updates.append(f"api_metrics_script = ${param_idx}")
             params.append(api_metrics_script)
             param_idx += 1
 
-        if json2config_script is not None and json2config_script != 0:
+        if json2config_script != 0:
             updates.append(f"json2config_script = ${param_idx}")
             params.append(json2config_script)
             param_idx += 1
 
-        if config2json_script is not None and config2json_script != 0:
+        if config2json_script != 0:
             updates.append(f"config2json_script = ${param_idx}")
             params.append(config2json_script)
             param_idx += 1
 
-        if conf_converter_libs is not None and conf_converter_libs != 0:
+        if conf_converter_libs != 0:
             updates.append(f"conf_converter_libs = ${param_idx}")
             params.append(conf_converter_libs)
             param_idx += 1
@@ -225,6 +307,11 @@ class ProtoTemplatesQueries:
         if cli_cmds is not None:
             updates.append(f"cli_cmds = ${param_idx}")
             params.append({"commands": cli_cmds})  # По дефолту в столбце лежит {"commands": []}
+            param_idx += 1
+
+        if probe_data is not None:
+            updates.append(f"probe_data = ${param_idx}")
+            params.append(probe_data)
             param_idx += 1
 
         if not updates:
@@ -237,7 +324,10 @@ class ProtoTemplatesQueries:
         """
         params.append(tmp_id)
 
-        result = await self.conn.fetchrow(query, *params)
+        try:
+            result = await self.conn.fetchrow(query, *params)
+        except ForeignKeyViolationError:
+            return 404, 'VPN-ядро не найдено'
         if not result:
             return 404, 'Шаблон не найден'
 
@@ -275,11 +365,11 @@ class ProtoTemplatesQueries:
             False - шаблон не существует (ForeignKeyViolationError)
         """
         # Сначала удаляем все старые инжекторы
-        delete_query = 'DELETE FROM templates_users_extractors WHERE tmp_id = $1 RETURNING id'
-        del_res = await self.conn.fetchval(delete_query, tmp_id)
+        delete_query = 'DELETE FROM templates_users_extractors WHERE tmp_id = $1'
+        await self.conn.execute(delete_query, tmp_id)
         # Если список пустой - просто возвращаем успех (все инжекторы удалены)
         if not injs_state:
-            return bool(del_res)  # True, если запись удалилась; False - записи не существовало
+            return await self.conn.fetchval('SELECT EXISTS(SELECT 1 FROM proto_templates WHERE id = $1)', tmp_id)
         # Вставляем новые инжекторы
         insert_query = '''
         INSERT INTO templates_users_extractors (tmp_id, flatten_array_cursor, extractor_script, libs)

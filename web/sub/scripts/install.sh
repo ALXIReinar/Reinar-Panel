@@ -113,10 +113,10 @@ if [ -z "$ROBO_SHOP_LOGIN" ]; then
         read -p "Введите Robokassa Password 2: " ROBO_PASSW_2
         echo -e "${GREEN}✓${NC} Robokassa настроена"
     else
-        # Заглушки
-        ROBO_SHOP_LOGIN="your_shop_login_here"
-        ROBO_PASSW_1="your_password_1_here"
-        ROBO_PASSW_2="your_password_2_here"
+        # Оставляем пустыми — вебхук Robokassa будет отклонён, пока секреты не заданы явно
+        ROBO_SHOP_LOGIN=""
+        ROBO_PASSW_1=""
+        ROBO_PASSW_2=""
         echo -e "${YELLOW}⚠${NC}  Robokassa не настроена. Отредактируйте $SUB_DIR/.env.sub.prod позже"
     fi
 else
@@ -478,7 +478,6 @@ REDIS_PORT=${REDIS_PORT}
 
 # Application
 UVICORN_WORKERS=1
-POST_PROCESSING_RESPONSES=1
 UVICORN_PORT=${SUB_PORT}
 TRUSTED_PROXIES=127.0.0.1,10.0.0.1
 DOMAIN=https://${SUB_DOMAIN}${SUB_URL_PORT}
@@ -512,6 +511,7 @@ APP_MODE=prod
 PAY_MODE=test
 ENVEOF
 
+chmod 600 "$ENV_SUB_FILE"
 echo -e "${GREEN}✓${NC} Конфигурация создана: $ENV_SUB_FILE"
 
 
@@ -536,7 +536,7 @@ echo -e "${GREEN}✓${NC} .env обновлён"
 # Подготовка директорий логов для sub-сервиса
 echo -e "\n${YELLOW}Подготовка директорий логов...${NC}"
 mkdir -p "$SUB_DIR/sub_logs"
-chmod -R 777 "$SUB_DIR/sub_logs"
+chmod 750 "$SUB_DIR/sub_logs"
 echo -e "${GREEN}✓${NC} Директории логов подготовлены"
 
 # Создание .env для docker-compose в зависимости от режима
@@ -553,6 +553,7 @@ CADDY_HTTP_PORT=${CADDY_HTTP_PORT}
 CADDY_HTTPS_PORT=${CADDY_HTTPS_PORT}
 ENVEOF
     
+    chmod 600 "$ENV_COMPOSE_FILE"
     echo -e "${GREEN}✓${NC} .env создан: $ENV_COMPOSE_FILE"
 else
     # Shared mode - только SUB_PORT для healthcheck
@@ -564,6 +565,7 @@ SUB_PORT=${SUB_PORT}
 REDIS_PASSWORD=${REDIS_PASSWORD}
 ENVEOF
     
+    chmod 600 "$ENV_COMPOSE_FILE"
     echo -e "${GREEN}✓${NC} .env создан: $ENV_COMPOSE_FILE"
 fi
 
@@ -608,19 +610,6 @@ if [ "$DEPLOYMENT_MODE" = "shared" ]; then
     
     echo -e "\n${RED}========== Логи PostgreSQL (pg_db) ==========${NC}"
     docker compose -f "$INSTALL_DIR/docker-compose.admin.yml" logs --tail=50 pg_db || echo -e "${RED}Контейнер pg_db не найден${NC}"
-    
-    # Выводим конфиги
-    echo -e "\n${BLUE}========== Конфигурация web/.env ==========${NC}"
-    cat "$INSTALL_DIR/.env" || echo -e "${RED}Файл $INSTALL_DIR/.env не найден${NC}"
-    
-    echo -e "\n${BLUE}========== Конфигурация web/.env.api.prod ==========${NC}"
-    cat "$INSTALL_DIR/.env.api.prod" || echo -e "${RED}Файл $INSTALL_DIR/.env.api.prod не найден${NC}"
-    
-    echo -e "\n${BLUE}========== Конфигурация web/sub/.env ==========${NC}"
-    cat "$SUB_DIR/.env" || echo -e "${RED}Файл $SUB_DIR/.env не найден${NC}"
-    
-    echo -e "\n${BLUE}========== Конфигурация web/sub/.env.sub.prod ==========${NC}"
-    cat "$ENV_SUB_FILE" || echo -e "${RED}Файл $ENV_SUB_FILE не найден${NC}"
     
     echo -e "\n${YELLOW}Проверка завершена. Продолжаем запуск Sub Service...${NC}"
 fi

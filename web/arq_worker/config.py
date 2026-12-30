@@ -46,10 +46,22 @@ class Settings(BaseSettings):
     arq_max_jobs: int
     arq_job_timeout: int
     action_on_core_proto_limit: int
-    node_client_command_timeout: int = os.getenv('NODE_CLIENT_COMMAND_TIMEOUT', 120)
+    node_client_command_timeout: int = 120
     # Интервал запуска traffic_sync_scheduler в секундах (по умолчанию 300 с = 5 мин; локально для sweep — 30 с).
     metrics_sync_interval_seconds: int = Field(default=300, gt=0)
+    # Порог перевода пользователя из online в offline (в минутах). По умолчанию: интервал крона метрик + 1 мин (= 6 мин).
+    user_offline_threshold_minutes: int | None = Field(default=None, gt=0)
+    # Интервал запуска retry_stuck_core_proto_actions в минутах (по умолчанию 5 мин) и лимит попыток до DLQ.
+    outbox_retry_interval_minutes: int = Field(default=5, gt=0, le=60)
+    outbox_max_retries: int = Field(default=20, gt=0)
+    node_client_secret: str
     model_config = SettingsConfigDict(extra='allow', env_file_encoding='utf-8')
+
+    @property
+    def effective_offline_threshold_minutes(self) -> int:
+        if self.user_offline_threshold_minutes is not None:
+            return self.user_offline_threshold_minutes
+        return max(1, (self.metrics_sync_interval_seconds + 59) // 60) + 1
 
 
 @lru_cache
@@ -58,6 +70,12 @@ def get_env_vars():
 
 
 env = get_env_vars()
+
+
+def node_client_headers() -> dict[str, str]:
+    """Заголовки авторизации для запросов к node_client."""
+    return {'X-Node-Secret': env.node_client_secret}
+
 
 "Redis"
 

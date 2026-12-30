@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from asyncpg import Connection
 
 
@@ -72,24 +74,33 @@ class RemoteCommandHistoryQueries:
         """
         await self.conn.execute(query, *params)
 
-    async def get_history_all(self, last_id: int | None, sort_by: str, limit: int):
+    async def get_history_all(
+        self,
+        last_id: int | None,
+        sort_by: str,
+        limit: int,
+        node_proto_id: int | None,
+        status: int | None,
+        command: str | None,
+        date_from: datetime | None,
+        date_to: datetime | None,
+    ):
         """Получить историю выполнения команд с пагинацией"""
-        cursor_condition = 'WHERE id < $2'
-        if sort_by == 'asc':
-            cursor_condition = 'WHERE id > $2'
-
-        if last_id is None:
-            cursor_condition = ''
-
+        direction, comparison = ('ASC', '>') if sort_by == 'asc' else ('DESC', '<')
         query = f"""
         SELECT id, status, command, exit_code, node_proto_id, api_port, private_ip, created_at, status_code, node_success, updated_at
         FROM remote_execute_history
-        {cursor_condition}
-        ORDER BY id {sort_by}
+        WHERE ($2::bigint IS NULL OR id {comparison} $2)
+          AND ($3::int IS NULL OR node_proto_id = $3)
+          AND ($4::int IS NULL OR status = $4)
+          AND ($5::text IS NULL OR command ILIKE '%' || $5 || '%')
+          AND ($6::timestamptz IS NULL OR created_at >= $6)
+          AND ($7::timestamptz IS NULL OR created_at <= $7)
+        ORDER BY id {direction}
         LIMIT $1
         """
+        return await self.conn.fetch(query, limit, last_id, node_proto_id, status, command, date_from, date_to)
 
-        if last_id is None:
-            return await self.conn.fetch(query, limit)
-
-        return await self.conn.fetch(query, limit, last_id)
+    async def get_by_id(self, record_id: int):
+        """Полная запись истории с результатом команды."""
+        return await self.conn.fetchrow('SELECT * FROM remote_execute_history WHERE id = $1', record_id)

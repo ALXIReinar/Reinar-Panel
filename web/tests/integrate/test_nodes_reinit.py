@@ -91,8 +91,8 @@ async def test_reinit_unknown_node(client, db_seed):
 
 @pytest.mark.asyncio
 async def test_reinit_node_id_out_of_range(client, db_seed):
-    """nodes.id — smallint: ID вне диапазона → 422 валидации, а не 500 из БД"""
-    response = await client.post(reinit_url(2_000_000_000), json={})
+    """nodes.id — integer (int32): ID вне диапазона → 422 валидации, а не 500 из БД"""
+    response = await client.post(reinit_url(3_000_000_000), json={})
 
     assert response.status_code == 422
 
@@ -162,7 +162,7 @@ async def test_reinit_node_client_failure_is_502(client, virtual_node_seed, sess
 
 @pytest.mark.asyncio
 async def test_confirm_push_never_uses_public_ip(client, physical_node_seed, proto_template_seed, db_pool):
-    """Нет private_ip → push не уходит на публичный адрес, подтверждение регистрации при этом проходит"""
+    """Без private_ip нельзя установить владельца и отправить push."""
     node_id = physical_node_seed["node_id_1"]
     async with db_pool.acquire() as conn:
         await conn.execute("UPDATE nodes SET private_ip = NULL WHERE id = $1", node_id)
@@ -181,5 +181,5 @@ async def test_confirm_push_never_uses_public_ip(client, physical_node_seed, pro
         "/api/v1/server/nodes/protocols/confirm", json={"node_proto_id": node_proto_id, "status": 2}
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 404
     assert not reinit_calls(session), f"push ушёл в обход приватной сети: {session.calls}"

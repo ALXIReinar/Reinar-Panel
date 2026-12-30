@@ -60,7 +60,13 @@ class CommandWhitelistCache:
         try:
             base_commands = await db.whitelist_cmd.get_all()
             base_list = [
-                {'id': row['id'], 'command': row['command'], 'is_active': row['is_active']} for row in base_commands
+                {
+                    'id': row['id'],
+                    'command': row['command'],
+                    'is_active': row['is_active'],
+                    'category': row['category'],
+                }
+                for row in base_commands
             ]
 
             "On/Off Whitelist"
@@ -80,30 +86,46 @@ class CommandWhitelistCache:
 
     @classmethod
     async def flush_whitelist(cls, redis: Redis):
+        cls.whitelist_mode = None
         await redis.delete(cls.whitelist_key)
 
     @classmethod
     async def is_whitelisted(cls, command: str, redis: Redis, db) -> bool:
-        """"""
-        "Проверка если действует whitelist"
+        """Проверка команды по белому списку (fail-closed при сбое Redis/БД или неинициализированном кэше)."""
         whitelist = await CommandWhitelistCache.get_base_whitelist(redis, cmd_only=True)
 
-        "Заполняем список, если был удалён"
+        # Заполняем список из БД, если кэш пуст или режим не инициализирован
         if not whitelist or cls.whitelist_mode is None:
-            await CommandWhitelistCache.set_base_whitelist(redis, db)
+            loaded = await CommandWhitelistCache.set_base_whitelist(redis, db)
+            if not loaded:
+                log_event(
+                    f'Fail-closed: не удалось загрузить whitelist, команда отклонена | cmd: \033[31m{command}\033[0m',
+                    level='ERROR',
+                )
+                return False
             whitelist = await CommandWhitelistCache.get_base_whitelist(redis, cmd_only=True)
             log_event(f'Сетим команды белого списка | cmds: {whitelist}')
 
-        if cls.whitelist_mode:
-            base_cmd = command.split()[0]
-            "Заполняем список, если был удалён"
+        if cls.whitelist_mode is None:
+            log_event(
+                f'Fail-closed: режим whitelist не инициализирован, команда отклонена | cmd: \033[31m{command}\033[0m',
+                level='ERROR',
+            )
+            return False
 
-            "Повторная проверка, если обновление списка выключило whitelist"
-            # если команда в белом списке - пропускаем. Если она не в белом списке, блок. НО если белый список вырублен, то пропускаем
+        if cls.whitelist_mode:
+            parts = command.split()
+            if not parts or not whitelist:
+                log_event(
+                    f'Fail-closed: пустая команда или пустой активный whitelist | cmd: \033[31m{command}\033[0m',
+                    level='WARNING',
+                )
+                return False
+            base_cmd = parts[0]
             log_event(
                 f'Проверяем команду на наличие в белом списке | base_cmd: \033[32m{base_cmd}\033[0m; wh_status: \033[34m{cls.whitelist_mode}\033[0m'
             )
-            return (base_cmd in whitelist) or (not cls.whitelist_mode)
+            return base_cmd in whitelist
 
         log_event(f'Белый список отключён, команда пропущена | cmd: \033[35m{command}\033[0m', level='WARNING')
         return True

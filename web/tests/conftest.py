@@ -223,28 +223,8 @@ def template_runner_socket(tmp_path_factory):
         "8",
         "--max-deadline",
         "5",
-        "--allow",
-        "yaml",
-        "--allow",
-        "secrets",
-        "--allow",
-        "base64",
-        "--allow",
-        "urllib",
-        "--allow",
-        "cryptography",
-        "--allow",
-        "hashlib",
-        "--allow",
-        "ipaddress",
-        "--allow",
-        "uuid",
-        "--allow",
-        "ast",
-        "--allow",
-        "random",
-        "--allow",
-        "time",
+        "--role",
+        "admin",
     ]
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.monotonic() + 5.0
@@ -267,8 +247,13 @@ def template_runner_socket(tmp_path_factory):
             proc.wait(timeout=5)
 
 
+@pytest.fixture
+def client_peer():
+    return '127.0.0.1'
+
+
 @pytest.fixture(scope="function")
-async def client(test_app, db_pool, db_seed, template_runner_socket):
+async def client(test_app, db_pool, db_seed, template_runner_socket, client_peer):
     """
     HTTP клиент для тестирования API (создаётся для каждого теста).
 
@@ -299,10 +284,13 @@ async def client(test_app, db_pool, db_seed, template_runner_socket):
 
         # Настраиваем dependency overrides
         test_app.dependency_overrides.clear()
+        from web.config_dir.config import get_template_client
+
+        test_app.dependency_overrides[get_template_client] = lambda: test_app.state.template_runner
         test_app.dependency_overrides[JWTCookieDep] = lambda: None
 
         # Создаём HTTP клиент
-        transport = httpx.ASGITransport(app=test_app)
+        transport = httpx.ASGITransport(app=test_app, client=(client_peer, 5555))
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
             ac.app = test_app
             yield ac
@@ -444,16 +432,16 @@ async def proto_template_seed(db_pool, db_seed):
             """,  # noqa: W291
             "test-TestProtocol-1",  # Префикс test- для идентификации тестовых шаблонов
             "https://example.com/proto_template",
-            1,
+            2,
             True,
             "#!/bin/bash\necho 'test'",
             "vless",  # proto_python_lib
             "python /opt/add_user.py",  # api_bulk_add_user_script
             "python /opt/delete_user.py",  # api_bulk_delete_user_script
-            '{}',  # bulk_add_script_custom_params
-            '{}',  # bulk_delete_script_custom_params
-            '{}',  # required_user_data_obj
-            '{}',  # constant_user_data_obj
+            {},  # bulk_add_script_custom_params
+            {},  # bulk_delete_script_custom_params
+            {},  # required_user_data_obj
+            {},  # constant_user_data_obj
         )
 
         # Создаём второй шаблон для разнообразия (минимальный набор полей)
@@ -467,7 +455,7 @@ async def proto_template_seed(db_pool, db_seed):
             """,
             "test-AnotherTemplate-2",  # Префикс test-
             "https://example.com/another_template",
-            1,
+            2,
             True,
             "#!/bin/bash\necho 'another'",
         )

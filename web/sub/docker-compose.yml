@@ -27,6 +27,9 @@ services:
     #    restart: always
     environment:
       - ENV_FILE=/run/secrets/env.sub.prod
+    # Доступ к UNIX-сокету template-runner (0750/0660, 10001:10001) без ослабления прав на сокет
+    group_add:
+      - "10001"
     network_mode: host
     volumes:
       - sub_logs:/app/web/sub/sub_logs
@@ -38,7 +41,7 @@ services:
     build:
       context: ../../template_runner
       dockerfile: Dockerfile
-    command: ["--allow", "base64", "--allow", "urllib", "--allow", "cryptography", "--allow", "hashlib", "--allow", "uuid", "--allow", "ipaddress", "--allow", "ast", "--allow", "random"]
+    command: ["--role", "sub"]
     network_mode: none
     read_only: true
     cap_drop: [ALL]

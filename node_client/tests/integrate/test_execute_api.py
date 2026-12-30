@@ -1,5 +1,5 @@
 """
-Integration тесты для эндпоинта выполнения команд node_client/api/execute_api.py
+Integration тесты для эндпоинта выполнения команд node_client/api/execute/execute_api.py
 
 Тестируется эндпоинт:
 - POST /node/execute - выполнение shell команд на ноде
@@ -17,6 +17,40 @@ import pytest
 
 
 # ========== Группа 1: Успешное выполнение команд ==========
+
+
+@pytest.mark.asyncio
+async def test_checker_supports_metrics_route(client):
+    from vnode_checker.nodeclient_api import NodeClient
+
+    http = MagicMock()
+    http.json.return_value = client.app.openapi()
+    NodeClient('http://test', http).check_reinit()
+
+
+@pytest.mark.asyncio
+async def test_metrics_lost_response(client, mock_buffer, tmp_path):
+    def parse(raw, users, state):
+        delta = raw - state['last']
+        state['last'] = raw
+        return [{'user_sub_id': 42, 'total_mb_used': delta}]
+
+    mock_buffer.buffer_storage[1] = {}
+    mock_buffer.local_state[1] = {'last': 100}
+    mock_buffer.node_metadata[1] = {
+        'filepath': str(tmp_path / 'core.json'),
+        'api_metrics_script': AsyncMock(side_effect=[107, 118]),
+        'metrics_parser_code': parse,
+    }
+    path = '/api/v1/server/node/metrics/v2'
+    body = dict(node_proto_id=1, metrics_port=10085, ack=None)
+    first = (await client.post(path, json=body)).json()
+    assert first['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 7}]
+    assert (await client.post(path, json=body)).json() == first
+    body['ack'] = first['batch_id']
+    second = (await client.post(path, json=body)).json()
+    assert second['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 11}]
+    assert second['batch_id'] != first['batch_id']
 
 
 @pytest.mark.asyncio
@@ -58,14 +92,14 @@ async def test_execute_command_with_stderr(client):
     """Проверка захвата stderr при ошибке команды"""
     response = await client.post(
         "/api/v1/server/node/execute",
-        json={"command": """sh -c 'echo "Test Error Message" >&2; exit 1'"""},
+        json={"command": "ls /nonexistent_reinar_path_xyz_12345"},
     )
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is False
-    assert data["exit_code"] == 1
+    assert data["exit_code"] != 0
     assert data["stdout"] == ""
-    assert data["stderr"].strip() == "Test Error Message"
+    assert len(data["stderr"].strip()) > 0
 
 
 # ========== Группа 2: Ошибки выполнения ==========
@@ -75,7 +109,7 @@ async def test_execute_command_with_stderr(client):
 async def test_execute_command_non_zero_exit(client):
     """Команда с ненулевым exit code возвращает success=False"""
     # Команда которая гарантированно провалится (exit code 1)
-    response = await client.post("/api/v1/server/node/execute", json={"command": "exit 1"})
+    response = await client.post("/api/v1/server/node/execute", json={"command": "false"})
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is False
@@ -84,15 +118,17 @@ async def test_execute_command_non_zero_exit(client):
 
 @pytest.mark.asyncio
 async def test_execute_command_timeout(client):
-    """408 при превышении timeout"""
-    # Мокируем subprocess.run чтобы выбросить TimeoutExpired
-    with patch('node_client.api.execute_api.subprocess.run') as mock_run:
-        mock_run.side_effect = subprocess.TimeoutExpired(cmd="sleep 100", timeout=30)
+    """200 с timed_out=True и накопленным выводом при превышении timeout"""
+    with patch('node_client.api.execute.execute_api.run_shell_with_pgroup_timeout') as mock_run:
+        mock_run.side_effect = subprocess.TimeoutExpired(cmd="sleep 100", timeout=30, output="partial", stderr="")
         response = await client.post("/api/v1/server/node/execute", json={"command": "sleep 100"})
-        assert response.status_code == 408
+        assert response.status_code == 200
         data = response.json()
-        assert data["detail"]["success"] is False
-        assert "timeout" in data["detail"]["message"].lower()
+        assert data["success"] is False
+        assert data["timed_out"] is True
+        assert data["exit_code"] == -1
+        assert data["stdout"] == "partial"
+        assert "timeout" in data["message"].lower()
 
 
 @pytest.mark.asyncio
@@ -171,19 +207,26 @@ async def test_execute_empty_stdout(client):
 
 @pytest.mark.asyncio
 async def test_execute_command_with_special_characters(client):
-    """Команда со специальными символами"""
-    response = await client.post("/api/v1/server/node/execute", json={"command": "echo Hello@World#Test$"})
+    """Команда со специальными безопасными символами (@, #, -) выполняется без shell"""
+    response = await client.post("/api/v1/server/node/execute", json={"command": "echo Hello@World#Test-1"})
     assert response.status_code == 200
     data = response.json()
     assert data["success"] is True
-    # Некоторые символы могут быть интерпретированы shell, проверяем что команда выполнилась
     assert data["exit_code"] == 0
+    assert "Hello@World#Test-1" in data["stdout"]
+
+
+@pytest.mark.asyncio
+async def test_execute_command_rejects_shell_metacharacters(client):
+    """Опасные метасимволы shell отклоняются валидацией Pydantic с 422"""
+    response = await client.post("/api/v1/server/node/execute", json={"command": "echo hi; whoami"})
+    assert response.status_code == 422
 
 
 @pytest.mark.asyncio
 async def test_execute_command_exception_handling(client):
     """500 при непредвиденной ошибке subprocess"""
-    with patch('node_client.api.execute_api.subprocess.run') as mock_run:
+    with patch('node_client.api.execute.execute_api.run_shell_with_pgroup_timeout') as mock_run:
         # Симулируем непредвиденное исключение
         mock_run.side_effect = RuntimeError("Unexpected subprocess error")
         response = await client.post("/api/v1/server/node/execute", json={"command": "any command"})
@@ -208,7 +251,7 @@ async def test_get_metrics_with_script_success(client, mock_buffer):
     api_script = AsyncMock(
         return_value='{"stat": [{"name": "user>>>test@test.com>>>traffic>>>uplink", "value": 1024}]}'
     )
-    parser = MagicMock(return_value=([{"user_sub_id": 1, "total_used_mb": 10}], []))
+    parser = MagicMock(return_value=([{"user_sub_id": 1, "total_mb_used": 10}], []))
 
     mock_buffer.node_metadata[node_proto_id] = {
         'api_metrics_script': api_script,
@@ -217,7 +260,7 @@ async def test_get_metrics_with_script_success(client, mock_buffer):
     }
 
     response = await client.post(
-        "/api/v1/server/node/metrics",
+        "/api/v1/server/node/metrics/v2",
         json={
             "node_proto_id": node_proto_id,
             "metrics_port": 10085,
@@ -241,7 +284,7 @@ async def test_get_metrics_fallback_to_cli(client, mock_buffer):
     mock_buffer.local_state[node_proto_id] = {}
 
     api_script = AsyncMock(side_effect=RuntimeError("gRPC connection failed"))
-    parser = MagicMock(return_value=([{"user_sub_id": 2, "total_used_mb": 20}], []))
+    parser = MagicMock(return_value=([{"user_sub_id": 2, "total_mb_used": 20}], []))
 
     mock_buffer.node_metadata[node_proto_id] = {
         'api_metrics_script': api_script,
@@ -249,7 +292,7 @@ async def test_get_metrics_fallback_to_cli(client, mock_buffer):
         'metrics_parser_code': parser,
     }
 
-    with patch('node_client.api.execute_api.subprocess.run') as mock_subprocess:
+    with patch('node_client.api.execute.execute_api.subprocess.run') as mock_subprocess:
         mock_result = MagicMock()
         mock_result.returncode = 0
         mock_result.stdout = '{"stat": [{"name": "user>>>cli@test.com>>>traffic>>>downlink", "value": 2048}]}'
@@ -257,7 +300,7 @@ async def test_get_metrics_fallback_to_cli(client, mock_buffer):
         mock_subprocess.return_value = mock_result
 
         response = await client.post(
-            "/api/v1/server/node/metrics",
+            "/api/v1/server/node/metrics/v2",
             json={
                 "node_proto_id": node_proto_id,
                 "metrics_port": 10085,
@@ -284,7 +327,7 @@ async def test_get_metrics_no_script_uses_cli(client, mock_buffer):
         'metrics_parser_code': lambda raw, users, state: ([], []),
     }
 
-    with patch('node_client.api.execute_api.subprocess.run') as mock_subprocess:
+    with patch('node_client.api.execute.execute_api.subprocess.run') as mock_subprocess:
         mock_result = MagicMock()
         mock_result.returncode = 0
         mock_result.stdout = 'metrics from cli'
@@ -292,7 +335,7 @@ async def test_get_metrics_no_script_uses_cli(client, mock_buffer):
         mock_subprocess.return_value = mock_result
 
         response = await client.post(
-            "/api/v1/server/node/metrics",
+            "/api/v1/server/node/metrics/v2",
             json={
                 "node_proto_id": node_proto_id,
                 "metrics_port": 10085,
@@ -317,10 +360,10 @@ async def test_get_metrics_cli_command_timeout(client, mock_buffer):
         'metrics_parser_code': lambda raw, users, state: ([], []),
     }
 
-    with patch('node_client.api.execute_api.subprocess.run') as mock_subprocess:
+    with patch('node_client.api.execute.execute_api.subprocess.run') as mock_subprocess:
         mock_subprocess.side_effect = subprocess.TimeoutExpired(cmd="xray api statsquery", timeout=10)
         response = await client.post(
-            "/api/v1/server/node/metrics",
+            "/api/v1/server/node/metrics/v2",
             json={
                 "node_proto_id": node_proto_id,
                 "metrics_port": 10085,
@@ -345,7 +388,7 @@ async def test_get_metrics_cli_non_zero_exit(client, mock_buffer):
         'metrics_parser_code': lambda raw, users, state: ([], []),
     }
 
-    with patch('node_client.api.execute_api.subprocess.run') as mock_subprocess:
+    with patch('node_client.api.execute.execute_api.subprocess.run') as mock_subprocess:
         mock_result = MagicMock()
         mock_result.returncode = 1
         mock_result.stdout = ""
@@ -353,7 +396,7 @@ async def test_get_metrics_cli_non_zero_exit(client, mock_buffer):
         mock_subprocess.return_value = mock_result
 
         response = await client.post(
-            "/api/v1/server/node/metrics",
+            "/api/v1/server/node/metrics/v2",
             json={
                 "node_proto_id": node_proto_id,
                 "metrics_port": 10085,
@@ -378,7 +421,7 @@ async def test_get_metrics_command_formatting(client, mock_buffer):
         'metrics_parser_code': lambda raw, users, state: ([], []),
     }
 
-    with patch('node_client.api.execute_api.subprocess.run') as mock_subprocess:
+    with patch('node_client.api.execute.execute_api.subprocess.run') as mock_subprocess:
         mock_result = MagicMock()
         mock_result.returncode = 0
         mock_result.stdout = "metrics"
@@ -386,7 +429,7 @@ async def test_get_metrics_command_formatting(client, mock_buffer):
         mock_subprocess.return_value = mock_result
 
         response = await client.post(
-            "/api/v1/server/node/metrics",
+            "/api/v1/server/node/metrics/v2",
             json={
                 "node_proto_id": node_proto_id,
                 "metrics_port": 12345,
@@ -403,7 +446,7 @@ async def test_get_metrics_command_formatting(client, mock_buffer):
 async def test_get_metrics_unregistered_node(client, mock_buffer):
     """428 при запросе метрик незарегистрированной ноды"""
     response = await client.post(
-        "/api/v1/server/node/metrics",
+        "/api/v1/server/node/metrics/v2",
         json={"node_proto_id": 9999, "metrics_port": 10085},
     )
     assert response.status_code == 428
@@ -437,9 +480,9 @@ async def test_get_metrics_empty_api_result_does_not_fall_back_to_cli(client, mo
     meta, _, parser = _metrics_meta(empty_raw)
     mock_buffer.node_metadata[node_proto_id] = meta
 
-    with patch('node_client.api.execute_api.subprocess.run') as mock_subprocess:
+    with patch('node_client.api.execute.execute_api.subprocess.run') as mock_subprocess:
         response = await client.post(
-            "/api/v1/server/node/metrics", json={"node_proto_id": node_proto_id, "metrics_port": 10085}
+            "/api/v1/server/node/metrics/v2", json={"node_proto_id": node_proto_id, "metrics_port": 10085}
         )
 
     assert response.status_code == 200
@@ -457,10 +500,10 @@ async def test_get_metrics_none_api_result_falls_back_to_cli(client, mock_buffer
     meta, _, parser = _metrics_meta(None)
     mock_buffer.node_metadata[node_proto_id] = meta
 
-    with patch('node_client.api.execute_api.subprocess.run') as mock_subprocess:
+    with patch('node_client.api.execute.execute_api.subprocess.run') as mock_subprocess:
         mock_subprocess.return_value = MagicMock(returncode=0, stdout='{"stat": []}', stderr="")
         response = await client.post(
-            "/api/v1/server/node/metrics", json={"node_proto_id": node_proto_id, "metrics_port": 10085}
+            "/api/v1/server/node/metrics/v2", json={"node_proto_id": node_proto_id, "metrics_port": 10085}
         )
 
     assert response.status_code == 200
@@ -482,10 +525,10 @@ async def test_get_metrics_non_ascii_api_error_does_not_break_response(client, m
     api_script.side_effect = RuntimeError("Ошибка gRPC:\n\tstatus = UNAVAILABLE")
     mock_buffer.node_metadata[node_proto_id] = meta
 
-    with patch('node_client.api.execute_api.subprocess.run') as mock_subprocess:
+    with patch('node_client.api.execute.execute_api.subprocess.run') as mock_subprocess:
         mock_subprocess.return_value = MagicMock(returncode=0, stdout='{"stat": []}', stderr="")
         response = await client.post(
-            "/api/v1/server/node/metrics", json={"node_proto_id": node_proto_id, "metrics_port": 10085}
+            "/api/v1/server/node/metrics/v2", json={"node_proto_id": node_proto_id, "metrics_port": 10085}
         )
 
     assert response.status_code == 200
@@ -508,7 +551,7 @@ async def test_get_metrics_bad_command_template_returns_502(client, mock_buffer)
     }
 
     response = await client.post(
-        "/api/v1/server/node/metrics", json={"node_proto_id": node_proto_id, "metrics_port": 10085}
+        "/api/v1/server/node/metrics/v2", json={"node_proto_id": node_proto_id, "metrics_port": 10085}
     )
 
     assert response.status_code == 502
@@ -533,15 +576,157 @@ async def test_metrics_cli_does_not_log_credentials(client, mock_buffer, monkeyp
         'metrics_command': f'''curl -H "{header}" http://127.0.0.1:{{}}/traffic''',
         'metrics_parser_code': parse_metrics,
     }
-    with patch('node_client.api.execute_api.subprocess.run') as run:
+    with patch('node_client.api.execute.execute_api.subprocess.run') as run:
         if outcome == "timeout":
             run.side_effect = subprocess.TimeoutExpired(["curl", "-H", header], 1)
         else:
             run.return_value = subprocess.CompletedProcess([], int(outcome == "exit"), stdout=header, stderr=header)
-        response = await client.post("/api/v1/server/node/metrics", json={"node_proto_id": 9, "metrics_port": 10085})
+        response = await client.post("/api/v1/server/node/metrics/v2", json={"node_proto_id": 9, "metrics_port": 10085})
 
     assert response.status_code == {"success": 200, "exit": 502, "timeout": 502, "parser_error": 500}[outcome]
     assert token not in caplog.text
     assert token not in response.text
     assert "cli" in caplog.text.lower()
     assert "node_proto_id" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_failed_parse_does_not_consume_ack(client, mock_buffer):
+    import asyncio
+
+    def parse(raw, users, state):
+        delta = raw - state['last']
+        state['last'] = raw
+        if raw == 120:
+            raise ValueError('Ошибка сбора')
+        if raw == 130:
+            raise asyncio.CancelledError
+        return [{'user_sub_id': 42, 'total_mb_used': delta}]
+
+    mock_buffer.node_metadata[1] = {
+        'api_metrics_script': AsyncMock(side_effect=[107, 120, 130, 150]),
+        'metrics_parser_code': parse,
+    }
+    mock_buffer.local_state[1] = {'last': 100}
+    path = '/api/v1/server/node/metrics/v2'
+    body = dict(node_proto_id=1, metrics_port=10085)
+    first = (await client.post(path, json=body)).json()
+    ack = dict(body, ack=first['batch_id'])
+    assert (await client.post(path, json=ack)).status_code == 500
+    with pytest.raises(asyncio.CancelledError):
+        await client.post(path, json=ack)
+    assert (await client.post(path, json=body)).json() == first
+    assert (await client.post(path, json=ack)).json()['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 43}]
+
+
+@pytest.mark.asyncio
+async def test_metrics_dry_run_does_not_block_worker_ack(client, mock_buffer):
+    """Диагностический опрос dry_run=True не меняет буфер, и штатный воркер с ack=A продолжает сбор."""
+    from vnode_checker.nodeclient_api import NodeClient
+
+    def parse(raw, users, state):
+        if 'last' not in state:
+            state['last'] = raw
+            return []
+        delta = raw - state['last']
+        state['last'] = raw
+        return [{'user_sub_id': 42, 'total_mb_used': delta}]
+
+    mock_buffer.buffer_storage[1] = {}
+    mock_buffer.local_state[1] = {}
+    mock_buffer.node_metadata[1] = {
+        'api_metrics_script': AsyncMock(side_effect=[100, 100, 107]),
+        'metrics_parser_code': parse,
+    }
+    path = '/api/v1/server/node/metrics/v2'
+
+    # Проверяем, что vnode_checker передаёт dry_run=True
+    http = MagicMock()
+    http.json.return_value = {'success': True}
+    NodeClient('http://test', http).metrics(1, 10085)
+    assert http.json.call_args.kwargs['json']['dry_run'] is True
+
+    # 1. Диагностический запрос с dry_run=True не создаёт pending и не меняет local_state
+    diag = await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085, 'dry_run': True})
+    assert diag.status_code == 200
+    assert 1 not in mock_buffer.metrics_pending
+    assert mock_buffer.local_state[1] == {}
+
+    # 2. Первый штатный запрос воркера с существующим ack из БД
+    existing_ack = 'a' * 32
+    first = (await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085, 'ack': existing_ack})).json()
+    assert first['previous_ack'] == existing_ack
+    assert first['users_traffic'] == []
+
+    # 3. Второй штатный запрос воркера с ack от первого ответа
+    second = (
+        await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085, 'ack': first['batch_id']})
+    ).json()
+    assert second['previous_ack'] == first['batch_id']
+    assert second['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 7}]
+
+
+@pytest.mark.asyncio
+async def test_metrics_empty_baseline_resyncs_on_worker_ack(client, mock_buffer):
+    """Пустая базовая порция с previous_ack=None перепривязывается на ack воркера без потери дельты."""
+
+    def parse(raw, users, state):
+        if 'last' not in state:
+            state['last'] = raw
+            return []
+        delta = raw - state['last']
+        state['last'] = raw
+        return [{'user_sub_id': 42, 'total_mb_used': delta}]
+
+    mock_buffer.buffer_storage[1] = {}
+    mock_buffer.local_state[1] = {}
+    mock_buffer.node_metadata[1] = {
+        'api_metrics_script': AsyncMock(side_effect=[100, 107, 118]),
+        'metrics_parser_code': parse,
+    }
+    path = '/api/v1/server/node/metrics/v2'
+
+    # Запрос без ack после рестарта создаёт пустую базовую порцию
+    baseline = (await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085})).json()
+    assert baseline['previous_ack'] is None
+    assert baseline['users_traffic'] == []
+
+    # Воркер приходит с ack из БД — порция перепривязывается на worker_ack, дельта 7 не теряется
+    worker_ack = 'b' * 32
+    resynced = (await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085, 'ack': worker_ack})).json()
+    assert resynced['previous_ack'] == worker_ack
+    assert resynced['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 7}]
+
+    # Следующий опрос с ack от resynced получает следующую дельту
+    next_batch = (
+        await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085, 'ack': resynced['batch_id']})
+    ).json()
+    assert next_batch['previous_ack'] == resynced['batch_id']
+    assert next_batch['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 11}]
+
+
+@pytest.mark.asyncio
+async def test_metrics_non_empty_pending_not_discarded_on_mismatched_ack(client, mock_buffer):
+    """Непустую порцию с previous_ack=None нельзя отбрасывать до подтверждения её batch_id."""
+
+    def parse(raw, users, state):
+        delta = raw - state['last']
+        state['last'] = raw
+        return [{'user_sub_id': 42, 'total_mb_used': delta}]
+
+    mock_buffer.buffer_storage[1] = {}
+    mock_buffer.local_state[1] = {'last': 100}
+    mock_buffer.node_metadata[1] = {
+        'api_metrics_script': AsyncMock(side_effect=[107, 118]),
+        'metrics_parser_code': parse,
+    }
+    path = '/api/v1/server/node/metrics/v2'
+
+    first = (await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085})).json()
+    assert first['previous_ack'] is None
+    assert first['users_traffic'] == [{'user_sub_id': 42, 'total_mb_used': 7}]
+
+    # Запрос с чужим ack не должен отбросить непустую порцию
+    other_ack = 'c' * 32
+    retry = (await client.post(path, json={'node_proto_id': 1, 'metrics_port': 10085, 'ack': other_ack})).json()
+    assert retry == first

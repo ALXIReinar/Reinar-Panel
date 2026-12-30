@@ -97,10 +97,10 @@ async def subscription_data(db_pool, virtual_node_seed, sub_plan_seed):
         # Сначала pay_order
         pay_order_active = await conn.fetchval(
             """
-            INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) 
-            VALUES ($1, 2, NOW(), false, false, 0) 
+            INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
+            VALUES (1, 1, $1, 2, NOW(), false, false, 0)
             RETURNING id
-            """,  # noqa: W291
+            """,
             user_id,
         )
 
@@ -123,10 +123,10 @@ async def subscription_data(db_pool, virtual_node_seed, sub_plan_seed):
         # Создаём НЕАКТИВНУЮ подписку для тестов фильтрации (plan_id_2)
         pay_order_inactive = await conn.fetchval(
             """
-            INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) 
-            VALUES ($1, 3, NOW(), false, false, 0) 
+            INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
+            VALUES (1, 1, $1, 3, NOW(), false, false, 0)
             RETURNING id
-            """,  # noqa: W291
+            """,
             user_id,
         )
 

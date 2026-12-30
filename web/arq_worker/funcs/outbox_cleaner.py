@@ -16,7 +16,7 @@ async def retry_stuck_core_proto_actions(ctx: dict, db: PgSql = None, arq: ArqRe
     log_event('\033[35m[ARQ Cron]\033[0m Крона залипших операций', level='WARNING')
 
     # За один round-trip обновляем записи и получаем структуру вместе с нодами
-    stuck_actions = await db.outbox.get_stuck_actions_by_chronology()
+    stuck_actions = await db.outbox.get_stuck_actions_by_chronology(max_retries=env.outbox_max_retries)
 
     "Выход, если нечего ретраить"
     if not stuck_actions:
@@ -42,19 +42,28 @@ async def retry_stuck_core_proto_actions(ctx: dict, db: PgSql = None, arq: ArqRe
                 log_event(
                     f'\033[31m[ARQ Cron]\033[0m Отправляем Бульк запрос на \033[33m{CoreProtoActions.id2name[operation]}\033[0m | node_proto_id: \033[33m{vnode["node_proto_id"]}\033[0m'
                 )
-                job = await arq.enqueue_job(
-                    'bulk_action_users_by_node',
-                    vnode['node_proto_id'],
-                    vnode['private_ip'],
-                    vnode['api_port'],
-                    vnode['metrics_port'],
-                    operation,
-                    batch,
-                    custom_params,
-                    vnode['required_user_data_obj'],
-                    vnode['constant_user_data_obj'],
-                    vnode['constant_node_data_obj'],
-                )
+                try:
+                    job = await arq.enqueue_job(
+                        'bulk_action_users_by_node',
+                        vnode['node_proto_id'],
+                        vnode['private_ip'],
+                        vnode['api_port'],
+                        vnode['metrics_port'],
+                        operation,
+                        batch,
+                        custom_params,
+                        vnode['required_user_data_obj'],
+                        vnode['constant_user_data_obj'],
+                        vnode['constant_node_data_obj'],
+                    )
+                except Exception as exc:
+                    batch_event_ids = [ev['event_id'] for ev in batch]
+                    await db.outbox.rollback_retry_claim(batch_event_ids, f'enqueue_job error: {exc}')
+                    log_event(
+                        f'\033[31m[ARQ Cron]\033[0m Ошибка enqueue_job, события возвращены в очередь ретраев | node_proto_id: \033[33m{vnode["node_proto_id"]}\033[0m; error: {exc}',
+                        level='ERROR',
+                    )
+                    return
                 log_event(
                     f'\033[35m[ARQ Cron]\033[0m Ретрай операции в vpn-ядро протокола | node_proto_id: \033[32m{vnode["node_proto_id"]}\033[0m; operation: \033[36m{operation}\033[0m',
                     job_id=job.job_id,

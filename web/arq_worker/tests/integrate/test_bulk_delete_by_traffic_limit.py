@@ -221,12 +221,12 @@ class TestBulkDeleteByTrafficLimit:
             pay_order_invisible = await conn.fetchval(
                 """
                 INSERT INTO pay_orders (
-                    user_id, status, 
+                    sub_plan_id, offer_id, user_id, status,
                     infinite_expire, infinite_traffic, 
                     traffic_limit_mb, traffic_limit_day_mb, 
                     ttl_days, cost
                 )
-                SELECT $1, 2, 
+                SELECT sub_plan_id, id, $1, 2,
                     infinite_expire, infinite_traffic,
                     traffic_limit_mb, traffic_limit_day_mb,
                     ttl_days, cost

@@ -1,9 +1,11 @@
 import html
 import re
+from datetime import date, datetime
 
 from pydantic import BaseModel, Field, field_validator
+from user_agents import parse as parse_user_agent
 
-from web.utils.anything import RecordDict
+from web.schemas.response_schema import DatabaseRow
 
 
 class ValidatePasswSchema(BaseModel):
@@ -72,23 +74,34 @@ class ValidatePasswSchema(BaseModel):
         raise ValueError('Password does not match the conditions: 1 Spec char, 1 digit, 1 Uppercase letter')
 
 
+def parse_device_label(user_agent: str | None) -> str:
+    """Нормализованная метка устройства вида 'Browser · OS' без минорной версии браузера."""
+    ua = (user_agent or '').strip()
+    if not ua:
+        return 'Unknown · Unknown'
+
+    parsed = parse_user_agent(ua)
+    browser = parsed.browser.family or 'Unknown'
+    os_name = parsed.os.family or 'Unknown'
+    return f'{browser} · {os_name}'
+
+
 class TokenPayloadSchema(BaseModel):
     id: int
-    user_agent: str = Field(max_length=200)
+    user_agent: str = Field('', max_length=200)
     ip: str = Field(max_length=45)  # IPv6 может быть до 45 символов
+    device_id: str | None = Field(None, max_length=64)
+    device_label: str | None = Field(None, max_length=128)
 
-    @field_validator('user_agent', mode='after')
+    @field_validator('user_agent', mode='before')
     @classmethod
-    def sanitize_user_agent(cls, value: str) -> str:
-        # Экранируем HTML и удаляем потенциально опасные символы
-        sanitized = html.escape(value)
-        # Удаляем управляющие символы
+    def sanitize_user_agent(cls, value: str | None) -> str:
+        if value is None:
+            return ''
+        # Экранируем HTML и удаляем потенциально опасные символы до проверки max_length
+        sanitized = html.escape(str(value))
         sanitized = ''.join(char for char in sanitized if ord(char) >= 32)
-        return sanitized[:200]  # Обрезаем до максимума
-
-
-class UpdatePasswSchema(ValidatePasswSchema):
-    admin_id: int
+        return sanitized[:200]
 
 
 class AdminLogInSchema(BaseModel):
@@ -100,9 +113,26 @@ class AdminRegSchema(ValidatePasswSchema):
     login: str = Field(max_length=128, min_length=3)
 
 
+class AdminSession(DatabaseRow):
+    session_id: str
+    user_agent: str | None
+    ip: str
+    iat: datetime
+    exp: datetime
+    is_current: bool
+    device_id: str | None = None
+    device_label: str | None = None
+
+
+class AdminProfile(DatabaseRow):
+    login: str
+    date_register: date | None
+
+
 class AdminSeancesResponseSchema(BaseModel):
-    seances: list[RecordDict]
+    seances: list[AdminSession]
 
 
 class AdminProfileResponseSchema(BaseModel):
-    admin_info: RecordDict
+    admin_info: AdminProfile
+    sub_domain: str | None = None

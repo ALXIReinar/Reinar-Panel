@@ -1,19 +1,25 @@
 import asyncio
+from typing import Annotated
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from starlette.requests import Request
 
-from web.api.nodes.handlers import push_reinit
-from web.config_dir.config import NodeExecAiohttpDep, env
-from web.data.postgres import PgSqlDep
+from template_runner.core.link import LinkTemplateError
+from web.api.nodes.handlers import push_reinit, run_vnode_verification_checks
+from web.config_dir.config import NodeExecAiohttpDep, TemplateClientDep, env
+from web.data.postgres import PgPoolDep, PgSqlDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
 from web.schemas.nodes_protocols_schema import (
+    GlobalVNodeFilters,
+    GlobalVNodeResponse,
     NodeProtocolResponseSchema,
     UpdateNodeProtoSchema,
     VNodeRegisterResultSchema,
     VNodeRegisterSchema,
+    VNodeVerifyResponse,
 )
-from web.utils.anything import VnodeRegStatuses
+from web.schemas.response_schema import MessageResponse
+from web.utils.anything import AgentPeerDep, VnodeRegStatuses
 from web.utils.config_renderer import generate_config_link_from_raw_content
 from web.utils.logger_config import log_event
 
@@ -21,7 +27,7 @@ router = APIRouter(tags=['Virtual Nodes-Protocols Variations'])
 
 
 @router.post('/server/nodes/protocols/register')
-async def register_vnode(body: VNodeRegisterSchema, db: PgSqlDep, request: Request):
+async def register_vnode(peer: AgentPeerDep, body: VNodeRegisterSchema, db: PgSqlDep, request: Request):
     """
     Регистрация виртуальной ноды (инстанса VPN-протокола на физическом сервере)
 
@@ -31,6 +37,7 @@ async def register_vnode(body: VNodeRegisterSchema, db: PgSqlDep, request: Reque
     После миграции 8c7b68981995: nodes_protocols.tmp_id напрямую ссылается на proto_templates.id
     """
     success, vnode = await db.nodes_protocols.reserve_place(
+        peer=peer,
         tmp_id=body.tmp_id,
         node_id=body.node_id,
         title=body.title,
@@ -66,6 +73,8 @@ async def register_vnode(body: VNodeRegisterSchema, db: PgSqlDep, request: Reque
 
 @router.post('/server/nodes/protocols/confirm')
 async def confirm_vnode(
+    peer: AgentPeerDep,
+    runner: TemplateClientDep,
     body: VNodeRegisterResultSchema,
     db: PgSqlDep,
     request: Request,
@@ -84,6 +93,7 @@ async def confirm_vnode(
     reg_status = int(body.status)
     async with db.conn.transaction():
         vnode = await db.nodes_protocols.confirm_place(
+            peer=peer,
             node_proto_id=body.node_proto_id,
             title=body.title,
             constant_node_data_obj=body.constant_node_data_obj,
@@ -101,8 +111,9 @@ async def confirm_vnode(
             )
             raise HTTPException(status_code=404, detail={'success': False, 'message': 'Виртуальная нода не найдена!'})
 
+        # UPDATE удерживает строку виртуальной ноды, FOR SHARE — физической до commit.
+        node_info = await db.nodes_protocols.get_node_for_file_edit(body.node_proto_id)
         if reg_status == VnodeRegStatuses.success and body.config_content is not None:
-            node_info = await db.nodes_protocols.get_node_for_file_edit(body.node_proto_id)
             try:
                 if not node_info or not node_info['url_tmp']:
                     raise ValueError('В шаблоне виртуальной ноды отсутствует URL')
@@ -111,7 +122,7 @@ async def confirm_vnode(
                     url_template=node_info['url_tmp'],
                     config2json_script=node_info['config2json_script'],
                     conf_converter_libs=node_info['conf_converter_libs'],
-                    runner=getattr(request.app.state, 'template_runner', None),
+                    runner=runner,
                     script_deadline=env.template_runner_deadline_seconds,
                 )
                 if not config_link.strip():
@@ -123,7 +134,13 @@ async def confirm_vnode(
                     level='ERROR',
                 )
                 raise HTTPException(
-                    status_code=422, detail={'success': False, 'message': 'Не удалось сформировать конфиг-ссылку'}
+                    status_code=422,
+                    detail={
+                        'success': False,
+                        'message': str(e)
+                        if isinstance(e, LinkTemplateError)
+                        else 'Не удалось сформировать конфиг-ссылку',
+                    },
                 ) from e
             await db.nodes_protocols.update_config_link(body.node_proto_id, config_link)
 
@@ -137,7 +154,7 @@ async def confirm_vnode(
     # Без push нода включится при следующем старте нод-клиента или точечной реинициализацией (POST /private/nodes/{id}/reinit)
     if reg_status == VnodeRegStatuses.success:
         try:
-            node_data = await db.nodes_protocols.get_node_for_file_edit(body.node_proto_id)
+            node_data = node_info
             if node_data and node_data['private_ip'] and node_data['api_port']:
                 async with asyncio.timeout(5):
                     status, _ = await push_reinit(
@@ -163,6 +180,26 @@ async def confirm_vnode(
             )
 
     return {'success': True, 'message': 'Виртуальная нода сменила статус регистрации'}
+
+
+@router.get(
+    '/private/nodes/protocols/all',
+    summary="Получить виртуальные ноды всех серверов",
+    response_model=GlobalVNodeResponse,
+)
+async def get_all_node_protocols_api(
+    q_params: Annotated[GlobalVNodeFilters, Query()],
+    request: Request,
+    db: PgSqlDep,
+    pool: PgPoolDep,
+    _: JWTCookieDep,
+):
+    protocols, total, summary = await db.nodes_protocols.get_all_protocols(pool, **q_params.model_dump())
+    log_event(
+        f'Отдали список виртуальных нод | count: \033[32m{len(protocols)}\033[0m; total: \033[36m{total}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        request=request,
+    )
+    return {'protocols': protocols, 'total': total, 'summary': summary}
 
 
 @router.get(
@@ -192,7 +229,7 @@ async def get_node_protocol_api(np_id: int, request: Request, db: PgSqlDep, _: J
     return {'node_protocol': node_protocol}
 
 
-@router.put('/private/nodes/protocols/{np_id}', summary="Обновить виртуальную ноду")
+@router.put('/private/nodes/protocols/{np_id}', summary="Обновить виртуальную ноду", response_model=MessageResponse)
 async def update_node_protocol_api(
     np_id: int, body: UpdateNodeProtoSchema, db: PgSqlDep, request: Request, _: JWTCookieDep
 ):
@@ -214,6 +251,7 @@ async def update_node_protocol_api(
     )
 
     status_code, message = await db.nodes_protocols.update_node_protocol(
+        metrics_command=body.metrics_command,
         np_id=np_id,
         config_path=body.config_path,
         title=body.title,
@@ -224,6 +262,15 @@ async def update_node_protocol_api(
         constant_node_data_obj=body.constant_node_data_obj,
         reload_core_command=body.reload_core_command,
     )
+
+    "Некорректный запрос обновления"
+    if status_code == 400:
+        log_event(
+            f"Некорректный запрос обновления виртуальной ноды | node_proto_id: \033[31m{np_id}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m",
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=400, detail={'success': False, 'message': message})
 
     "Конфликт портов на сервере"
     if status_code == 409:
@@ -243,14 +290,54 @@ async def update_node_protocol_api(
         )
         raise HTTPException(status_code=404, detail={'success': False, 'message': message})
 
+    updated_fields = sorted(body.model_fields_set)
     log_event(
-        f"Виртуальная нода обновлена | node_proto_id: \033[32m{np_id}\033[0m; node_proto_body: \033[36m{repr(body)}\033[0m;admin_id: \033[32m{request.state.admin_id}\033[0m",
+        f"Виртуальная нода обновлена | node_proto_id: \033[32m{np_id}\033[0m; updated_fields: \033[36m{updated_fields}\033[0m; admin_id: \033[31m{request.state.admin_id}\033[0m",
         request=request,
     )
     return {'success': True, 'message': message}
 
 
-@router.delete('/private/nodes/protocols/{np_id}', summary="Удалить виртуальную ноду")
+@router.post(
+    '/private/nodes/protocols/{np_id}/verify',
+    summary="Диагностическая проверка виртуальной ноды (информационный блок)",
+    response_model=VNodeVerifyResponse,
+)
+async def verify_vnode_api(
+    np_id: int,
+    db: PgSqlDep,
+    aio_http: NodeExecAiohttpDep,
+    request: Request,
+    _: JWTCookieDep,
+):
+    """Прогоняет проверки ноды (БД, ping, чтение конфига, dry_run метрик) и возвращает диагностику без блокировки user_visible."""
+    vnode = await db.nodes_protocols.get_node_protocol(np_id)
+    if not vnode:
+        log_event(
+            f'Виртуальная нода не найдена для /verify | node_proto_id: \033[31m{np_id}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+            request=request,
+            level='WARNING',
+        )
+        raise HTTPException(status_code=404, detail={'success': False, 'message': 'Виртуальная нода не найдена'})
+
+    all_ok, checks = await run_vnode_verification_checks(aio_http, dict(vnode))
+    saved = await db.nodes_protocols.set_verification_status(np_id, all_ok)
+
+    log_event(
+        f'Диагностика виртуальной ноды завершена | node_proto_id: \033[32m{np_id}\033[0m; ok: \033[35m{all_ok}\033[0m; admin_id: \033[36m{request.state.admin_id}\033[0m',
+        request=request,
+        level='INFO' if all_ok else 'WARNING',
+    )
+    return {
+        'success': all_ok,
+        'is_verified': bool(saved['is_verified']),
+        'verified_at': saved['verified_at'],
+        'user_visible': saved['user_visible'],
+        'checks': checks,
+    }
+
+
+@router.delete('/private/nodes/protocols/{np_id}', summary="Удалить виртуальную ноду", response_model=MessageResponse)
 async def delete_node_protocol_api(np_id: int, db: PgSqlDep, request: Request, _: JWTCookieDep):
     """
     Удаляет виртуальную ноду (инстанс VPN-протокола).

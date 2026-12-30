@@ -3,9 +3,10 @@ from bot.config_dir.config import env
 
 
 admin_commands = {
-    '/flush_shop_cache', # Очистка кэша тарифных планов магазина
-    '/reset_req_limit', # сброс счётчика запросов на пользователя
+    '/flush_shop_cache',  # Очистка кэша тарифных планов магазина
+    '/reset_req_limit',  # сброс счётчика запросов на пользователя
 }
+
 
 class RedisKeys:
     @staticmethod
@@ -13,6 +14,7 @@ class RedisKeys:
         return f'{env.app_mode}:{env.service_name}:rate_limit:user:tg_id={tg_id}:v1'
 
     shop_sub_plans: str = f'{env.app_mode}:{env.service_name}:shop_sub_plans:v1'
+
 
 @dataclass
 class SubServiceUris:
@@ -25,4 +27,4 @@ class SubServiceUris:
 
     # sub_plans division
     get_sub_plans_all: str = '/api/v1/tg-bot/sub_plans/all'
-    get_payment_link: str = '/api/v1/robokassa/get_pay_link'
+    get_payment_link: str = '/api/v1/tg-bot/robokassa/get_pay_link'

@@ -12,9 +12,9 @@
 |---|---|---|---|
 | `/api/v1/public` | `web/sub/api/sub_api.py` | клиенты VPN (подписка) | без авторизации; снаружи через `/sub/*` в `sub.caddy` |
 | `/api/v1/tg-bot` | `web/sub/api/tg_routing/` | **только Telegram-бот проекта** | IP бота: `APIRouter(dependencies=[Depends(tg_routing_is_tg_bot_access)])`; наружу закрыт |
-| `/api/v1/<платёжка>` | `web/sub/api/robo_payment/` | пользователь (оплата) и провайдер (вебхук) | см. `web/sub/api/robo_payment/CLAUDE.md` |
+| `/api/v1/<платёжка>` | `web/sub/api/robo_payment/` | провайдер (только вебхук) | см. `web/sub/api/robo_payment/CLAUDE.md` |
 
-- Новые эндпоинты бота — в `/tg-bot` (проверка IP уже на роутере, доп. зависимость не нужна).
+- Новые эндпоинты бота — в `/tg-bot` (проверка IP на роутере tg_routing, для выдачи ссылки в payment_api.py используется TgRoutingAccessDep).
 - Публичный и платёжные роутеры — в `web/sub/api/__init__.py` (`main_router`), бота — `tg_router` в `web/sub/api/tg_routing/__init__.py`; оба подключены в `web/sub/main.py`.
 
 ## Контракт `sub_prepare_script`
@@ -69,3 +69,5 @@ return {
 - Время в платёжном API без таймзоны (бэклог D6): не усугубляй, попутно не чини.
 - Тесты: `web/sub/tests`; `./run.py sub tests/<путь> -q`.
 - `RecordDict`: `from web.sub.anything import RecordDict` — преобразует `asyncpg.Record` в `dict` для Pydantic v2 схем ответа (см. скилл `fastapi-endpoint`).
+
+Удалённые планы исключены из магазина. В профиле остаются приобретённые подписки без предложений для продления. Выдача конфигов и синхронизация нод используют сохранённые связи независимо от видимости плана.

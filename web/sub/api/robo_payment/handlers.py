@@ -1,8 +1,6 @@
 import hashlib
 from decimal import Decimal
 
-from web.sub.config_dir.config import env  # noqa: F401
-
 
 class CryptStrategy:
     @staticmethod
@@ -26,7 +24,7 @@ def payment_meta4signature_string(shp_params: dict):
     )  # Сортируем по ключам по алфавиту. Требование signature_string в Robokassa
     return ':'.join(
         [f'{sort_k}={shp_params[sort_k]}' for sort_k in sorted_shp_keys]
-    )  # Shp_csrf_token=fads...Sa:Shp_user_id=1
+    )  # Shp_offer_id=fads...Sa:Shp_user_id=1
 
 
 def create_signature(

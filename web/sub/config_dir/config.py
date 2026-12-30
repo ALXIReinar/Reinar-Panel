@@ -75,7 +75,6 @@ class Settings(BaseSettings):
     domain: str = Field(max_length=255)
     sub_link_bytes: int = Field(le=64, ge=16)
     subscription_update_interval: str
-    post_processing_responses: bool
 
     model_config = SettingsConfigDict(extra='allow', env_file_encoding='utf-8')
 

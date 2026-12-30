@@ -17,7 +17,7 @@ revoke_sub_plan_by_expire:
 import pytest  # noqa: I001
 
 from web.arq_worker.funcs.sub_revocator import revoke_sub_plan_by_expire
-from web.arq_worker.utils.anything import VnodeRegStatuses
+from web.arq_worker.utils.anything import PayStatuses, VnodeRegStatuses
 
 
 pytestmark = pytest.mark.asyncio
@@ -60,12 +60,12 @@ class TestRevokeSubPlanByExpire:
                 seed['should_revoke']['user_b']['order_id'],
             )
             assert user_a_sub['is_active'] is False
-            # Проверяем статус платежа
+            # Статус подтверждённой оплаты в pay_orders не перезаписывается при истечении подписки
             order_a_status = await conn.fetchval("SELECT status FROM pay_orders WHERE id = $1", user_a_sub['order_id'])
-            assert order_a_status == 3  # expired
+            assert order_a_status == 2  # success
             assert user_b_sub['is_active'] is False
             order_b_status = await conn.fetchval("SELECT status FROM pay_orders WHERE id = $1", user_b_sub['order_id'])
-            assert order_b_status == 3
+            assert order_b_status == 2  # success
             # Проверяем что outbox заполнен для user_a и user_b
             outbox_records = await conn.fetch(
                 """
@@ -138,10 +138,10 @@ class TestRevokeSubPlanByExpire:
             user_b_sub = next(s for s in deactivated_subs if s['user_id'] == seed['should_revoke']['user_b']['user_id'])
             assert user_a_sub['is_active'] is False
             order_a_status = await conn.fetchval("SELECT status FROM pay_orders WHERE id = $1", user_a_sub['order_id'])
-            assert order_a_status == 3
+            assert order_a_status == 2
             assert user_b_sub['is_active'] is False
             order_b_status = await conn.fetchval("SELECT status FROM pay_orders WHERE id = $1", user_b_sub['order_id'])
-            assert order_b_status == 3
+            assert order_b_status == 2
             # User C уже был неактивен (не изменился)
             user_c_sub = next(
                 s for s in deactivated_subs if s['user_id'] == seed['should_not_revoke']['user_c']['user_id']
@@ -185,12 +185,12 @@ class TestRevokeSubPlanByExpire:
         # Assert
         assert result['success'] is True
         async with db_pool.acquire() as conn:
-            # 1. Подписки выключены
+            # 1. Подписки выключены, статус оплаты в pay_orders сохранён (success = 2)
             inactive_count = await conn.fetchval(
                 """
                 SELECT COUNT(*) FROM user_subs us
                 JOIN pay_orders po ON po.id = us.order_id
-                WHERE us.id IN ($1, $2) AND us.is_active = false AND po.status = 3
+                WHERE us.id IN ($1, $2) AND us.is_active = false AND po.status = 2
             """,
                 seed['should_revoke']['user_a']['order_id'],
                 seed['should_revoke']['user_b']['order_id'],
@@ -284,3 +284,65 @@ class TestRevokeSubPlanByExpire:
                 all_user_sub_ids.extend(group['user_sub_ids'])
             assert seed['should_revoke']['user_a']['order_id'] in all_user_sub_ids
             assert seed['should_revoke']['user_b']['order_id'] in all_user_sub_ids
+
+    async def test_revoke_expires_stale_pending_orders_without_touching_fresh_or_paid(self, arq_ctx, db_pool, db_seed):
+        """Зависшие pending-заказы старше часа переводятся в expired; свежие pending и оплаченные не трогаются."""
+        async with db_pool.acquire() as conn:
+            plan_id = await conn.fetchval(
+                "INSERT INTO sub_plans (title, description, is_active) VALUES ('Pending Plan', '', true) RETURNING id"
+            )
+            offer_id = await conn.fetchval(
+                "INSERT INTO sub_plan_offers (sub_plan_id, ttl_days, cost, is_active, position) "
+                "VALUES ($1, 30, 500, true, 1) RETURNING id",
+                plan_id,
+            )
+            user_id = await conn.fetchval(
+                "INSERT INTO users (tg_id, tg_username) VALUES (990001, 'pending_check_user') RETURNING id"
+            )
+            stale_pending_id = await conn.fetchval(
+                """
+                INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
+                VALUES ($1, $2, $3, $4, now() - interval '25 hours', false, false, 500)
+                RETURNING id
+                """,
+                plan_id,
+                offer_id,
+                user_id,
+                PayStatuses.pending,
+            )
+            fresh_pending_id = await conn.fetchval(
+                """
+                INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
+                VALUES ($1, $2, $3, $4, now() - interval '2 hours', false, false, 500)
+                RETURNING id
+                """,
+                plan_id,
+                offer_id,
+                user_id,
+                PayStatuses.pending,
+            )
+            old_paid_id = await conn.fetchval(
+                """
+                INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
+                VALUES ($1, $2, $3, $4, now() - interval '25 hours', false, false, 500)
+                RETURNING id
+                """,
+                plan_id,
+                offer_id,
+                user_id,
+                PayStatuses.success,
+            )
+
+        result = await revoke_sub_plan_by_expire(arq_ctx)
+        assert result['success'] is True
+
+        async with db_pool.acquire() as conn:
+            statuses = dict(
+                await conn.fetch(
+                    "SELECT id, status FROM pay_orders WHERE id = ANY($1::bigint[])",
+                    [stale_pending_id, fresh_pending_id, old_paid_id],
+                )
+            )
+        assert statuses[stale_pending_id] == PayStatuses.expired
+        assert statuses[fresh_pending_id] == PayStatuses.pending
+        assert statuses[old_paid_id] == PayStatuses.success

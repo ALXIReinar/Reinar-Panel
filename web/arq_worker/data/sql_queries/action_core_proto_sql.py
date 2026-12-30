@@ -53,20 +53,16 @@ class BulkActionsQueries:
               AND u.is_deleted = false
               AND ((us.expire_date < now() AND us.infinite_expire = false)
                   OR (us.used_mb >= us.used_mb_limit AND us.infinite_traffic = false))
-            RETURNING us.id AS user_sub_id, us.sub_plan_id, us.uuid, us.order_id
+            RETURNING us.id AS user_sub_id, us.sub_plan_id, us.uuid
         ),
-        -- 2.Помечаем платёж в общей истории
-        change_order_status AS (
-            UPDATE pay_orders SET status = $2 
-            FROM (SELECT order_id FROM deactivated_subs) AS ds2
-            WHERE pay_orders.id = ds2.order_id AND ds2.order_id IS NOT NULL
-        ),
-        -- 4. Фиксируем операцию удаления в outbox (двухэтапный ack)
+        -- 2. Фиксируем операцию удаления в outbox (двухэтапный ack) только для активных зарегистрированных нод
         insert_outbox AS (
             INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, operation, node_proto_id)
             SELECT ds.uuid, ds.user_sub_id, $1, vsp.node_proto_id
             FROM deactivated_subs ds
             JOIN vnodes_sub_plans vsp ON vsp.sub_plan_id = ds.sub_plan_id
+            JOIN nodes_protocols np ON np.id = vsp.node_proto_id AND np.reg_status = $2
+            JOIN nodes n ON n.id = np.node_id AND n.is_active = true
             RETURNING id AS event_id, user_sub_id, user_uuid, node_proto_id
         ),
         -- 5. Пре-агрегация пользователей. Самая последняя, т.к. записей больше всех остальных пре-агрегаций
@@ -90,9 +86,23 @@ class BulkActionsQueries:
         JOIN nodes n ON n.id = np.node_id AND n.is_active = true
         JOIN pre_agg_users pau ON pau.node_proto_id = np.id
         JOIN proto_templates pt ON np.tmp_id = pt.id 
-        WHERE np.reg_status = $3
+        WHERE np.reg_status = $2
         '''  # noqa: W291
-        return await self.conn.fetch(query, CoreProtoActions.delete, PayStatuses.expired, VnodeRegStatuses.success)
+        return await self.conn.fetch(query, CoreProtoActions.delete, VnodeRegStatuses.success)
+
+    async def expire_stale_pending_orders(self) -> int:
+        """Переводит зависшие неоплаченные заказы старше 24 часов в статус expired."""
+        query = """
+        WITH expired AS (
+            UPDATE pay_orders
+            SET status = $1
+            WHERE status = $2
+              AND timestamp < now() - interval '24 hours'
+            RETURNING id
+        )
+        SELECT count(*) FROM expired
+        """
+        return await self.conn.fetchval(query, PayStatuses.expired, PayStatuses.pending)
 
     async def success_bulk_action_core_proto_users(self, outbox_event_ids: list[int]):
         if not outbox_event_ids:

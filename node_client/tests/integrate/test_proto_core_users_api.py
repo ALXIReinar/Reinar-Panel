@@ -30,7 +30,7 @@ from node_client.config import env
 from node_client.exceptions import NodeNotRegisteredError
 from node_client.main import node_not_registered_handler
 from node_client.tests.utils.test_data_factory import create_test_user, create_vnode_item_with_config
-from template_runner.compiler import TemplateCompiler
+from template_runner.runtime.compiler import TemplateCompiler
 
 # ========== Fixtures ==========
 
@@ -230,8 +230,9 @@ async def test_metrics_grpc_deadline_uses_cli(client, mock_buffer, slow_grpc_cor
     mock_buffer.buffer_storage = {}
     mock_buffer.local_state = {}
     mock_buffer.metrics_locks = {}
+    mock_buffer.metrics_pending = {}
 
-    response = await client.post("/api/v1/server/node/metrics", json={"node_proto_id": 1, "metrics_port": port})
+    response = await client.post("/api/v1/server/node/metrics/v2", json={"node_proto_id": 1, "metrics_port": port})
 
     assert response.status_code == 200
     assert response.json()["source"] == "cli"

@@ -186,6 +186,39 @@ ADMIN_PANEL_PRIVATE_IP=${ADMIN_PANEL_PRIVATE_IP:-$DEFAULT_ADMIN_IP}
 
 echo -e "${GREEN}✓${NC} Приватный IP админки: $ADMIN_PANEL_PRIVATE_IP"
 
+# Приватный IP для бинда нод-клиента (не 0.0.0.0 в prod)
+if [ -z "$NODE_BIND_HOST" ] && [ -f "$INSTALL_DIR/.env.node.prod" ]; then
+    NODE_BIND_HOST="$(grep -E '^NODE_BIND_HOST=' "$INSTALL_DIR/.env.node.prod" | tail -n 1 | cut -d= -f2- || true)"
+fi
+if [ -z "$NODE_BIND_HOST" ]; then
+    if [ -n "$CI" ]; then
+        NODE_BIND_HOST="127.0.0.1"
+    else
+        read -p "Введите приватный IP этой ноды для бинда API (например 10.0.0.2, не 0.0.0.0): " NODE_BIND_HOST
+    fi
+fi
+if [ -z "$NODE_BIND_HOST" ] || [ "$NODE_BIND_HOST" = "0.0.0.0" ]; then
+    echo -e "${RED}✗${NC} NODE_BIND_HOST не может быть пустым или 0.0.0.0"
+    exit 1
+fi
+echo -e "${GREEN}✓${NC} Хост бинда нод-клиента: $NODE_BIND_HOST"
+
+# Общий секрет X-Node-Secret для авторизации запросов от админки
+if [ -z "$NODE_CLIENT_SECRET" ] && [ -f "$INSTALL_DIR/.env.node.prod" ]; then
+    NODE_CLIENT_SECRET="$(grep -E '^NODE_CLIENT_SECRET=' "$INSTALL_DIR/.env.node.prod" | tail -n 1 | cut -d= -f2- || true)"
+fi
+if [ -z "$NODE_CLIENT_SECRET" ]; then
+    if [ -n "$CI" ]; then
+        NODE_CLIENT_SECRET="$(openssl rand -hex 32 2>/dev/null || python3 -c 'import secrets; print(secrets.token_hex(32))')"
+    else
+        read -p "Введите NODE_CLIENT_SECRET (оставьте пустым для автогенерации): " NODE_CLIENT_SECRET
+        if [ -z "$NODE_CLIENT_SECRET" ]; then
+            NODE_CLIENT_SECRET="$(openssl rand -hex 32 2>/dev/null || python3 -c 'import secrets; print(secrets.token_hex(32))')"
+        fi
+    fi
+fi
+echo -e "${GREEN}✓${NC} Секрет NODE_CLIENT_SECRET настроен"
+
 # Порт админки: нод-клиент при старте запрашивает у неё свои виртуальные ноды (/startup).
 # Значения по умолчанию нет намеренно — ошибочный порт тихо оставил бы ноду без инициализации
 while ! [[ "$ADMIN_PANEL_PORT" =~ ^[0-9]+$ ]] || [ "$ADMIN_PANEL_PORT" -lt 1 ] || [ "$ADMIN_PANEL_PORT" -gt 65535 ]; do
@@ -210,9 +243,11 @@ for unit in "$SERVICE_NAME" "$TEMPLATE_SERVICE_NAME"; do
     fi
 done
 
-# Создание директории установки
+# Создание директории установки и защищённого каталога бэкапов
 echo -e "\n${YELLOW}Создание директории ${INSTALL_DIR}...${NC}"
-mkdir -p $INSTALL_DIR
+mkdir -p "$INSTALL_DIR"
+mkdir -p /var/lib/reinar_panel/backups
+chmod 0700 /var/lib/reinar_panel /var/lib/reinar_panel/backups
 echo -e "${GREEN}✓${NC} Директория создана"
 
 # Копирование файлов
@@ -227,8 +262,10 @@ if [ "$NODE_CLIENT_DIR" != "$INSTALL_DIR/node_client" ]; then
 fi
 if [ "$TEMPLATE_RUNNER_DIR" != "$INSTALL_DIR/template_runner" ]; then
     rm -rf "$INSTALL_DIR/template_runner"
-    mkdir -p "$INSTALL_DIR/template_runner"
+    mkdir -p "$INSTALL_DIR/template_runner/core" "$INSTALL_DIR/template_runner/runtime"
     install -m 0644 "$TEMPLATE_RUNNER_DIR/"*.py "$INSTALL_DIR/template_runner/"
+    install -m 0644 "$TEMPLATE_RUNNER_DIR/core/"*.py "$TEMPLATE_RUNNER_DIR/core/library_policy.yaml" "$INSTALL_DIR/template_runner/core/"
+    install -m 0644 "$TEMPLATE_RUNNER_DIR/runtime/"*.py "$INSTALL_DIR/template_runner/runtime/"
 fi
 
 
@@ -273,6 +310,8 @@ if [ ! -f "$INSTALL_DIR/.env.node.prod" ]; then
     cat > "$INSTALL_DIR/.env.node.prod" <<ENVEOF
 # Node Client Configuration
 NODE_PORT=${NODE_PORT}
+NODE_BIND_HOST=${NODE_BIND_HOST}
+NODE_CLIENT_SECRET=${NODE_CLIENT_SECRET}
 NODE_TITLE=${NODE_TITLE}
 COMMAND_TIMEOUT=30
 
@@ -294,6 +333,20 @@ else
     echo -e "\n${YELLOW}Обновление конфигурационного файла...${NC}"
     # Обновляем порт в существующем файле
     sed -i "s/^NODE_PORT=.*/NODE_PORT=$NODE_PORT/" $INSTALL_DIR/.env.node.prod
+
+    # Обновляем хост бинда
+    if grep -q "^NODE_BIND_HOST=" "$INSTALL_DIR/.env.node.prod"; then
+        sed -i "s/^NODE_BIND_HOST=.*/NODE_BIND_HOST=$NODE_BIND_HOST/" "$INSTALL_DIR/.env.node.prod"
+    else
+        echo "NODE_BIND_HOST=$NODE_BIND_HOST" >> "$INSTALL_DIR/.env.node.prod"
+    fi
+
+    # Обновляем секрет X-Node-Secret
+    if grep -q "^NODE_CLIENT_SECRET=" "$INSTALL_DIR/.env.node.prod"; then
+        sed -i "s/^NODE_CLIENT_SECRET=.*/NODE_CLIENT_SECRET=$NODE_CLIENT_SECRET/" "$INSTALL_DIR/.env.node.prod"
+    else
+        echo "NODE_CLIENT_SECRET=$NODE_CLIENT_SECRET" >> "$INSTALL_DIR/.env.node.prod"
+    fi
     
     # Обновляем имя ноды. Старое имя переменной NODE_NAME переименовываем в NODE_TITLE
     if grep -q "^NODE_TITLE=" $INSTALL_DIR/.env.node.prod; then
@@ -357,7 +410,7 @@ WorkingDirectory=$INSTALL_DIR
 Environment="PYTHONPATH=$INSTALL_DIR"
 Environment="PYTHONDONTWRITEBYTECODE=1"
 EnvironmentFile=-/etc/reinar-template-runner
-ExecStart=$INSTALL_DIR/venv/bin/python -m template_runner.server --allow yaml --allow secrets --allow hashlib --allow uuid --allow base64 --allow ipaddress --allow cryptography --allow grpc --allow xtlsapi --allow google --allow time \$TEMPLATE_RUNNER_EXTRA_ARGS --socket "$TEMPLATE_RUNNER_SOCKET"
+ExecStart=$INSTALL_DIR/venv/bin/python -m template_runner.server --role node \$TEMPLATE_RUNNER_EXTRA_ARGS --socket "$TEMPLATE_RUNNER_SOCKET"
 PrivateNetwork=true
 PrivateTmp=true
 PrivateDevices=true

@@ -9,6 +9,7 @@ from starlette.requests import Request
 from web.api.middleware import ASGILoggingMiddleware, AuthUXASGIMiddleware
 from web.config_dir.config import env
 from web.schemas.cookie_settings_schema import JWTCookieDep
+from web.utils.jwt_factory import hash_refresh_token
 
 
 def _headers_with_ip(ip: str) -> dict[str, str]:
@@ -72,13 +73,13 @@ async def mw_client(db_pool, db_seed, monkeypatch):
             db_seed["admin_id"],
             now_dt,
             exp_dt,
-            "valid_rt",
+            hash_refresh_token("valid_rt"),
             "ua",
             "8.8.8.8",
         )
 
     async def fake_get_actual_rt(self, admin_id: int, session_id: str):
-        return {"refresh_token": "valid_rt"}
+        return {"refresh_token": hash_refresh_token("valid_rt")}
 
     monkeypatch.setattr(
         "web.data.sql_queries.admins_sql.AuthQueries.get_actual_rt",

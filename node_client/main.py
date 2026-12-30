@@ -9,7 +9,7 @@ from node_client.api import main_router
 from node_client.api.middleware import OnlyAdminAccessMiddleware
 from node_client.api.proto_core.write_behind_caching_file import ConfigWriteBuffer
 from node_client.config import env
-from node_client.exceptions import NodeNotRegisteredError
+from node_client.exceptions import NodeNotRegisteredError, NodeStateCorruptedError
 from template_runner.client import TemplateClient
 
 
@@ -55,6 +55,18 @@ async def node_not_registered_handler(request: Request, exc: NodeNotRegisteredEr
     )
 
 
+@app.exception_handler(NodeStateCorruptedError)
+async def node_state_corrupted_handler(request: Request, exc: NodeStateCorruptedError):
+    """Глобальный обработчик: повреждён .state.json ноды → 503 Service Unavailable"""
+    return JSONResponse(
+        status_code=503,
+        content={
+            "success": False,
+            "message": f"Состояние ноды повреждено ({exc.reason}), мутации заблокированы",
+            "node_proto_id": exc.node_proto_id,
+        },
+    )
+
+
 if __name__ == '__main__':
-    # uvicorn.run('node_client.main:app', log_config=None, host="0.0.0.0", port=env.node_port, workers=1)
-    uvicorn.run('node_client.main:app', host="0.0.0.0", port=env.node_port, workers=1)
+    uvicorn.run('node_client.main:app', host=env.node_bind_host, port=env.node_port, workers=1)

@@ -1,9 +1,10 @@
-from typing import Annotated
+from datetime import datetime
+from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, JsonValue, field_validator
 from pydantic_core.core_schema import ValidationInfo
 
-from web.utils.anything import RecordDict
+from web.schemas.response_schema import DatabaseRow
 
 
 def validate_node_constants(value: dict) -> dict:
@@ -38,11 +39,13 @@ class UpdateNodeProtoSchema(BaseModel):
         0, description='Команда перезагрузки ядра(для обновления массива пользователей для подключения к ядру)'
     )
 
+    metrics_command: Literal[0] | str | None = Field(0, description='Команда сбора метрик')
+
     @field_validator('reload_core_command', mode='before')
     @classmethod
-    def reload_core_command_validate(cls, v):
+    def reload_core_command_validate(cls, v, info: ValidationInfo):
         if isinstance(v, int) and v != 0:
-            raise ValueError('reload_core_command не может быть числом')
+            raise ValueError(f'{info.field_name} не может быть числом')
         return v
 
     @field_validator('proto_port', mode='after')
@@ -125,5 +128,105 @@ class VNodeRegisterResultSchema(BaseModel):
         return v
 
 
+class VNodeCheckItem(BaseModel):
+    name: str
+    ok: bool
+    message: str
+
+
+class VNodeVerifyResponse(BaseModel):
+    success: bool
+    is_verified: bool
+    verified_at: datetime | None
+    user_visible: bool | None
+    checks: list[VNodeCheckItem]
+
+
+class GlobalVNodeFilters(BaseModel):
+    limit: int = Field(default=50, ge=1, le=100)
+    offset: int = Field(default=0, ge=0)
+    search: str | None = Field(
+        None, description="Поиск (* -> %) по title, node_title, node_ip, template_title, proto_port"
+    )
+    node_id: int | None = Field(None, ge=1, le=2_147_483_647)
+    tmp_id: int | None = Field(None, ge=1, le=2_147_483_647)
+    core_id: int | None = Field(None, ge=1, le=32_767)
+    reg_status: int | None = Field(None, ge=1, le=3)
+    user_visible: bool | None = None
+    is_active: bool | None = Field(None, description="Активность физической ноды")
+
+
+class GlobalVNodeSummary(BaseModel):
+    total: int = 0
+    healthy: int = 0
+    failed: int = 0
+    pending: int = 0
+    hidden: int = 0
+
+
+class GlobalVNodeItem(DatabaseRow):
+    node_proto_id: int
+    node_id: int
+    node_title: str | None
+    node_ip: str
+    node_private_ip: str | None
+    api_port: int
+    node_is_active: bool | None
+    country_code: str | None = None
+    tmp_id: int | None
+    template_title: str | None
+    core_id: int | None = None
+    core_title: str | None = None
+    title: str
+    proto_port: int | None
+    metrics_port: int | None
+    reg_status: int | None
+    user_visible: bool | None
+    is_verified: bool = False
+    verified_at: datetime | None = None
+    has_config_link: bool
+
+
+class GlobalVNodeResponse(BaseModel):
+    protocols: list[GlobalVNodeItem]
+    total: int
+    summary: GlobalVNodeSummary
+
+
+class VNodeListItem(DatabaseRow):
+    node_proto_id: int
+    tmp_id: int | None
+    template_title: str | None
+    core_id: int | None = None
+    core_title: str | None = None
+    sub_node_address: str | None
+    proto_port: int | None
+    metrics_port: int | None
+    user_visible: bool | None
+    is_verified: bool = False
+    verified_at: datetime | None = None
+    title: str
+    reg_status: int | None
+    config_link: str | None
+    config_path: str | None
+
+
+class VNodeDetail(VNodeListItem):
+    node_id: int
+    ip: str
+    private_ip: str | None
+    api_port: int
+    is_active: bool | None
+    node_title: str | None
+    country_code: str | None = None
+    active_subs_count: int = 0
+    created_at: datetime | None
+    updated_at: datetime | None
+    constant_node_data_obj: JsonValue
+    reload_core_command: str | None
+    metrics_command: str | None
+    service_name: str | None
+
+
 class NodeProtocolResponseSchema(BaseModel):
-    node_protocol: RecordDict
+    node_protocol: VNodeDetail

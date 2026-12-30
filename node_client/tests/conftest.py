@@ -25,13 +25,13 @@ from testcontainers.core.waiting_utils import wait_for_logs
 from node_client.api import main_router
 from node_client.api.proto_core.write_behind_caching_file import ConfigWriteBuffer
 
+
 # Импорты утилит
 from node_client.tests.utils.db_helpers import (
-    load_templates_by_protocol,
     get_all_active_templates,
+    load_templates_by_protocol,
     load_templates_with_extractors,
 )
-
 
 # ========== Helper Functions for Core Management ==========
 
@@ -712,3 +712,11 @@ def reset_env_vars():
     yield
     os.environ.clear()
     os.environ.update(original_env)
+
+
+@pytest.fixture(autouse=True)
+def isolate_backup_dir(tmp_path, monkeypatch):
+    """Изолирует env.backup_dir в tmp_path: дефолтный /var/lib/reinar_panel/backups требует root."""
+    from node_client.config import env as node_env
+
+    monkeypatch.setattr(node_env, "backup_dir", str(tmp_path / "node_config_backups"))

@@ -35,14 +35,14 @@ class TestPaymentMeta4SignatureString:
         # Arrange - специально в неправильном порядке
         payment_meta = {
             'Shp_user_id': 123,
-            'Shp_csrf_token': 'token123',
+            'Shp_offer_id': 'token123',
             'Shp_sub_plan_id': 5,
             'Shp_expire_date': '2026-12-31',
         }
         # Act
         result = payment_meta4signature_string(payment_meta)
-        # Assert - должны быть отсортированы: csrf < expire < sub_plan < user
-        expected = "Shp_csrf_token=token123:Shp_expire_date=2026-12-31:Shp_sub_plan_id=5:Shp_user_id=123"
+        # Assert - должны быть отсортированы: expire < offer < sub_plan < user
+        expected = "Shp_expire_date=2026-12-31:Shp_offer_id=token123:Shp_sub_plan_id=5:Shp_user_id=123"
         assert result == expected
 
     def test_single_parameter(self):
@@ -124,11 +124,11 @@ class TestCreateSignature:
         robo_passw = "secret_pass"
         amount = 1000
         order_id = 999
-        payment_meta_str = "Shp_csrf_token=abc123"
+        payment_meta_str = "Shp_offer_id=abc123"
         # Act
         result = create_signature(robo_passw, amount, order_id, payment_meta_str, merchant_login='')
         # Assert
-        expected = "1000:999:secret_pass:Shp_csrf_token=abc123"
+        expected = "1000:999:secret_pass:Shp_offer_id=abc123"
         assert result == expected
         # Не должно быть двоеточия в начале
         assert not result.startswith(':')
@@ -272,7 +272,7 @@ class TestIntegrationHandlers:
         payment_meta = {
             'Shp_user_id': 123,
             'Shp_sub_plan_id': 5,
-            'Shp_csrf_token': 'abc123xyz',
+            'Shp_offer_id': 'abc123xyz',
         }
         robo_passw = "test_password"
         amount = 500
@@ -288,7 +288,7 @@ class TestIntegrationHandlers:
         # Assert
         assert len(signature_hash) == 32
         # Проверяем что meta_str правильно отсортирован
-        assert meta_str.startswith('Shp_csrf_token=')
+        assert meta_str.startswith('Shp_offer_id=')
         # Проверяем формат signature_str
         assert merchant_login in signature_str
         assert str(amount) in signature_str

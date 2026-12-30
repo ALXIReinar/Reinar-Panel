@@ -46,3 +46,14 @@ def aiohttp_dep(func):
         return await func(ctx, *args, aio_http=session, **kwargs)
 
     return wrapper
+
+
+def tg_http_dep(func):
+    """DI для использования отдельной AioHttp сессии Telegram Bot API без секретов нод"""
+
+    @wraps(func)
+    async def wrapper(ctx: dict, *args, **kwargs):
+        session: ClientSession = ctx['tg_http']
+        return await func(ctx, *args, tg_http=session, **kwargs)
+
+    return wrapper

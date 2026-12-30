@@ -5,6 +5,11 @@
 import pytest
 
 
+@pytest.fixture
+def client_peer():
+    return '10.0.0.100'
+
+
 class TestNodeStartup:
     """Тесты эндпоинта выдачи служебных данных виртуальных нод для нод-клиента."""
 

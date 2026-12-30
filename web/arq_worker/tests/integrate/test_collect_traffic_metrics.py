@@ -4,7 +4,7 @@ Integration тесты для collect_traffic_metrics — функции сбо�
 collect_traffic_metrics выполняет:
 1. Параллельный сбор метрик с нод (с батчингом через semaphore)
 2. Парсинг stdout через parse_node_output
-3. Обновление трафика в БД через update_traffic
+3. Обновление трафика в БД через accept_batch
 4. Запуск bulk_delete_by_traffic_limit для пользователей, превысивших лимит
 
 КРИТИЧЕСКАЯ ПРОВЕРКА SQL ФИЛЬТРОВ:
@@ -21,6 +21,86 @@ from web.arq_worker.funcs.metrics_collector import collect_traffic_metrics
 
 
 pytestmark = pytest.mark.asyncio
+
+
+async def test_only_metered_owner_online(db_pool, metrics_collector_seed):
+    from web.arq_worker.data.sql_queries.metrics_collect_sql import MetricsQueries
+
+    ids = metrics_collector_seed['should_block']
+    first, second = (ids[key]['order_id'] for key in ('user_a', 'user_b'))
+    async with db_pool.acquire() as conn:
+        query = """SELECT u.online_status, u.updated_at, s.used_mb, s.traffic_used_day_mb
+                   FROM users u JOIN user_subs s ON u.id=s.user_id WHERE s.id=$1"""
+        before = await conn.fetchrow(query, second)
+        metrics = MetricsQueries(conn)
+        node = metrics_collector_seed['vnode_id']
+        await metrics.accept_batch(node, None, 'a' * 32, [])
+        assert await metrics.last_ack(node) == 'a' * 32
+        await metrics.accept_batch(node, 'a' * 32, 'b' * 32, [dict(user_sub_id=-1, total_mb_used=7)])
+        await metrics.accept_batch(
+            node,
+            'b' * 32,
+            'c' * 32,
+            [dict(user_sub_id=first, total_mb_used=3), dict(user_sub_id=first, total_mb_used=4)],
+        )
+        assert await conn.fetchrow(query, second) == before
+        assert (await conn.fetchrow(query, first))['traffic_used_day_mb'] == 507
+
+
+async def test_two_nodes_one_subscription(db_pool, arq_test_seed, metrics_collector_seed):
+    import asyncio
+
+    from web.arq_worker.data.sql_queries.metrics_collect_sql import MetricsQueries
+
+    sub = metrics_collector_seed['should_block']['user_a']['order_id']
+    await db_pool.execute('UPDATE user_subs SET used_mb=100, traffic_limit_day=507 WHERE id=$1', sub)
+
+    async def charge(node, batch):
+        async with db_pool.acquire() as conn:
+            return await MetricsQueries(conn).accept_batch(node, None, batch, [dict(user_sub_id=sub, total_mb_used=7)])
+
+    results = await asyncio.gather(
+        charge(arq_test_seed['vnode_id_10'], 'a' * 32), charge(arq_test_seed['vnode_id_11'], 'b' * 32)
+    )
+    assert sum(bool(rows) for rows in results) == 1
+    assert tuple(
+        await db_pool.fetchrow('SELECT used_mb,traffic_used_day_mb,is_limited FROM user_subs WHERE id=$1', sub)
+    ) == (114, 514, True)
+
+
+async def test_committed_batch_replay(db_pool, arq_ctx, metrics_collector_seed):
+    import asyncio
+
+    seed = metrics_collector_seed
+    sub = seed['should_block']['user_a']['order_id']
+    node = dict(id=seed['vnode_id'], private_ip='10.0.0.100', api_port=8100, metrics_port=9090)
+    await db_pool.execute('UPDATE user_subs SET used_mb=100, traffic_limit_day=518 WHERE id=$1', sub)
+
+    async def deliver(batch, delta):
+        arq_ctx['aio_http'] = FakeAiohttpSession(
+            json_data=dict(
+                batch_id=batch,
+                previous_ack=None if delta == 7 else 'a' * 32,
+                users_traffic=[{'user_sub_id': sub, 'total_mb_used': delta}],
+            )
+        )
+        return await collect_traffic_metrics(arq_ctx, [node])
+
+    await asyncio.gather(deliver('a' * 32, 7), deliver('a' * 32, 7))
+    assert await db_pool.fetchval('SELECT used_mb FROM user_subs WHERE id=$1', sub) == 107
+    await db_pool.execute('ALTER TABLE sub_nodes_outbox ADD CONSTRAINT reject_metrics CHECK(false) NOT VALID')
+    try:
+        assert (await deliver('b' * 32, 11))['error_count'] == 1
+    finally:
+        await db_pool.execute('ALTER TABLE sub_nodes_outbox DROP CONSTRAINT reject_metrics')
+    assert await db_pool.fetchval('SELECT used_mb FROM user_subs WHERE id=$1', sub) == 107
+    await deliver('b' * 32, 11)
+    assert (await deliver('b' * 32, 11))['error_count'] == 0
+    assert tuple(
+        await db_pool.fetchrow('SELECT used_mb, traffic_used_day_mb, is_limited FROM user_subs WHERE id=$1', sub)
+    ) == (118, 518, True)
+    rows = await db_pool.fetch('SELECT node_proto_id FROM sub_nodes_outbox WHERE user_sub_id=$1', sub)
+    assert len(rows) == len(set(rows)) > 0
 
 
 class TestCollectTrafficMetrics:
@@ -47,10 +127,12 @@ class TestCollectTrafficMetrics:
         # Мокаем ответ от ноды в новом формате (теперь парсинг на ноде, возвращает готовый users_traffic)
         arq_ctx['aio_http'] = FakeAiohttpSession(
             json_data={
+                'batch_id': 'a' * 32,
+                'previous_ack': None,
                 'users_traffic': [
                     {'user_sub_id': user_a_sub_id, 'total_mb_used': 50},
                     {'user_sub_id': user_b_sub_id, 'total_mb_used': 30},
-                ]
+                ],
             },
             status=200,
         )
@@ -135,6 +217,8 @@ class TestCollectTrafficMetrics:
         # Мокаем ответ от ноды в новом формате (парсинг на ноде)
         arq_ctx['aio_http'] = FakeAiohttpSession(
             json_data={
+                'batch_id': 'a' * 32,
+                'previous_ack': None,
                 'users_traffic': [
                     {'user_sub_id': user_a_sub_id, 'total_mb_used': 600},  # 500 + 600 = 1100MB
                     {'user_sub_id': user_b_sub_id, 'total_mb_used': 300},  # 800 + 300 = 1100MB
@@ -143,7 +227,7 @@ class TestCollectTrafficMetrics:
                     {'user_sub_id': user_e_sub_id, 'total_mb_used': 600},  # уже ограничен
                     {'user_sub_id': user_f_sub_id, 'total_mb_used': 400},  # 500 + 400 = 900MB (не превышает)
                     {'user_sub_id': user_g_sub_id, 'total_mb_used': 600},  # истёкшая подписка
-                ]
+                ],
             },
             status=200,
         )
@@ -229,7 +313,7 @@ class TestCollectTrafficMetrics:
 
     async def test_collect_metrics_sql_filters_verification(self, db_pool, arq_ctx, metrics_collector_seed):
         """
-        Углублённая проверка всех SQL фильтров в update_traffic.
+        Углублённая проверка всех SQL фильтров в accept_batch.
 
         Проверяем каждый фильтр отдельно:
         1. is_deleted = false
@@ -248,12 +332,14 @@ class TestCollectTrafficMetrics:
         # Готовые распарсенные метрики (парсинг теперь на node_client)
         arq_ctx['aio_http'] = FakeAiohttpSession(
             json_data={
+                'batch_id': 'a' * 32,
+                'previous_ack': None,
                 'users_traffic': [
                     {'user_sub_id': user_a_sub_id, 'total_mb_used': 600},
                     {'user_sub_id': user_c_sub_id, 'total_mb_used': 600},
                     {'user_sub_id': user_d_sub_id, 'total_mb_used': 600},
                     {'user_sub_id': user_e_sub_id, 'total_mb_used': 600},
-                ]
+                ],
             },
             status=200,
         )
@@ -341,7 +427,11 @@ class TestCollectTrafficMetrics:
         seed = metrics_collector_seed
         fake_stdout = {'stat': []}  # Пустой список  # noqa: F841
         arq_ctx['aio_http'] = FakeAiohttpSession(
-            json_data={'users_traffic': []},  # Пустой массив в новом формате
+            json_data={
+                'batch_id': 'a' * 32,
+                'previous_ack': None,
+                'users_traffic': [],
+            },  # Пустой массив в новом формате
             status=200,
         )
         async with db_pool.acquire() as conn:
@@ -362,6 +452,9 @@ class TestCollectTrafficMetrics:
         # Assert
         assert result['success'] is True
         assert result['success_count'] == 0  # Нет данных для обновления
+        assert (
+            await db_pool.fetchval('SELECT metrics_ack FROM nodes_protocols WHERE id=$1', seed['vnode_id']) == 'a' * 32
+        )
         # Трафик НЕ обновился (нет данных)
         async with db_pool.acquire() as conn:
             user_a = await conn.fetchrow(

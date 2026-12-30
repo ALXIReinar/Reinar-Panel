@@ -40,10 +40,12 @@ SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 WEB_DIR="$(dirname "$SCRIPT_DIR")"
 TEMPLATE_SRC="$(dirname "$WEB_DIR")/template_runner"
 TEMPLATE_INSTALL="$INSTALL_BASE/template_runner"
+FRONTEND_SRC="$(dirname "$WEB_DIR")/frontend"
+FRONTEND_INSTALL="$INSTALL_BASE/frontend"
 
 # Проверка наличия необходимых файлов
 echo -e "\n${YELLOW}Проверка исходных файлов...${NC}"
-REQUIRED_FILES=("docker-compose.admin.yml" "Dockerfile" "requirements.txt" "main.py")
+REQUIRED_FILES=("docker-compose.admin.yml" "Dockerfile" "requirements.txt" "main.py" "scripts/create_admin.py")
 REQUIRED_DIRS=("api" "config_dir" "data" "schemas" "utils")
 
 for file in "${REQUIRED_FILES[@]}"; do
@@ -64,6 +66,11 @@ done
 
 if [ ! -f "$TEMPLATE_SRC/Dockerfile" ] || [ ! -f "$TEMPLATE_SRC/.dockerignore" ]; then
     echo -e "${RED}✗${NC} Не найден код исполнителя шаблонов рядом с каталогом web/"
+    exit 1
+fi
+
+if [ ! -f "$FRONTEND_SRC/package.json" ]; then
+    echo -e "${RED}✗${NC} Не найден код фронтенда (frontend/package.json) рядом с каталогом web/"
     exit 1
 fi
 
@@ -272,10 +279,39 @@ echo -e "\n${YELLOW}Копирование файлов приложения...$
 cp -r "$WEB_DIR"/* "$INSTALL_DIR/" 2>/dev/null || true
 
 if [ "$TEMPLATE_SRC" != "$TEMPLATE_INSTALL" ]; then
-    install -d "$TEMPLATE_INSTALL"
+    rm -rf "$TEMPLATE_INSTALL"
+    install -d "$TEMPLATE_INSTALL/core" "$TEMPLATE_INSTALL/runtime"
     install -m 0644 "$TEMPLATE_SRC/.dockerignore" "$TEMPLATE_INSTALL/.dockerignore"
     install -m 0644 "$TEMPLATE_SRC/"*.py "$TEMPLATE_SRC/Dockerfile" "$TEMPLATE_INSTALL/"
+    install -m 0644 "$TEMPLATE_SRC/core/"*.py "$TEMPLATE_SRC/core/library_policy.yaml" "$TEMPLATE_INSTALL/core/"
+    install -m 0644 "$TEMPLATE_SRC/runtime/"*.py "$TEMPLATE_INSTALL/runtime/"
 fi
+
+# Сборка и копирование фронтенда для Caddy (/opt/reinar_panel/frontend/dist -> /var/www/html)
+echo -e "\n${YELLOW}Сборка и установка фронтенда...${NC}"
+if [ "${SKIP_FRONTEND_BUILD:-0}" = "1" ] && [ -f "$FRONTEND_SRC/dist/index.html" ]; then
+    echo -e "${GREEN}✓${NC} Используется предсобранный фронтенд из $FRONTEND_SRC/dist"
+else
+    docker run --rm \
+        -v "$FRONTEND_SRC:/app" \
+        -v reinar_frontend_node_modules:/app/node_modules \
+        -v reinar_frontend_pnpm_store:/root/.local/share/pnpm/store \
+        -w /app \
+        node:22-alpine \
+        sh -c "corepack enable && corepack prepare pnpm@latest --activate && pnpm install --frozen-lockfile && pnpm build"
+fi
+
+if [ ! -f "$FRONTEND_SRC/dist/index.html" ]; then
+    echo -e "${RED}✗${NC} Сборка фронтенда не создала $FRONTEND_SRC/dist/index.html"
+    exit 1
+fi
+
+if [ "$FRONTEND_SRC" != "$FRONTEND_INSTALL" ]; then
+    rm -rf "$FRONTEND_INSTALL/dist"
+    mkdir -p "$FRONTEND_INSTALL/dist"
+    cp -r "$FRONTEND_SRC/dist"/. "$FRONTEND_INSTALL/dist/"
+fi
+echo -e "${GREEN}✓${NC} Фронтенд установлен в $FRONTEND_INSTALL/dist"
 
 echo -e "${GREEN}✓${NC} Файлы скопированы"
 
@@ -323,6 +359,17 @@ if [ -z "$REDIS_PASSWORD" ]; then
     echo -e "${GREEN}✓${NC} Redis пароль сгенерирован"
 else
     echo -e "${GREEN}✓${NC} Redis пароль из переменной окружения"
+fi
+
+# Node Client Secret (X-Node-Secret для запросов к нодам из web и arq_worker)
+if [ -z "$NODE_CLIENT_SECRET" ] && [ -f "$INSTALL_DIR/.env.api.prod" ]; then
+    NODE_CLIENT_SECRET="$(grep -E '^NODE_CLIENT_SECRET=' "$INSTALL_DIR/.env.api.prod" | tail -n 1 | cut -d= -f2- || true)"
+fi
+if [ -z "$NODE_CLIENT_SECRET" ]; then
+    NODE_CLIENT_SECRET=$(openssl rand -hex 32)
+    echo -e "${GREEN}✓${NC} NODE_CLIENT_SECRET сгенерирован"
+else
+    echo -e "${GREEN}✓${NC} NODE_CLIENT_SECRET взят из окружения или существующей конфигурации"
 fi
 
 # Создание SQL скрипта для инициализации ролей
@@ -435,7 +482,6 @@ ARQ_JOB_TIMEOUT=300
 
 # Application Configuration
 APP_MODE=prod
-POST_PROCESSING_RESPONSES=1
 UVICORN_WORKERS=1
 UVICORN_PORT=${ADMIN_PORT}
 DOMAIN=http://localhost:${ADMIN_PORT}
@@ -443,6 +489,8 @@ ALLOWED_IPS=127.0.0.1,10.0.0.1
 TRUSTED_PROXIES=127.0.0.1,10.0.0.1
 # Приватная сеть нод (WireGuard): нод-клиентам из неё без JWT доступны только /api/v1/server/* (/startup, регистрация)
 NODES_PRIVATE_NETWORK=10.0.0.0/24
+# Общий секрет X-Node-Secret для авторизации запросов админки и ARQ-воркера к нод-клиентам
+NODE_CLIENT_SECRET=${NODE_CLIENT_SECRET}
 APIENVEOF
     echo -e "${GREEN}✓${NC} Конфигурация Admin API создана: $ENV_API_FILE"
 else
@@ -476,6 +524,13 @@ else
         echo "" >> "$ENV_API_FILE"
         echo "# Приватная сеть нод (WireGuard): нод-клиентам из неё без JWT доступны только /api/v1/server/*" >> "$ENV_API_FILE"
         echo "NODES_PRIVATE_NETWORK=10.0.0.0/24" >> "$ENV_API_FILE"
+    fi
+
+    # Общий секрет X-Node-Secret: обязателен для старта Settings()
+    if ! grep -q "^NODE_CLIENT_SECRET=" "$ENV_API_FILE"; then
+        echo "" >> "$ENV_API_FILE"
+        echo "# Общий секрет X-Node-Secret для авторизации запросов к нод-клиентам" >> "$ENV_API_FILE"
+        echo "NODE_CLIENT_SECRET=${NODE_CLIENT_SECRET}" >> "$ENV_API_FILE"
     fi
     
     echo -e "${GREEN}✓${NC} Конфигурация Admin API обновлена"
@@ -519,6 +574,7 @@ ACTION_ON_CORE_PROTO_LIMIT=10
 
 # Application Configuration
 APP_MODE=prod
+NODE_CLIENT_SECRET=${NODE_CLIENT_SECRET}
 ARQENVEOF
     echo -e "${GREEN}✓${NC} Конфигурация ARQ Worker создана: $ENV_ARQ_FILE"
 else
@@ -528,6 +584,11 @@ else
     # Добавляем ACTION_ON_CORE_PROTO_LIMIT если его нет
     if ! grep -q "^ACTION_ON_CORE_PROTO_LIMIT=" "$ENV_ARQ_FILE"; then
         sed -i "/^ARQ_JOB_TIMEOUT=/a ACTION_ON_CORE_PROTO_LIMIT=10" "$ENV_ARQ_FILE"
+    fi
+
+    # Добавляем NODE_CLIENT_SECRET если его нет
+    if ! grep -q "^NODE_CLIENT_SECRET=" "$ENV_ARQ_FILE"; then
+        echo "NODE_CLIENT_SECRET=${NODE_CLIENT_SECRET}" >> "$ENV_ARQ_FILE"
     fi
     
     echo -e "${GREEN}✓${NC} Конфигурация ARQ Worker обновлена"
@@ -625,6 +686,8 @@ echo ""
 
 echo -e "${YELLOW}Управление сервисами:${NC}"
 echo -e "  Перейти в директорию: ${BLUE}cd $INSTALL_DIR${NC}"
+echo "  Создать администратора: docker compose -f docker-compose.admin.yml exec web-service python -m web.scripts.create_admin create"
+echo "  Сменить пароль: docker compose -f docker-compose.admin.yml exec web-service python -m web.scripts.create_admin reset"
 echo -e "  Статус:      ${BLUE}docker compose -f docker-compose.admin.yml ps${NC}"
 echo -e "  Остановка:   ${BLUE}docker compose -f docker-compose.admin.yml down${NC}"
 echo -e "  Запуск:      ${BLUE}docker compose -f docker-compose.admin.yml up -d${NC}"

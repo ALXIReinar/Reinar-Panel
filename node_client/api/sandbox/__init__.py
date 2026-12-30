@@ -1,3 +1,3 @@
-from template_runner.compiler import TemplateCompiler
+from template_runner.runtime.compiler import TemplateCompiler
 
 __all__ = ["TemplateCompiler"]

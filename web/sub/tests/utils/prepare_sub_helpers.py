@@ -9,7 +9,7 @@ Helper функции для тестирования prepare_sub скрипто
 
 import re  # noqa: I001
 from urllib.parse import quote  # noqa: F401
-from jinja2 import Template
+from template_runner.core.link import render_link
 from flatten_json import flatten
 from pydantic import IPvAnyAddress  # noqa: F401
 import orjson
@@ -310,7 +310,5 @@ def render_config_link_for_test(url_tmp: str, node_config_json: dict) -> str:
     if isinstance(node_config_json, str):
         node_config_json = orjson.loads(node_config_json)
     flat_config = flatten(node_config_json, separator='___')
-    # Рендерим через Jinja2 ТОЛЬКО двойные плейсхолдеры {{...}}
-    template = Template(url_tmp)
-    config_url = template.render(flat_config)
-    return config_url
+    # Как и при прежнем рендеринге через Jinja2, подставляем ТОЛЬКО двойные плейсхолдеры {{...}}.
+    return render_link(url_tmp, flat_config)

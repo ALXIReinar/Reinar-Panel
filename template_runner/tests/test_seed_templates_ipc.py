@@ -11,9 +11,9 @@ import pytest
 from flatten_json import flatten
 from jinja2 import Template
 
+from template_runner import create_vpn_like_user
 from template_runner.client import TemplateClient
 from template_runner.server import TemplateServer
-from web.sub.template_inputs import create_vpn_like_user
 from web.sub.tests.utils.prepare_sub_helpers import extract_jinja_placeholders, generate_mock_node_config
 
 SEED_PATH = Path(__file__).resolve().parents[2] / "web" / "db" / "seed_data.json"
@@ -238,3 +238,70 @@ async def test_all_63_seed_templates_work_end_to_end_over_ipc(tmp_path):
                 state = outcome["state"]
                 traffic = outcome["value"][0] if outcome["tuple"] else outcome["value"]
                 assert traffic == expected, f"{title} ({step}): {traffic}"
+
+
+@pytest.mark.asyncio
+async def test_all_63_seed_templates_handle_ipv6_ipv4_and_domain_addresses(tmp_path):
+    """Все 63 шаблона из seed_data.json корректно подставляют IPv6 (без [[...]]), IPv4 и домен."""
+    from urllib.parse import urlsplit
+
+    from web.sub.api.handlers.prepare_func import normalize_url
+
+    templates = json.loads(SEED_PATH.read_text(encoding="utf-8"))["proto_templates"]
+    assert len(templates) == 63
+
+    async with _runner(tmp_path / "seed_ipv6.sock") as client:
+        for template in templates:
+            title = template["title"]
+            user = _sample_users(template)[0]
+            config = _build_fixture_config(template)
+            config_link = Template(template["url_tmp"]).render(flatten(config, separator="___"))
+            addresses = ["2001:db8::1", "[2001:db8::1]", "192.0.2.1", "vpn.example.test"]
+            rows = [
+                {
+                    "user_obj": user,
+                    "config_link": config_link,
+                    "n_address": addr,
+                    "n_title": "IPC%20Test",
+                }
+                for addr in addresses
+            ]
+            prepared = await client.run(
+                template["sub_prepare_script"],
+                "prepare_sub",
+                [rows],
+                libraries=template["sub_required_libs"],
+                batch=True,
+                deadline_seconds=3,
+            )
+            assert isinstance(prepared, list) and len(prepared) == len(addresses), title
+            assert all(isinstance(item, dict) for item in prepared), title
+
+            for addr, item in zip(addresses, prepared, strict=True):
+                expected_host = addr.removeprefix("[").removesuffix("]")
+                is_ipv6 = ":" in expected_host
+                links_map = item.get("config_link") or {}
+                for client_name, uri in links_map.items():
+                    if uri is None:
+                        continue
+                    assert "[[" not in uri and "]]" not in uri, f"{title} ({client_name}, {addr}): {uri}"
+                    normalized = normalize_url(uri)
+                    parsed = urlsplit(normalized)
+                    if parsed.scheme == "vmess":
+                        payload = json.loads(base64.b64decode(parsed.netloc + "===").decode("utf-8"))
+                        assert payload["add"].removeprefix("[").removesuffix("]") == expected_host, (
+                            f"{title}: {payload}"
+                        )
+                    elif parsed.scheme == "ulink":
+                        assert "content=" in parsed.query, f"{title}: {uri}"
+                    else:
+                        assert parsed.hostname == expected_host, f"{title} ({client_name}, {addr}): {uri}"
+                        assert parsed.netloc.count("[") == parsed.netloc.count("]") == int(is_ipv6), (
+                            f"{title} ({client_name}, {addr}): {uri}"
+                        )
+
+                conf_text = item.get("conf")
+                if conf_text is not None:
+                    assert "[[" not in conf_text and "]]" not in conf_text, f"{title} ({addr}): {conf_text}"
+                    expected_endpoint = f"Endpoint = [{expected_host}]:" if is_ipv6 else f"Endpoint = {expected_host}:"
+                    assert expected_endpoint in conf_text, f"{title} ({addr}): {conf_text}"

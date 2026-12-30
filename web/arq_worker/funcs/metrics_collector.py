@@ -1,7 +1,9 @@
 import asyncio  # noqa: I001
+import re
 from aiohttp import ClientResponseError, ClientSession
 from arq import ArqRedis
 from asyncpg import Pool
+from yarl import URL
 
 from web.arq_worker.config import env
 from web.arq_worker.data.postgres import PgSql
@@ -51,16 +53,23 @@ async def collect_traffic_metrics(ctx: dict, nodes: list[dict], aio_http: Client
     )
     sem = asyncio.Semaphore(env.action_on_core_proto_limit)  # Батчинг по 8 нод
     success_count = 0
+    polled_ok_count = 0
     error_count = 0
 
     async def worker(node: dict, pool: Pool):
-        nonlocal success_count, error_count
+        nonlocal success_count, polled_ok_count, error_count
         async with sem:
             try:
                 "Запрашиваем метрики потребления с нод. Запрос вернёт готовые прибавки трафика"
-                url = f"http://{node['private_ip']}:{node['api_port']}{NodeUris.get_metrics}"
-                # url = f"http://localhost:8100{NodeUris.get_metrics}"
+                url = str(
+                    URL.build(
+                        scheme='http', host=str(node['private_ip']), port=node['api_port'], path=NodeUris.get_metrics
+                    )
+                )
+                async with pool.acquire() as conn:
+                    ack = await PgSql(conn).metrics.last_ack(node['id'])
                 json_body = {
+                    'ack': ack,
                     'node_proto_id': node['id'],
                     'metrics_port': node['metrics_port'],
                 }
@@ -70,16 +79,18 @@ async def collect_traffic_metrics(ctx: dict, nodes: list[dict], aio_http: Client
 
                 "Обновляем трафик, если был"
                 users_traffic = resp_data['users_traffic']
+                batch_id = resp_data['batch_id']
+                if batch_id and batch_id == ack:
+                    # Повтор уже зафиксированной порции после потери подтверждения.
+                    success_count += 1
+                    polled_ok_count += 1
+                    return
+                if not re.fullmatch('[0-9a-f]{32}', batch_id) or resp_data['previous_ack'] != ack:
+                    raise ValueError('Нарушена последовательность порций метрик')
+                async with pool.acquire() as conn:
+                    outbox_event_ids = await PgSql(conn).metrics.accept_batch(node['id'], ack, batch_id, users_traffic)
+                polled_ok_count += 1
                 if users_traffic:
-                    user_sub_ids, traffic_adds = zip(
-                        *tuple((user_dict['user_sub_id'], user_dict['total_mb_used']) for user_dict in users_traffic)
-                    )
-                    async with pool.acquire() as conn:
-                        log_event(
-                            f'\033[35m[ARQ Metrics Collector]\033[0m Outbox операций по удалению пользователей с ядра | node_proto_id: \033[36m{node["id"]}\033[0m;'
-                        )
-                        outbox_event_ids = await PgSql(conn).metrics.update_traffic(user_sub_ids, traffic_adds)
-
                     if outbox_event_ids:
                         outbox_event_ids = [oe_id['id'] for oe_id in outbox_event_ids]
                         job = await arq.enqueue_job(
@@ -115,6 +126,9 @@ async def collect_traffic_metrics(ctx: dict, nodes: list[dict], aio_http: Client
 
     "Запускаем все воркеры"
     await asyncio.gather(*(worker(node, ctx['pg_pool']) for node in nodes))
+    if polled_ok_count > 0:
+        async with ctx['pg_pool'].acquire() as conn:
+            await PgSql(conn).metrics.mark_stale_users_offline(env.effective_offline_threshold_minutes)
     log_event(
         f'\033[36m[ARQ Metrics Collector]\033[0m Сбор метрик завершён | success: \033[32m{success_count}\033[0m; errors: \033[31m{error_count}\033[0m'
     )
@@ -168,88 +182,3 @@ async def bulk_delete_by_traffic_limit(ctx: dict, outbox_event_ids: list, arq: A
     await asyncio.gather(*[enqueue_delete(vnode) for vnode in nodes_by_limited_users if len(vnode['users']) > 0])
 
     return {'success': True, 'message': 'Запущено Бульк удаление с нод', 'total_nodes': len(nodes_by_limited_users)}
-
-
-def resolve_user_template(template: dict, uuid: str, user_sub_id: int | None = None) -> dict:
-    """
-    Подставляет значения в шаблон пользователя
-
-    Поддерживаемые маркеры:
-    - {USER_UUID} → uuid пользователя
-    - {USER_SUB_ID} → id подписки пользователя. В json объекте преобразуется в str
-    - Обычное значение (без {}) → используется как есть
-
-    Args:
-        template: Шаблон из required_user_data_obj
-        uuid: UUID пользователя (обязательно)
-        user_sub_id: Telegram username (опционально)
-
-    Returns:
-        dict: Разрешённый шаблон с подставленными значениями
-
-    Raises:
-        ValueError: Если требуется user_sub_id, но он не передан
-
-    Examples:
-        >>> template = {"id": "{USER_UUID}", "email": "{USER_SUB_ID}"}
-        >>> resolve_user_template(template, "abc-123", 1)
-        {"id": "abc-123", "email": "1"}
-
-        >>> template = {"password": "{USER_UUID}", "level": 5}
-        >>> resolve_user_template(template, "abc-123")
-        {"password": "abc-123", "level": 5}
-    """
-    markers_map = {
-        '{USER_UUID}': uuid,
-        '{USER_SUB_ID}': str(user_sub_id),
-    }
-
-    # Проверяем что user_sub_id передан, если он требуется в шаблоне
-    if '{USER_SUB_ID}' in template.values() and user_sub_id is None:
-        raise ValueError(
-            f"Одно из полей шаблона требует user_sub_id (плейсхолдер {{USER_SUB_ID}}), "  # noqa: F541
-            f"но оно не передано"  # noqa: F541
-        )
-
-    resolved = {}
-    for key, value in template.items():
-        # Если значение не строка, используем как есть
-        if not isinstance(value, str):
-            resolved[key] = value
-            continue
-
-        # Подстановка маркеров, если значение совпадает с ключом
-        if value in markers_map:
-            resolved[key] = markers_map[value]
-        else:
-            # Обычное значение - используем как есть
-            resolved[key] = value
-
-    return resolved
-
-
-def create_vpn_like_user(
-    user_uuid,
-    user_sub_id,
-    required_user_data_obj: dict | None,  # None (шаблон без него) — сборка падает, пользователь отсеивается
-    constant_user_data_obj: dict,
-    constant_node_data_obj: dict,
-):
-    """Собирает готовый объект пользователя для впн-ядра из шаблон-скриптов"""
-    try:
-        "1. Подстановка значений в шаблон через плейсхолдеры"
-        required_user_obj = resolve_user_template(
-            template=required_user_data_obj,
-            uuid=user_uuid,
-            user_sub_id=user_sub_id,
-        )
-        final_user_obj = {
-            **required_user_obj,
-            **constant_user_data_obj,
-            **constant_node_data_obj,
-            'user_uuid': user_uuid,
-            'user_sub_id': str(user_sub_id),
-        }
-        return True, final_user_obj
-    except Exception as e:
-        return False, repr(e)

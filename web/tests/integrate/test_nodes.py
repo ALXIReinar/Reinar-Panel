@@ -204,6 +204,17 @@ class TestGetPhysicalNodeById:
         assert "не найдена" in detail["message"]
 
 
+@pytest.mark.asyncio
+async def test_node_path_update(client, physical_node_seed, db_pool):
+    node_id = physical_node_seed["node_id_1"]
+    url = f"/api/v1/private/nodes/update/{node_id}"
+    assert (await client.put(url, json={"title": "New title"})).status_code == 200
+    assert await db_pool.fetchval("SELECT title FROM nodes WHERE id=$1", node_id) == "New title"
+    assert (await client.put(url, json={})).status_code == 400
+    conflict = {"node_id": physical_node_seed["node_id_2"], "title": "Wrong node"}
+    assert (await client.put(url, json=conflict)).status_code == 400
+
+
 class TestUpdatePhysicalNode:
     """Тесты для PUT /api/v1/private/nodes/update/{node_id}"""
 

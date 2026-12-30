@@ -50,7 +50,7 @@ async def users_with_subs(db_pool, virtual_node_seed, sub_plan_seed):
         for i in range(2):
             # Создаём pay_order
             order_id = await conn.fetchval(
-                "INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES ($1, 2, NOW(), false, false, 0) RETURNING id",
+                "INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES (1, 1, $1, 2, NOW(), false, false, 0) RETURNING id",
                 user_ids[i],
             )
 
@@ -75,7 +75,7 @@ async def users_with_subs(db_pool, virtual_node_seed, sub_plan_seed):
         inactive_order_ids = []
         for i in range(2, 4):
             order_id = await conn.fetchval(
-                "INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES ($1, 3, NOW(), false, false, 0) RETURNING id",
+                "INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES (1, 1, $1, 3, NOW(), false, false, 0) RETURNING id",
                 user_ids[i],
             )
 
@@ -97,7 +97,7 @@ async def users_with_subs(db_pool, virtual_node_seed, sub_plan_seed):
 
         # Пользователь 4 - активная подписка с трафиком и is_limited=true (для reset_traffic)
         order_id_traffic = await conn.fetchval(
-            "INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES ($1, 2, NOW(), false, false, 0) RETURNING id",
+            "INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES (1, 1, $1, 2, NOW(), false, false, 0) RETURNING id",
             user_ids[4],
         )
 
@@ -105,9 +105,10 @@ async def users_with_subs(db_pool, virtual_node_seed, sub_plan_seed):
             """
             INSERT INTO user_subs (
                 user_id, order_id, sub_plan_id, is_active, is_limited,
-                expire_date, uuid, b64_id, infinite_traffic, infinite_expire, traffic_used_day_mb
+                expire_date, uuid, b64_id, infinite_traffic, infinite_expire,
+                traffic_used_day_mb, traffic_limit_day
             )
-            VALUES ($1, $2, $3, true, true, NOW() + INTERVAL '30 days', $4, $5, false, false, 500)
+            VALUES ($1, $2, $3, true, true, NOW() + INTERVAL '30 days', $4, $5, false, false, 500, 500)
             """,
             user_ids[4],
             order_id_traffic,
@@ -313,7 +314,7 @@ class TestBulkUpdateResetTraffic:
 
     @pytest.mark.asyncio
     async def test_reset_traffic_calls_correct_arq_task(self, client, users_with_subs, mock_arq):
-        """Сброс трафика вызывает специальную ARQ задачу reset_day_user_traffic с event_ids"""
+        """Сброс трафика вызывает зарегистрированную ARQ задачу admin_request_bulk_action_users('add', event_ids)"""
         user_id = users_with_subs["traffic_user_id"]
 
         response = await client.put(
@@ -326,14 +327,44 @@ class TestBulkUpdateResetTraffic:
         mock_arq.enqueue_job.assert_called_once()
         call_args = mock_arq.enqueue_job.call_args
 
-        # Для reset_traffic должна вызываться другая задача
-        assert call_args[0][0] == "reset_day_user_traffic"
+        assert call_args[0][0] == "admin_request_bulk_action_users"
+        assert call_args[0][1] == "add"
 
-        # Первый аргумент - массив event_ids (list[int])
-        event_ids = call_args[0][1]
+        # Второй аргумент - массив event_ids (list[int])
+        event_ids = call_args[0][2]
         assert isinstance(event_ids, list)
         assert len(event_ids) == 1
         assert isinstance(event_ids[0], int)
+
+    @pytest.mark.asyncio
+    async def test_reset_traffic_keeps_limited_when_both_limits_null(self, client, users_with_subs, mock_arq, db_pool):
+        """При infinite_traffic=false и обоих NULL-лимитах reset_traffic не снимает is_limited и не создаёт ADD."""
+        user_id = users_with_subs["traffic_user_id"]
+        async with db_pool.acquire() as conn:
+            sub_id = await conn.fetchval("SELECT id FROM user_subs WHERE user_id = $1", user_id)
+            await conn.execute(
+                """
+                UPDATE user_subs
+                SET is_limited = true, infinite_traffic = false,
+                    used_mb_limit = NULL, traffic_limit_day = NULL, traffic_used_day_mb = 50
+                WHERE id = $1
+                """,
+                sub_id,
+            )
+
+        response = await client.put(
+            "/api/v1/private/users/bulk/update", json={"user_ids": [user_id], "action": "reset_traffic"}
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["events_count"] == 0
+        mock_arq.enqueue_job.assert_not_called()
+
+        async with db_pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT is_limited, traffic_used_day_mb FROM user_subs WHERE id = $1", sub_id)
+            assert row["is_limited"] is True
+            assert row["traffic_used_day_mb"] == 0
+            assert await conn.fetchval("SELECT COUNT(*) FROM sub_nodes_outbox WHERE user_sub_id = $1", sub_id) == 0
 
 
 class TestBulkUpdateValidation:
@@ -396,7 +427,7 @@ class TestBulkUpdateEdgeCases:
 
             # Создаём pay_order
             order_id = await conn.fetchval(
-                "INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES ($1, 3, NOW(), false, false, 0) RETURNING id",
+                "INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES (1, 1, $1, 3, NOW(), false, false, 0) RETURNING id",
                 user_id,
             )
 
@@ -458,7 +489,7 @@ class TestBulkUpdateEdgeCases:
 
             # Создаём pay_order
             order_id = await conn.fetchval(
-                "INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES ($1, 2, NOW(), false, false, 0) RETURNING id",
+                "INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES (1, 1, $1, 2, NOW(), false, false, 0) RETURNING id",
                 user_id,
             )
 
@@ -526,16 +557,17 @@ class TestBulkUpdateEdgeCases:
             # Создаём подписки: одна limited, другая нет
             # Limited подписка
             order_id_lim = await conn.fetchval(
-                "INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES ($1, 2, NOW(), false, false, 0) RETURNING id",
+                "INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES (1, 1, $1, 2, NOW(), false, false, 0) RETURNING id",
                 user_id_limited,
             )
             order_id_limited = await conn.fetchval(
                 """
                 INSERT INTO user_subs (
                     user_id, order_id, sub_plan_id, is_active, is_limited,
-                    expire_date, uuid, b64_id, infinite_traffic, infinite_expire, traffic_used_day_mb
+                    expire_date, uuid, b64_id, infinite_traffic, infinite_expire,
+                    traffic_used_day_mb, traffic_limit_day
                 )
-                VALUES ($1, $2, $3, true, true, NOW() + INTERVAL '30 days', $4, $5, false, false, 500)
+                VALUES ($1, $2, $3, true, true, NOW() + INTERVAL '30 days', $4, $5, false, false, 500, 500)
                 RETURNING id
                 """,
                 user_id_limited,
@@ -547,7 +579,7 @@ class TestBulkUpdateEdgeCases:
 
             # Normal подписка
             order_id_norm = await conn.fetchval(
-                "INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES ($1, 2, NOW(), false, false, 0) RETURNING id",
+                "INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES (1, 1, $1, 2, NOW(), false, false, 0) RETURNING id",
                 user_id_normal,
             )
             order_id_normal = await conn.fetchval(
@@ -622,7 +654,7 @@ class TestBulkUpdateEdgeCases:
             # Создаём 2 подписки на РАЗНЫЕ планы: одна активная, другая нет
             # Активная подписка
             order_active = await conn.fetchval(
-                "INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES ($1, 2, NOW(), false, false, 0) RETURNING id",
+                "INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES (1, 1, $1, 2, NOW(), false, false, 0) RETURNING id",
                 user_id,
             )
             order_id_active = await conn.fetchval(
@@ -643,7 +675,7 @@ class TestBulkUpdateEdgeCases:
 
             # Неактивная подписка
             order_inactive = await conn.fetchval(
-                "INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES ($1, 3, NOW(), false, false, 0) RETURNING id",
+                "INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES (1, 1, $1, 3, NOW(), false, false, 0) RETURNING id",
                 user_id,
             )
             order_id_inactive = await conn.fetchval(
@@ -724,7 +756,7 @@ class TestBulkUpdateEdgeCases:
 
             # Создаём pay_order
             pay_order_id = await conn.fetchval(
-                "INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES ($1, 3, NOW(), false, false, 0) RETURNING id",
+                "INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES (1, 1, $1, 3, NOW(), false, false, 0) RETURNING id",
                 user_id,
             )
 
@@ -809,7 +841,7 @@ class TestBulkUpdateEdgeCases:
 
             # Создаём pay_order
             pay_order_id = await conn.fetchval(
-                "INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES ($1, 3, NOW(), false, false, 0) RETURNING id",
+                "INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES (1, 1, $1, 3, NOW(), false, false, 0) RETURNING id",
                 user_id,
             )
 

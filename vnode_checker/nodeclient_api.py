@@ -1,7 +1,7 @@
 from vnode_checker.panel_api import Http
 
 REINIT = "/api/v1/server/node/reinit"
-METRICS = "/api/v1/server/node/metrics"
+METRICS = "/api/v1/server/node/metrics/v2"
 
 
 class NodeClient:
@@ -22,5 +22,8 @@ class NodeClient:
 
     def metrics(self, node_proto_id: int, metrics_port: int) -> dict:
         return self.http.json(
-            "POST", self.url, METRICS, json={"node_proto_id": node_proto_id, "metrics_port": metrics_port}
+            "POST",
+            self.url,
+            METRICS,
+            json={"node_proto_id": node_proto_id, "metrics_port": metrics_port, "dry_run": True},
         )

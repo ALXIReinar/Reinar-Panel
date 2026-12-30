@@ -14,39 +14,20 @@ async def put_to_arq_bg_bulk(
     action: Literal['activate', 'deactivate', 'reset_traffic', 'add', 'delete'],
 ) -> str:
     """
-    В микросервисе фона/подписок 5 путей с админки исполняются 2 функциями
-    1. reset_traffic - с помощью reset_day_user_traffic
-    2,3,4,5. - с помощью admin_request_bulk_action_users
-
-    admin_request_bulk_action_users - принимает action(единая точка входа для вставки и удаления).
-    А активация и деактивация это простые вставка и удаление для впн-ядер(xray, hysteria)
-
-    P.S. Тестировать под микроскопом. Необходимы тесты на подачу аргументов именно в таком порядке, как сейчас.\\
-    То же относится к sql запросам: order_id, sub_plan_id, user_id
+    Все bulk-действия админки исполняются через зарегистрированную задачу
+    `admin_request_bulk_action_users(action, outbox_event_ids)`:
+    - add / activate / reset_traffic -> 'add' (SQL query_reset_traffic уже пишет ADD в outbox)
+    - delete / deactivate -> 'delete'
     """
     action_simple = {
         'add': 'add',
         'activate': 'add',
+        'reset_traffic': 'add',
         'delete': 'delete',
         'deactivate': 'delete',
     }
-    # Если это что-то с активацией, то это просто удаление/вставка. Иначе это 'reset_traffic'
-    action = action_simple.get(action, 'reset_traffic')
-
-    "Выбираем нужную фоновую задачу"
-    bg_func_params = (
-        'admin_request_bulk_action_users',
-        (
-            action,
-            outbox_event_ids,
-        ),
-    )
-    if action == 'reset_traffic':
-        bg_func_params = ('reset_day_user_traffic', (outbox_event_ids,))
-
-    "Запускаем"
-    arq_bg_task_name, task_args = bg_func_params
-    job = await arq.enqueue_job(arq_bg_task_name, *task_args)
+    normalized_action = action_simple[action]
+    job = await arq.enqueue_job('admin_request_bulk_action_users', normalized_action, outbox_event_ids)
     return job.job_id
 
 

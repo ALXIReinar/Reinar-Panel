@@ -92,6 +92,107 @@ async def use_subscription_template(db_pool, vnode_ids, script, libraries=None):
             await conn.execute('DELETE FROM proto_templates WHERE id = $1', template_id)
 
 
+@pytest.mark.parametrize('override', [None, '2001:db8::2', 'пример.рф', '192.0.2.1'])
+async def test_vless_authority(test_client, db_pool, sub_api_seed, override):
+    from urllib.parse import urlsplit
+
+    vnode = sub_api_seed['vnode_id_10']
+    async with db_pool.acquire() as conn:
+        node = await conn.fetchval(
+            'UPDATE nodes_protocols SET sub_node_address=$1 WHERE id=$2 RETURNING node_id', override, vnode
+        )
+        original = await conn.fetchval('SELECT ip FROM nodes WHERE id=$1', node)
+        try:
+            await conn.execute("UPDATE nodes SET ip='2001:db8::1' WHERE id=$1", node)
+            response = await test_client.get(f"/api/v1/public/sub/{sub_api_seed['active_user']['b64_id']}")
+            links = base64.b64decode(response.content).decode().splitlines()
+            uri = next(
+                urlsplit(link) for link in links if 'vnode11.test.com' not in link and link.startswith('vless://')
+            )
+            host = (override or '2001:db8::1').encode('idna').decode()
+            assert uri.hostname == host
+            assert uri.port == 443
+            assert 'encryption=none' in uri.query
+            assert uri.netloc.count('[') == uri.netloc.count(']') == int(':' in host)
+        finally:
+            await conn.execute('UPDATE nodes SET ip=$1 WHERE id=$2', original, node)
+            await conn.execute("UPDATE nodes_protocols SET sub_node_address='vnode10.test.com' WHERE id=$1", vnode)
+
+
+async def test_subscription_meta(test_client, sub_api_seed):
+    path = "/api/v1/public/sub/"
+    token = sub_api_seed["active_user"]["b64_id"]
+    response = await test_client.get(f"{path}{token}/meta")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    data = response.json()
+    assert data["status"] == "active"
+    assert data["traffic"] == {
+        "used_mb": 0,
+        "limit_mb": None,
+        "used_day_mb": 500,
+        "limit_day_mb": 10240,
+        "infinite": False,
+    }
+    assert data["available_formats"] == ["happ", "hiddify", "karing"]
+    assert data["plan_title"] and data["tg_bot_link"] and data["expire_date"]
+    assert "uuid" not in data and "user_id" not in data
+    for key, status in [("limit_exceeded", "traffic_limited"), ("expired", "expired"), ("inactive", "inactive")]:
+        token = sub_api_seed["invalid_users"][key]["b64_id"]
+        result = await test_client.get(f"{path}{token}/meta")
+        assert result.status_code == 200 and result.json()["status"] == status
+        assert result.json()["available_formats"] == []
+    deleted = sub_api_seed["invalid_users"]["deleted"]["b64_id"]
+    for token in [deleted, "missing-token-123456"]:
+        assert (await test_client.get(f"{path}{token}/meta")).status_code == 404
+
+
+async def test_meta_matches_download_limits(test_client, sub_api_seed, db_pool):
+    token = sub_api_seed["active_user"]["b64_id"]
+    path = f"/api/v1/public/sub/{token}"
+    await db_pool.execute("UPDATE user_subs SET used_mb_limit=0 WHERE b64_id=$1", token)
+    assert (await test_client.get(path + "?format=conf")).status_code == 404
+    assert (await test_client.get(path + "/meta")).json()["status"] == "traffic_limited"
+    await db_pool.execute("UPDATE user_subs SET infinite_expire=true, infinite_traffic=true WHERE b64_id=$1", token)
+    data = (await test_client.get(path + "/meta")).json()
+    assert data["status"] == "active" and data["expire_date"] is None and data["traffic"]["infinite"]
+
+
+async def test_meta_validates_uri_formats_with_normalize_url(test_client, sub_api_seed, db_pool):
+    """/meta исключает URI-форматы, не прошедшие normalize_url, оставляя валидный conf и валидный IPv6 URI."""
+    b64_id = sub_api_seed["active_user"]["b64_id"]
+    vnode_ids = [sub_api_seed["vnode_id_10"], sub_api_seed["vnode_id_11"]]
+
+    # 1. Битая URI-ссылка (незакрытая скобка IPv6) + валидный conf -> только conf
+    broken_source = """
+def prepare_sub(rows):
+    return [{"config_link": {"default": "vless://uuid@[2001:db8::1:443#bad"}, "conf": "[Interface]\\nPrivateKey=x"} for _ in rows]
+"""
+    async with use_subscription_template(db_pool, vnode_ids, broken_source):
+        meta = await test_client.get(f"/api/v1/public/sub/{b64_id}/meta")
+    assert meta.status_code == 200
+    assert meta.json()["available_formats"] == ["conf"]
+
+    # 2. Валидный IPv6 URI (скобки добавляет сам sub_prepare_script) -> happ, hiddify, karing включаются
+    valid_ipv6_source = """
+def prepare_sub(rows):
+    out = []
+    for row in rows:
+        addr = row["n_address"]
+        if ":" in addr and not addr.startswith("["):
+            addr = f"[{addr}]"
+        out.append({"config_link": {"default": f"vless://uuid@{addr}:443?security=reality#ok"}})
+    return out
+"""
+    async with use_subscription_template(db_pool, vnode_ids, valid_ipv6_source) as conn:
+        await conn.execute(
+            "UPDATE nodes_protocols SET sub_node_address = '2001:db8::1' WHERE id = ANY($1::int[])", vnode_ids
+        )
+        meta_ok = await test_client.get(f"/api/v1/public/sub/{b64_id}/meta")
+    assert meta_ok.status_code == 200
+    assert meta_ok.json()["available_formats"] == ["happ", "hiddify", "karing"]
+
+
 class TestGetSubEndpoint:
     """Integration тесты для GET /sub/{b64_id}"""
 
@@ -105,6 +206,8 @@ def prepare_sub(rows):
         vnode_ids = [sub_api_seed['vnode_id_10'], sub_api_seed['vnode_id_11']]
         async with use_subscription_template(db_pool, vnode_ids, source) as conn:
             _, locations = await PgSql(conn).sub.get_sub_links(b64_id)
+            meta = await test_client.get(f'/api/v1/public/sub/{b64_id}/meta')
+            assert meta.status_code == 200 and meta.json()["available_formats"] == ["conf"]
             response = await test_client.get(f'/api/v1/public/sub/{b64_id}?format=conf')
         assert response.status_code == 200
         assert response.json() == [
@@ -275,7 +378,8 @@ def prepare_sub(rows):
         assert karing.headers['subscription-userinfo'] == 'upload=0; download=524288000; total=10737418240'
         assert karing.headers['profile-title'] == happ.headers['profile-title']
 
-    async def test_get_sub_active_subscription(self, test_client, sub_api_seed):
+    @pytest.mark.parametrize('archived', [False, True])
+    async def test_get_sub_active_subscription(self, test_client, sub_api_seed, db_pool, archived):
         """
         Успешное получение подписки с активной подпиской.
 
@@ -289,6 +393,11 @@ def prepare_sub(rows):
         # Arrange
         b64_id = sub_api_seed['active_user']['b64_id']
         user_uuid = sub_api_seed['active_user']['uuid']
+        if archived:
+            await db_pool.execute(
+                'UPDATE sub_plans SET is_deleted=true WHERE id IN (SELECT sub_plan_id FROM user_subs WHERE b64_id=$1)',
+                b64_id,
+            )
         # Act
         response = await test_client.get(f"/api/v1/public/sub/{b64_id}")
         # Assert

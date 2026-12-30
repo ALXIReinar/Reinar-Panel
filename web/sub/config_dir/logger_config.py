@@ -1,5 +1,6 @@
 import os  # noqa: I001
 import inspect
+import re
 from copy import deepcopy
 
 import orjson
@@ -90,7 +91,7 @@ logger_settings = {
             "class": "logging.handlers.TimedRotatingFileHandler",
             "level": "DEBUG",
             "formatter": "json",
-            "filename": LOG_DIR / "app.log",
+            "filename": LOG_DIR / "app.log.jsonl",
             "when": "midnight",
             "backupCount": 30,
             "encoding": "utf8",
@@ -130,6 +131,14 @@ def get_client_ip(request: Request) -> str:
     return chain[0] if chain else peer
 
 
+_SUB_PATH_RE = re.compile(r'(/sub/)[^/]+')
+
+
+def sanitize_url_path(path: str) -> str:
+    """Маскирует b64_id подписки в URL-пути перед записью в лог."""
+    return _SUB_PATH_RE.sub(r'\1<REDACTED>', path)
+
+
 def log_event(
     event: Any,
     *args,
@@ -146,7 +155,7 @@ def log_event(
 
     meth, url, ip = '', '', ''
     if isinstance(request, Request):
-        meth, url = request.method, str(request.url.path)
+        meth, url = request.method, sanitize_url_path(str(request.url.path))
         ip = request.state.client_ip if hasattr(request.state, 'client_ip') else get_client_ip(request)
 
     message = event % args if args else event

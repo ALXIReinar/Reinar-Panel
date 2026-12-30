@@ -41,11 +41,10 @@ class TestResetDayUserTraffic:
         arq_ctx['arq_redis'] = arq_pool
         seed = traffic_reset_seed
         # Act
-        result = await reset_day_user_traffic(arq_ctx, outbox_event_ids=None)
+        result = await reset_day_user_traffic(arq_ctx)
         # Assert
         assert result['success'] is True
         assert 'обнулён' in result['message'].lower()
-        assert result['is_definite_users'] is False
         # Проверяем что трафик обнулён для ВСЕХ пользователей (включая неограниченных)
         async with db_pool.acquire() as conn:
             # User A и User B должны быть разблокированы
@@ -102,7 +101,7 @@ class TestResetDayUserTraffic:
         """
         # Arrange - БД очищена через db_seed, нет подписок
         # Act
-        result = await reset_day_user_traffic(arq_ctx, outbox_event_ids=None)
+        result = await reset_day_user_traffic(arq_ctx)
         # Assert
         assert result['success'] is True
         assert 'Нет пользо' in result['message'] or 'блокированных' in result['message']
@@ -124,7 +123,7 @@ class TestResetDayUserTraffic:
         arq_ctx['arq_redis'] = arq_pool
         seed = traffic_reset_seed
         # Act
-        result = await reset_day_user_traffic(arq_ctx, outbox_event_ids=None)
+        result = await reset_day_user_traffic(arq_ctx)
         # Assert
         assert result['success'] is True
         async with db_pool.acquire() as conn:
@@ -186,7 +185,7 @@ class TestResetDayUserTraffic:
             )
             assert initial_traffic > 0  # Должен быть трафик
         # Act
-        result = await reset_day_user_traffic(arq_ctx, outbox_event_ids=None)
+        result = await reset_day_user_traffic(arq_ctx)
         # Assert
         assert result['success'] is True
         async with db_pool.acquire() as conn:
@@ -244,7 +243,7 @@ class TestResetDayUserTraffic:
                 VnodeRegStatuses.success,
             )
         # Act
-        result = await reset_day_user_traffic(arq_ctx, outbox_event_ids=None)
+        result = await reset_day_user_traffic(arq_ctx)
         # Assert
         assert result['success'] is True
         # Примечание: Не проверяем длину очереди напрямую, так как ARQ воркеры
@@ -281,7 +280,7 @@ class TestResetDayUserTraffic:
                 VnodeRegStatuses.success,
             )
         # Act
-        result = await reset_day_user_traffic(arq_ctx, outbox_event_ids=None)
+        result = await reset_day_user_traffic(arq_ctx)
         # Assert
         assert result['success'] is True
         # Проверяем что задачи поставлены только для нод с пользователями

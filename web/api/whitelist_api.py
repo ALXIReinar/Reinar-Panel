@@ -2,6 +2,8 @@ from fastapi import APIRouter, HTTPException  # noqa: F401, I001
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from web.schemas.response_schema import MessageResponse
+from web.schemas.whitelist_schema import WhitelistResponse, WhitelistUpdated, WhitelistAdded, WhitelistPartiallyAdded
 from web.data.postgres import PgSqlDep
 from web.data.redis_storage import RedisDep
 from web.schemas.cookie_settings_schema import JWTCookieDep
@@ -12,7 +14,7 @@ from web.utils.logger_config import log_event
 router = APIRouter(prefix='/private/whitelist', tags=['Whitelist Management'])
 
 
-@router.get('/all')
+@router.get('/all', response_model=WhitelistResponse)
 async def get_base_whitelist_api(request: Request, db: PgSqlDep, redis: RedisDep, _: JWTCookieDep):
     """Получить все базовые команды whitelist"""
     commands = await CommandWhitelistCache.get_base_whitelist(redis)
@@ -27,7 +29,7 @@ async def get_base_whitelist_api(request: Request, db: PgSqlDep, redis: RedisDep
     return {'commands': commands}
 
 
-@router.put('/bulk/update')
+@router.put('/bulk/update', response_model=WhitelistUpdated)
 async def update_base_whitelist(
     body: WhitelistUpdateSchema, request: Request, db: PgSqlDep, redis: RedisDep, _: JWTCookieDep
 ):
@@ -39,12 +41,14 @@ async def update_base_whitelist(
         request=request,
     )
 
-    active_count, inactive_count = await db.whitelist_cmd.bulk_update(body.set_as_active, body.set_as_inactive)
+    active_count, inactive_count, category_count = await db.whitelist_cmd.bulk_update(
+        body.set_as_active, body.set_as_inactive, body.set_categories
+    )
 
     "Очищаем кэш команд"
     await CommandWhitelistCache.flush_whitelist(redis)
     log_event(
-        f'Базовые команды обновлены | active_count: {active_count}; inactive_count: {inactive_count}; admin_id: \033[32m{request.state.admin_id}\033[0m',
+        f'Базовые команды обновлены | active_count: {active_count}; inactive_count: {inactive_count}; category_updated_count: {category_count}; admin_id: \033[32m{request.state.admin_id}\033[0m',
         request=request,
     )
     return {
@@ -52,21 +56,23 @@ async def update_base_whitelist(
         'message': 'Статусы команд обновлены',
         'active_count': active_count,
         'inactive_count': inactive_count,
+        'category_updated_count': category_count,
     }
 
 
-@router.post('/bulk/add')
+@router.post('/bulk/add', response_model=WhitelistAdded, responses={202: {'model': WhitelistPartiallyAdded}})
 async def add_base_whitelist(
     body: WhitelistAddSchema, request: Request, db: PgSqlDep, redis: RedisDep, _: JWTCookieDep
 ):
     """
     Bulk add базовых команд в whitelist, автоматически инвалидирует кэш Redis
     """
+    items = [(item.command, item.category) for item in body.commands]
     log_event(
-        f'Bulk add Whitelist команд | commands: {body.commands}; admin_id: \033[31m{request.state.admin_id}\033[0m',
+        f'Bulk add Whitelist команд | commands: {[c for c, _ in items]}; admin_id: \033[31m{request.state.admin_id}\033[0m',
         request=request,
     )
-    records = await db.whitelist_cmd.bulk_add(body.commands)
+    records = await db.whitelist_cmd.bulk_add(items)
 
     "Очистка кэша команд"
     await CommandWhitelistCache.flush_whitelist(redis)
@@ -93,7 +99,7 @@ async def add_base_whitelist(
     return {'success': True, 'message': f'Команды добавлены!', 'white_cmd_ids': records}  # noqa: F541
 
 
-@router.delete('/bulk/delete')
+@router.delete('/bulk/delete', response_model=MessageResponse)
 async def delete_base_whitelist(
     body: WhitelistDeleteSchema, request: Request, db: PgSqlDep, redis: RedisDep, _: JWTCookieDep
 ):

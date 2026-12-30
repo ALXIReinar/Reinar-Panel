@@ -12,7 +12,7 @@ from httpx import AsyncClient
 
 
 def test_templates_api_import_does_not_load_sub_service():
-    script = "import sys; import web.api.templates_api; assert 'web.sub.config_dir.config' not in sys.modules"
+    script = "import sys; import web.api.templates.templates_api; assert 'web.sub.config_dir.config' not in sys.modules"
     subprocess.run([sys.executable, "-c", script], check=True)
 
 
@@ -40,6 +40,47 @@ async def test_get_all_templates_multiple(client: AsyncClient, proto_template_se
     assert "status" in first_tmp
     assert "is_accepted" in first_tmp
     assert "proto_python_lib" in first_tmp
+    assert "check_status" in first_tmp
+
+
+@pytest.mark.asyncio
+async def test_template_commands(client, proto_template_seed):
+    url = f"/api/v1/private/templates/{proto_template_seed['tmp_id']}"
+    commands = [{"title": "Status", "command": "systemctl status xray"}]
+    assert (await client.put(url, json={"cli_cmds": commands})).status_code == 200
+    assert (await client.get(url)).json()["template"]["cli_cmds"] == {"commands": commands}
+
+
+@pytest.mark.asyncio
+async def test_template_null_and_description(client, proto_template_seed):
+    url = f"/api/v1/private/templates/{proto_template_seed['tmp_id']}"
+    body = {"sub_prepare_script": None, "description": "Пример", "is_accepted": False}
+    assert (await client.put(url, json=body)).status_code == 200
+    template = (await client.get(url)).json()["template"]
+    assert {key: template[key] for key in body} == body
+    assert "check_status" in template
+
+
+@pytest.mark.asyncio
+async def test_empty_template_injectors(client, proto_template_seed):
+    url = f"/api/v1/private/templates/{proto_template_seed['tmp_id']}/user_injectors"
+    assert (await client.put(url, json={"user_injectors": []})).status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "method, suffix, body",
+    [
+        ("PUT", "", {"title": "Изменён"}),
+        ("PUT", "/user_injectors", {"user_injectors": []}),
+        ("DELETE", "", None),
+    ],
+)
+async def test_system_template_read_only(client, proto_template_seed, db_pool, method, suffix, body):
+    tmp_id = proto_template_seed["tmp_id"]
+    await db_pool.execute("UPDATE proto_templates SET status = 1 WHERE id = $1", tmp_id)
+    response = await client.request(method, f"/api/v1/private/templates/{tmp_id}{suffix}", json=body)
+    assert response.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -156,7 +197,7 @@ async def test_get_template_by_id_not_found(client: AsyncClient, db_seed):
 @pytest.mark.asyncio
 async def test_add_template_success(client: AsyncClient, db_seed):
     """Успешное создание шаблона"""
-    response = await client.post("/api/v1/private/templates/create", json={"title": "New Template"})
+    response = await client.post("/api/v1/private/templates/create", json={"title": "New Template", "core_id": 1})
 
     assert response.status_code == 200
     data = response.json()
@@ -172,7 +213,7 @@ async def test_add_template_duplicate_title(client: AsyncClient, proto_template_
     # Пытаемся создать шаблон с существующим title
     response = await client.post(
         "/api/v1/private/templates/create",
-        json={"title": "test-TestProtocol-1"},  # Исправлено название из фикстуры
+        json={"title": "test-TestProtocol-1", "core_id": 1},  # Исправлено название из фикстуры
     )
 
     assert response.status_code == 409
@@ -257,24 +298,19 @@ async def test_update_template_rejects_invalid_user_identifiers(client, proto_te
 
 
 @pytest.mark.asyncio
-async def test_update_template_url_validation(client: AsyncClient, proto_template_seed):
-    """Валидация url_tmp: должен содержать {{node___address}} и {{node___title}}"""
-    tmp_id = proto_template_seed["tmp_id"]
-
-    # Пытаемся обновить url_tmp без обязательных плейсхолдеров
-    response = await client.put(
-        f"/api/v1/private/templates/{tmp_id}",
-        json={
-            "url_tmp": "vless://invalid@example.com:443"  # Нет обязательных плейсхолдеров
-        },
-    )
-
-    assert response.status_code == 422  # Validation error
-    data = response.json()
-    assert "detail" in data
-    # Проверяем, что ошибка связана с валидацией url_tmp
-    error_msg = str(data["detail"])
-    assert "node___title" in error_msg or "node___address" in error_msg or "плейсхолдер" in error_msg.lower()
+@pytest.mark.parametrize("title", ["xray-vless-reality-tcp", "amneziawg-awg-ipv4"])
+async def test_copy_seed_url(client, db_pool, db_seed, title):
+    """Копия сохраняет оба уровня подстановки для URI и выдачи только .conf."""
+    base = "/api/v1/private/templates"
+    source = await db_pool.fetchval("SELECT id FROM proto_templates WHERE title = $1 AND status = 1", title)
+    template = (await client.get(f"{base}/{source}")).json()["template"]
+    url = template["url_tmp"]
+    assert "{n_address}" in url and "{n_title}" in url and "{{" in url
+    created = await client.post(f"{base}/create", json={"title": f"copy-{title}", "core_id": template["core_id"]})
+    assert created.status_code == 200
+    target = f"{base}/{created.json()['template_id']}"
+    assert (await client.put(target, json={"url_tmp": url})).status_code == 200
+    assert (await client.get(target)).json()["template"]["url_tmp"] == url
 
 
 # ==================== DELETE /private/templates/delete ====================
@@ -286,7 +322,7 @@ async def test_delete_template_success(client: AsyncClient, db_seed, db_pool):
     # Создаём шаблон для удаления
     async with db_pool.acquire() as conn:
         tmp_id = await conn.fetchval(
-            "INSERT INTO proto_templates (title, status) VALUES ($1, $2) RETURNING id", "ToDelete", 1
+            "INSERT INTO proto_templates (title, status) VALUES ($1, $2) RETURNING id", "ToDelete", 2
         )
 
     # Удаляем шаблон
@@ -477,19 +513,19 @@ async def test_update_user_injectors_nonexistent_template(client: AsyncClient, d
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "bad_script",
+    ("bad_script", "test_node_constants"),
     [
-        "def transform(user_obj):\n    return {'id': user_obj['user_uuid']}",
-        "def transform(users):\n    return {'static': 1}",
-        "def transform(users):\n    return []",
+        ("def transform(user_obj):\n    return {'id': user_obj['user_uuid']}", None),
+        ("def transform(users):\n    return {'static': 1}", None),
+        ("def transform(users):\n    return []", {}),
     ],
 )
 async def test_update_user_injectors_rejects_non_batch_extractor(
-    client: AsyncClient, proto_template_seed, db_pool, bad_script
+    client: AsyncClient, proto_template_seed, db_pool, bad_script, test_node_constants
 ):
     """Несовместимый с пакетным контрактом экстрактор отклоняется с 422 до записи в БД."""
     tmp_id = proto_template_seed["tmp_id"]
-    payload = {
+    payload: dict[str, object] = {
         "user_injectors": [
             {
                 "flatten_array_cursor": "inbounds___0___settings___clients",
@@ -498,6 +534,8 @@ async def test_update_user_injectors_rejects_non_batch_extractor(
             }
         ]
     }
+    if test_node_constants is not None:
+        payload["test_constant_node_data_obj"] = test_node_constants
 
     response = await client.put(f"/api/v1/private/templates/{tmp_id}/user_injectors", json=payload)
 
@@ -669,7 +707,7 @@ async def test_update_user_injectors_node_only_libs_and_init_error_and_layer_pri
     async with db_pool.acquire() as conn:
         await conn.execute(
             "UPDATE proto_templates SET constant_user_data_obj = $1::jsonb WHERE id = $2",
-            '{"node_sni": "real.example.org"}',
+            {"node_sni": "real.example.org"},
             tmp_id,
         )
         await conn.execute(
@@ -860,13 +898,13 @@ _NONE_ON_KEY_ERROR_SCRIPT = (
 )
 
 
-async def _register_location(db_pool, vnode_id: int, constant_node_data_obj: str = '{}') -> None:
+async def _register_location(db_pool, vnode_id: int, constant_node_data_obj: dict | None = None) -> None:
     async with db_pool.acquire() as conn:
         await conn.execute(
             "UPDATE nodes_protocols SET config_link = 'vless://u@vnode1.example.com:443?type=tcp', "
             "constant_node_data_obj = $2::jsonb WHERE id = $1",
             vnode_id,
-            constant_node_data_obj,
+            {} if constant_node_data_obj is None else constant_node_data_obj,
         )
 
 
@@ -946,13 +984,13 @@ async def test_update_user_data_revalidates_saved_prepare_sub(
     assert after == before
 
     # То же изменение принимается, если константа ноды продолжает давать скрипту flow.
-    await _register_location(db_pool, virtual_node_seed["vnode_id_1"], '{"flow": "xtls-rprx-vision"}')
+    await _register_location(db_pool, virtual_node_seed["vnode_id_1"], {"flow": "xtls-rprx-vision"})
     response = await client.put(f"/api/v1/private/templates/{tmp_id}", json=changes)
     assert response.status_code == 200, response.text
 
 
 @pytest.mark.asyncio
-async def test_update_prepare_sub_with_null_libraries_uses_saved_dependencies(client, proto_template_seed, db_pool):
+async def test_update_prepare_sub_with_omitted_libraries_uses_saved_dependencies(client, proto_template_seed, db_pool):
     tmp_id = proto_template_seed["tmp_id"]
     async with db_pool.acquire() as conn:
         await conn.execute("UPDATE proto_templates SET sub_required_libs = 'base64' WHERE id = $1", tmp_id)
@@ -965,6 +1003,8 @@ async def test_update_prepare_sub_with_null_libraries_uses_saved_dependencies(cl
         f"/api/v1/private/templates/{tmp_id}",
         json={"sub_prepare_script": script, "sub_required_libs": None},
     )
+    assert response.status_code == 422, response.text
+    response = await client.put(f"/api/v1/private/templates/{tmp_id}", json={"sub_prepare_script": script})
     assert response.status_code == 200, response.text
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
@@ -1310,6 +1350,13 @@ async def test_update_template_uses_effective_sub_library_policy(
                 },
             )
             assert resp_sub_sock_denied.status_code == 422, resp_sub_sock_denied.text
+            # Оба временных клиента закрыты, общий клиент web остаётся рабочим.
+            import asyncio
+
+            if sub_server.connections:
+                _, pending = await asyncio.wait(tuple(sub_server.connections), timeout=2)
+                assert not pending
+            assert 'decimal' in await custom_client.allowed_packages(deadline_seconds=2)
         finally:
             sub_listener.close()
             await sub_server.aclose()
@@ -1323,20 +1370,35 @@ async def test_update_template_uses_effective_sub_library_policy(
 
 
 @pytest.mark.asyncio
-async def test_update_template_rejects_null_required_user_data_on_registered_location(
+async def test_template_and_vnode_jsonb_columns_enforce_not_null_and_empty_dict_default(
     client, virtual_node_seed, db_pool
 ):
-    """При SQL NULL в required_user_data_obj зарегистрированной локации PUT отклоняет скрипт так же, как sub."""
-    tmp_id = virtual_node_seed["tmp_id"]
-    await _register_location(db_pool, virtual_node_seed["vnode_id_1"])
-    async with db_pool.acquire() as conn:
-        await conn.execute("UPDATE proto_templates SET required_user_data_obj = NULL WHERE id = $1", tmp_id)
+    """JSONB-поля суперобъекта и констант ноды имеют NOT NULL DEFAULT '{}'::jsonb в БД."""
+    import asyncpg
 
-    response = await client.put(
-        f"/api/v1/private/templates/{tmp_id}",
-        json={"sub_prepare_script": "def prepare_sub(rows):\n    return [{'conf': 'ok'} for _ in rows]\n"},
+    create_resp = await client.post(
+        "/api/v1/private/templates/create", json={"title": "test-jsonb-defaults", "core_id": 1}
     )
-    assert response.status_code == 422, response.text
+    assert create_resp.status_code == 200
+    created_id = create_resp.json()["template_id"]
+
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT required_user_data_obj, constant_user_data_obj, probe_data FROM proto_templates WHERE id = $1",
+            created_id,
+        )
+        assert row["required_user_data_obj"] == {}
+        assert row["constant_user_data_obj"] == {}
+        assert row["probe_data"] == {}
+
+        for table, column, rec_id in (
+            ("proto_templates", "required_user_data_obj", created_id),
+            ("proto_templates", "constant_user_data_obj", created_id),
+            ("proto_templates", "probe_data", created_id),
+            ("nodes_protocols", "constant_node_data_obj", virtual_node_seed["vnode_id_1"]),
+        ):
+            with pytest.raises(asyncpg.NotNullViolationError):
+                await conn.execute(f"UPDATE {table} SET {column} = NULL WHERE id = $1", rec_id)
 
 
 @pytest.mark.asyncio
@@ -1344,7 +1406,7 @@ async def test_update_template_accepts_json_prepare_sub_before_first_location_an
     client, proto_template_seed, monkeypatch
 ):
     """Новый шаблон без локаций с orjson.loads(config_link) не падает на фиктивной VLESS-ссылке и поддерживает test_config_link."""
-    from web.api import templates_api
+    from web.api.templates import templates_api
 
     logged_messages: list[str] = []
     original_log_event = templates_api.log_event
@@ -1445,37 +1507,45 @@ async def test_update_template_accepts_json_prepare_sub_before_first_location_an
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "extractor_script",
+    ("extractor_script", "test_node_constants"),
     [
-        "def transform(users):\n    _ = users[0]\n    return [{'id': u['user_uuid']} for u in users]\n",
-        "def transform(users):\n    if not users:\n        raise KeyError('missing')\n    return [{'id': u['user_uuid']} for u in users]\n",
-        "def transform(users):\n    if not users:\n        return []\n    _ = users[1]\n    return [{'id': u['user_uuid']} for u in users]\n",
+        ("def transform(users):\n    _ = users[0]\n    return [{'id': u['user_uuid']} for u in users]\n", None),
+        (
+            "def transform(users):\n    if not users:\n        raise KeyError('missing')\n    return [{'id': u['user_uuid']} for u in users]\n",
+            None,
+        ),
+        (
+            "def transform(users):\n    if not users:\n        return []\n    _ = users[1]\n    return [{'id': u['user_uuid']} for u in users]\n",
+            {},
+        ),
     ],
 )
-async def test_update_injectors_rejects_extractor_failing_on_empty_batch(client, proto_template_seed, extractor_script):
-    """PUT /user_injectors отклоняет экстрактор, падающий на пустой пачке [] (включая KeyError без нод)."""
+async def test_update_injectors_rejects_extractor_failing_on_empty_batch(
+    client, proto_template_seed, extractor_script, test_node_constants
+):
+    """PUT /user_injectors отклоняет экстрактор, падающий на пустой пачке [] или на 1 пользователе."""
     tmp_id = proto_template_seed["tmp_id"]
+    payload: dict[str, object] = {
+        "user_injectors": [
+            {
+                "flatten_array_cursor": "clients",
+                "extractor_script": extractor_script,
+            }
+        ]
+    }
+    if test_node_constants is not None:
+        payload["test_constant_node_data_obj"] = test_node_constants
     resp = await client.put(
         f"/api/v1/private/templates/{tmp_id}/user_injectors",
-        json={
-            "user_injectors": [
-                {
-                    "flatten_array_cursor": "clients",
-                    "extractor_script": extractor_script,
-                }
-            ]
-        },
+        json=payload,
     )
     assert resp.status_code == 422, resp.text
 
 
 @pytest.mark.asyncio
-async def test_update_injectors_rejects_null_required_user_data_on_registered_node(client, virtual_node_seed, db_pool):
-    """PUT /user_injectors для зарегистрированной ноды не подменяет SQL NULL в required_user_data_obj на {}."""
+async def test_update_injectors_accepts_default_empty_required_user_data_on_registered_node(client, virtual_node_seed):
+    """Для нового шаблона с дефолтным required_user_data_obj={} на зарегистрированной ноде валидный экстрактор проходит."""
     tmp_id = virtual_node_seed["tmp_id"]
-    async with db_pool.acquire() as conn:
-        await conn.execute("UPDATE proto_templates SET required_user_data_obj = NULL WHERE id = $1", tmp_id)
-
     resp = await client.put(
         f"/api/v1/private/templates/{tmp_id}/user_injectors",
         json={
@@ -1487,7 +1557,7 @@ async def test_update_injectors_rejects_null_required_user_data_on_registered_no
             ]
         },
     )
-    assert resp.status_code == 422, resp.text
+    assert resp.status_code == 200, resp.text
 
 
 @pytest.mark.asyncio
@@ -1634,3 +1704,222 @@ async def test_update_prepare_sub_validates_per_plan_location_batches(
         json={"sub_prepare_script": single_row_only_script},
     )
     assert resp_merged_templates.status_code == 422, resp_merged_templates.text
+
+
+@pytest.mark.asyncio
+async def test_template_probe_data_save_update_clear_and_validation(client: AsyncClient, proto_template_seed):
+    """Сохранение, обновление и очистка probe_data через PUT /private/templates/{tmp_id}, плюс 422 на лишние поля."""
+    tmp_id = proto_template_seed["tmp_id"]
+    url = f"/api/v1/private/templates/{tmp_id}"
+
+    # Сначала ставим валидный скрипт, чтобы probe_data можно было менять без конфликта с фикстурой bash-скрипта.
+    prepare_script = (
+        "def prepare_sub(rows):\n"
+        "    return [{'config_link': {'default': r['config_link'] + '?k=' + r['user_obj']['node_key']}} for r in rows]\n"
+    )
+    probe_v1 = {
+        "constant_node_data_obj": {"node_key": "alpha"},
+        "config_link": "vless://u@vpn.example.test:443",
+    }
+    resp_save = await client.put(
+        url,
+        json={"sub_prepare_script": prepare_script, "probe_data": probe_v1},
+    )
+    assert resp_save.status_code == 200, resp_save.text
+    assert (await client.get(url)).json()["template"]["probe_data"] == probe_v1
+
+    # Обновляем probe_data: при нехватке ключа для действующего prepare_sub — 422, при валидном — 200.
+    resp_bad_probe = await client.put(
+        url,
+        json={"probe_data": {"constant_node_data_obj": {}, "config_link": "vless://u@vpn.example.test:443"}},
+    )
+    assert resp_bad_probe.status_code == 422, resp_bad_probe.text
+    assert (await client.get(url)).json()["template"]["probe_data"] == probe_v1
+
+    probe_v2 = {
+        "constant_node_data_obj": {"node_key": "beta"},
+        "config_link": "vless://u@vpn2.example.test:443",
+    }
+    resp_update = await client.put(url, json={"probe_data": probe_v2})
+    assert resp_update.status_code == 200, resp_update.text
+    assert (await client.get(url)).json()["template"]["probe_data"] == probe_v2
+
+    # Пропуск probe_data в PUT не затирает сохранённое значение.
+    resp_omit = await client.put(url, json={"description": "keep probe"})
+    assert resp_omit.status_code == 200, resp_omit.text
+    assert (await client.get(url)).json()["template"]["probe_data"] == probe_v2
+
+    # Очистка probe_data через {} (run_probe=None -> динамика пропускается).
+    resp_clear = await client.put(url, json={"probe_data": {}})
+    assert resp_clear.status_code == 200, resp_clear.text
+    assert (await client.get(url)).json()["template"]["probe_data"] == {}
+
+    # Лишнее поле в probe_data отклоняется схемой с 422.
+    resp_extra = await client.put(url, json={"probe_data": {"unknown_field": 1}})
+    assert resp_extra.status_code == 422, resp_extra.text
+
+
+@pytest.mark.asyncio
+async def test_update_template_run_probe_modes(client: AsyncClient, proto_template_seed):
+    """Режимы run_probe (True, False, None) в PUT /private/templates/{tmp_id}."""
+    tmp_id = proto_template_seed["tmp_id"]
+    url = f"/api/v1/private/templates/{tmp_id}"
+    valid_script = (
+        "def prepare_sub(rows):\n"
+        "    return [{'config_link': {'default': r['config_link'] + '?k=' + r['user_obj']['node_k']}} for r in rows]\n"
+    )
+    runtime_broken_script = "def prepare_sub(rows):\n    return ['not-a-dict' for _ in rows]\n"
+    probe_data = {
+        "constant_node_data_obj": {"node_k": "ok"},
+        "config_link": "vless://u@vpn.example.test:443",
+    }
+
+    # 1. run_probe=True при пустом probe_data (и без локаций / test_config_link) -> 422.
+    resp_true_empty = await client.put(url, json={"sub_prepare_script": valid_script, "run_probe": True})
+    assert resp_true_empty.status_code == 422, resp_true_empty.text
+
+    # 2. run_probe=None при пустом probe_data -> динамика пропущена, сохранение 200.
+    resp_none_empty = await client.put(url, json={"sub_prepare_script": runtime_broken_script})
+    assert resp_none_empty.status_code == 200, resp_none_empty.text
+
+    # 3. run_probe=True с probe_data в том же PUT -> динамический прогон ловит сломанный скрипт (422) и принимает валидный (200).
+    resp_true_broken = await client.put(
+        url,
+        json={"sub_prepare_script": runtime_broken_script, "probe_data": probe_data, "run_probe": True},
+    )
+    assert resp_true_broken.status_code == 422, resp_true_broken.text
+
+    resp_true_ok = await client.put(
+        url,
+        json={"sub_prepare_script": valid_script, "probe_data": probe_data, "run_probe": True},
+    )
+    assert resp_true_ok.status_code == 200, resp_true_ok.text
+
+    # 4. run_probe=False при заполненном probe_data -> динамика пропущена (200), но AST и политика библиотек обязательны (422).
+    resp_false_runtime = await client.put(
+        url,
+        json={"sub_prepare_script": runtime_broken_script, "run_probe": False},
+    )
+    assert resp_false_runtime.status_code == 200, resp_false_runtime.text
+
+    resp_false_bad_ast = await client.put(
+        url,
+        json={
+            "sub_prepare_script": "def prepare_sub(user, link, addr, title):\n    return {'conf': link}\n",
+            "run_probe": False,
+        },
+    )
+    assert resp_false_bad_ast.status_code == 422, resp_false_bad_ast.text
+
+    resp_false_bad_lib = await client.put(
+        url,
+        json={
+            "sub_prepare_script": valid_script,
+            "sub_required_libs": "requests",
+            "run_probe": False,
+        },
+    )
+    assert resp_false_bad_lib.status_code == 422, resp_false_bad_lib.text
+
+
+@pytest.mark.asyncio
+async def test_update_user_injectors_run_probe_modes_and_probe_data(client: AsyncClient, proto_template_seed, db_pool):
+    """Режимы run_probe (True, False, None) и строгий пробинг по probe_data в PUT /private/templates/{tmp_id}/user_injectors."""
+    tmp_id = proto_template_seed["tmp_id"]
+    url = f"/api/v1/private/templates/{tmp_id}/user_injectors"
+    needs_key_script = "def transform(users):\n    return [{'v': u['node_secret']} for u in users]\n"
+    empty_return_script = "def transform(users):\n    return []\n"
+
+    # 1. run_probe=True при пустом probe_data (и без нод / test_constant_node_data_obj) -> 422.
+    resp_true_empty = await client.put(
+        url,
+        json={
+            "user_injectors": [{"flatten_array_cursor": "clients", "extractor_script": needs_key_script}],
+            "run_probe": True,
+        },
+    )
+    assert resp_true_empty.status_code == 422, resp_true_empty.text
+
+    # 2. run_probe=None при пустом probe_data -> динамика на пользователях пропущена, сохранение 200.
+    resp_none_empty = await client.put(
+        url,
+        json={"user_injectors": [{"flatten_array_cursor": "clients", "extractor_script": needs_key_script}]},
+    )
+    assert resp_none_empty.status_code == 200, resp_none_empty.text
+
+    # 3. Заполняем probe_data на шаблоне: run_probe=True/None проверяют строго без глотания missing_input_key.
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE proto_templates SET probe_data = $2::jsonb WHERE id = $1",
+            tmp_id,
+            {"constant_node_data_obj": {"other_key": "x"}, "config_link": "vless://u@h:443"},
+        )
+    resp_missing_key = await client.put(
+        url,
+        json={
+            "user_injectors": [{"flatten_array_cursor": "clients", "extractor_script": needs_key_script}],
+            "run_probe": True,
+        },
+    )
+    assert resp_missing_key.status_code == 422, resp_missing_key.text
+    assert "missing_input_key" in resp_missing_key.json()["detail"]["message"]
+
+    # С подходящим probe_data — 200 для валидного и 422 для сломанного скрипта (return []).
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE proto_templates SET probe_data = $2::jsonb WHERE id = $1",
+            tmp_id,
+            {"constant_node_data_obj": {"node_secret": "s3cr3t"}, "config_link": "vless://u@h:443"},
+        )
+    resp_true_ok = await client.put(
+        url,
+        json={
+            "user_injectors": [{"flatten_array_cursor": "clients", "extractor_script": needs_key_script}],
+            "run_probe": True,
+        },
+    )
+    assert resp_true_ok.status_code == 200, resp_true_ok.text
+
+    resp_true_bad = await client.put(
+        url,
+        json={
+            "user_injectors": [{"flatten_array_cursor": "clients", "extractor_script": empty_return_script}],
+            "run_probe": True,
+        },
+    )
+    assert resp_true_bad.status_code == 422, resp_true_bad.text
+
+    # 4. run_probe=False -> динамика пропущена (return [] проходит 200), но AST и политика библиотек обязательны (422).
+    resp_false_runtime = await client.put(
+        url,
+        json={
+            "user_injectors": [{"flatten_array_cursor": "clients", "extractor_script": empty_return_script}],
+            "run_probe": False,
+        },
+    )
+    assert resp_false_runtime.status_code == 200, resp_false_runtime.text
+
+    resp_false_bad_ast = await client.put(
+        url,
+        json={
+            "user_injectors": [
+                {
+                    "flatten_array_cursor": "clients",
+                    "extractor_script": "def transform(u):\n    return {'id': u['user_uuid']}\n",
+                }
+            ],
+            "run_probe": False,
+        },
+    )
+    assert resp_false_bad_ast.status_code == 422, resp_false_bad_ast.text
+
+    resp_false_bad_lib = await client.put(
+        url,
+        json={
+            "user_injectors": [
+                {"flatten_array_cursor": "clients", "extractor_script": needs_key_script, "libs": "requests"}
+            ],
+            "run_probe": False,
+        },
+    )
+    assert resp_false_bad_lib.status_code == 422, resp_false_bad_lib.text

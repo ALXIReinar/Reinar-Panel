@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from template_runner.ast_validator import SecurityError
 from template_runner.client import TemplateClient
-from template_runner.compiler import TemplateCompiler
-from template_runner.execution import execute
-from template_runner.protocol import TemplateError, diagnose_json_error, encode
+from template_runner.core.protocol import TemplateError, diagnose_json_error, encode
+from template_runner.runtime.ast_validator import SecurityError
+from template_runner.runtime.compiler import TemplateCompiler
+from template_runner.runtime.execution import execute
 from template_runner.server import TemplateServer
 
 SEED_PATH = Path(__file__).resolve().parents[2] / "web" / "db" / "seed_data.json"
@@ -58,7 +58,7 @@ def config2json(raw):
 def test_compiler_checks_syntax_before_import(monkeypatch):
     """Синтаксически битый скрипт отклоняется до импорта объявленных библиотек."""
     imported: list[str] = []
-    monkeypatch.setattr("template_runner.compiler.importlib.import_module", imported.append)
+    monkeypatch.setattr("template_runner.runtime.compiler.importlib.import_module", imported.append)
 
     with pytest.raises(SyntaxError):
         TemplateCompiler.get_compiled_func("def config2json(", "config2json", "decimal")
@@ -523,9 +523,9 @@ async def test_socket_runs_batch_and_reuses_source(tmp_path):
 
 @pytest.mark.asyncio
 async def test_socket_reports_configured_library_policy(tmp_path):
-    async with runtime(tmp_path / "runner.sock", permitted=frozenset({"operator_package"})) as (_, client):
+    async with runtime(tmp_path / "runner.sock", permitted=frozenset({"decimal"})) as (_, client):
         policy = await client.allowed_packages(deadline_seconds=2)
-        assert "operator_package" in policy
+        assert "decimal" in policy
         assert "json" in policy
         assert "requests" not in policy
 
@@ -536,7 +536,7 @@ async def test_client_check_ready_passes_on_new_runner_and_rejects_legacy_server
     import subprocess
     import sys
 
-    from template_runner.protocol import read_frame, read_payload, write_frame
+    from template_runner.core.protocol import read_frame, read_payload, write_frame
 
     # 1. Новый исполнитель проходит проверку готовности и через API, и через CLI-команду для install.sh.
     new_sock = tmp_path / "new.sock"
@@ -677,9 +677,10 @@ async def test_server_aborts_stalled_response_writer_on_timeout(tmp_path, monkey
     import hashlib
     import time
 
-    from template_runner.protocol import read_frame, write_frame, write_payload
+    from template_runner.core.protocol import read_frame, write_frame, write_payload
+    from template_runner.runtime import server as runner_server
 
-    monkeypatch.setattr("template_runner.server._RESPONSE_WRITE_TIMEOUT", 0.2)
+    monkeypatch.setattr(runner_server, "_RESPONSE_WRITE_TIMEOUT", 0.2)
     source = "def config2json(size):\n    return 'x' * size\n"
     script_id = hashlib.sha256(source.encode()).hexdigest()
     sock_path = tmp_path / "stalled.sock"
@@ -989,8 +990,8 @@ async def test_hysteria_metrics_parser_cold_start_does_not_double_charge(tmp_pat
 
 def test_prepare_sub_isolates_oversized_location_exceeding_frame_limit(monkeypatch):
     """Локация prepare_sub, превышающая MAX_FRAME_SIZE, заменяется на None, не ломая соседей."""
-    from template_runner import protocol
-    from template_runner.worker import _encode_result
+    from template_runner.core import protocol
+    from template_runner.runtime.worker import _encode_result
 
     monkeypatch.setattr(protocol, "MAX_FRAME_SIZE", 512)
     oversized = {"conf": "x" * 1024}
@@ -1015,7 +1016,7 @@ def test_prepare_sub_isolates_oversized_location_exceeding_frame_limit(monkeypat
     assert json.loads(packed_second) == {"result": [None, valid]}
 
     # Для prepare_sub не должен строиться полный промежуточный буфер всего списка сразу — только поэлементно.
-    from template_runner import worker
+    from template_runner.runtime import worker
 
     orig_encode = worker.encode
     max_batch_encoded = 0
@@ -1037,3 +1038,119 @@ def test_prepare_sub_isolates_oversized_location_exceeding_frame_limit(monkeypat
     with pytest.raises(TemplateError) as exc_info:
         _encode_result("transform", True, [oversized, valid])
     assert exc_info.value.code == "frame_too_large"
+
+
+def test_library_policy_loads_yaml_and_caches_with_lru():
+    """Политика библиотек читается из YAML, кэшируется через lru_cache и валидирует имена ролей."""
+    from template_runner import clear_library_policy_cache, load_library_policy
+
+    clear_library_policy_cache()
+    first = load_library_policy()
+    second = load_library_policy()
+    assert first is second
+    assert {"json", "orjson", "flatten_json", "jmespath"} <= first.base
+    assert "urllib" in first.role_extra("sub")
+    assert "grpc" in first.role_extra("node")
+    assert "time" in first.role_extra("admin")
+    assert first.role_allowed("sub") == first.base | first.role_extra("sub")
+
+    with pytest.raises(ValueError, match="Неизвестная роль"):
+        first.role_extra("nonexistent_role")
+
+
+@pytest.mark.asyncio
+async def test_template_server_fails_fast_with_clear_diff_on_missing_packages(tmp_path):
+    """Старт исполнителя падает с чётким диффом, если пакеты из YAML/--allow отсутствуют в Python-окружении."""
+    import sys
+
+    from template_runner import MissingPolicyPackagesError
+
+    # 1. Прямая инициализация TemplateServer с несуществующими пакетами -> MissingPolicyPackagesError с диффом.
+    with pytest.raises(MissingPolicyPackagesError) as exc_info:
+        TemplateServer(
+            workers=1,
+            queue_limit=2,
+            permitted=frozenset({"decimal", "reinar_missing_pkg_b", "reinar_missing_pkg_a"}),
+            max_deadline=3,
+        )
+    assert exc_info.value.missing == ("reinar_missing_pkg_a", "reinar_missing_pkg_b")
+    message = str(exc_info.value)
+    assert "  - reinar_missing_pkg_a" in message
+    assert "  - reinar_missing_pkg_b" in message
+    assert "  - decimal" not in message
+    assert "  - json" not in message
+
+    # 2. CLI-старт с YAML, где указаны отсутствующие пакеты -> код 1, сокет не создаётся, в stderr — чёткий дифф.
+    bad_policy = tmp_path / "bad_policy.yaml"
+    bad_policy.write_text(
+        "base:\n  - json\n  - orjson\nroles:\n  broken:\n    - decimal\n    - ghost_lib_one\n    - ghost_lib_two\n",
+        encoding="utf-8",
+    )
+    bad_sock = tmp_path / "bad.sock"
+    bad_proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "template_runner.server",
+        "--socket",
+        str(bad_sock),
+        "--policy",
+        str(bad_policy),
+        "--role",
+        "broken",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, stderr_bytes = await asyncio.wait_for(bad_proc.communicate(), timeout=10)
+    stderr_text = stderr_bytes.decode("utf-8")
+    assert bad_proc.returncode == 1
+    assert not bad_sock.exists()
+    assert "  - ghost_lib_one" in stderr_text
+    assert "  - ghost_lib_two" in stderr_text
+    assert "  - decimal" not in stderr_text
+    assert "role=broken" in stderr_text
+
+    # 3. CLI-старт с валидным YAML и --role поднимает сокет и отдаёт политику base | role + --allow.
+    good_policy = tmp_path / "good_policy.yaml"
+    good_policy.write_text(
+        "base:\n  - json\n  - orjson\nroles:\n  custom:\n    - decimal\n",
+        encoding="utf-8",
+    )
+    good_sock = tmp_path / "good.sock"
+    server_proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-m",
+        "template_runner.server",
+        "--socket",
+        str(good_sock),
+        "--policy",
+        str(good_policy),
+        "--role",
+        "custom",
+        "--allow",
+        "fractions",
+        "--workers",
+        "1",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    client = TemplateClient(good_sock)
+    try:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5.0
+        while loop.time() < deadline:
+            if good_sock.is_socket():
+                break
+            assert server_proc.returncode is None
+            await asyncio.sleep(0.05)
+        assert good_sock.is_socket()
+        allowed = await client.allowed_packages(deadline_seconds=2)
+        assert set(allowed) == {"json", "orjson", "decimal", "fractions"}
+    finally:
+        await client.aclose()
+        if server_proc.returncode is None:
+            server_proc.terminate()
+            try:
+                await asyncio.wait_for(server_proc.wait(), timeout=5)
+            except TimeoutError:
+                server_proc.kill()
+                await server_proc.wait()

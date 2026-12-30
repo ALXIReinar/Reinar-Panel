@@ -12,11 +12,13 @@ class DummyAuth:
         self.made_session_args = None
         self.actual_rt = None
 
-    async def make_session(self, session_id, sub, iat, exp, ua, ip, hashed_rT):
-        self.made_session_args = (session_id, sub, iat, exp, ua, ip, hashed_rT)
+    async def make_session(self, session_id, sub, iat, exp, ua, ip, hashed_rT, device_id=None, device_label=None):
+        self.made_session_args = (session_id, sub, iat, exp, ua, ip, hashed_rT, device_id, device_label)
         self.sessions[session_id] = hashed_rT
 
-    async def check_exist_session(self, admin_id, user_agent):
+    async def check_exist_session(self, admin_id, device_id):
+        if not device_id:
+            return None
         for s_id in self.sessions:
             return {"session_id": s_id}
         return None
@@ -31,9 +33,7 @@ class DummyDb:
 
 
 @pytest.fixture
-def jwt_mod(monkeypatch):
-    # avoid argon2 backend requirements in tests
-    monkeypatch.setattr(jwt_factory.encryption, "hash", lambda x: f"hashed:{x}")
+def jwt_mod():
     return jwt_factory
 
 
@@ -70,9 +70,10 @@ async def test_issue_token_refresh(jwt_mod):
     auth = DummyAuth()
     db = DummyDb(auth)
     payload = {"sub": "1"}
-    client = type("C", (), {"user_agent": "ua", "ip": "127.0.0.1"})
-    hashed_rt = await jwt_mod.issue_token(payload, "refresh_token", db=db, session_id="sess1", client=client)
-    assert isinstance(hashed_rt, str) and hashed_rt.startswith("hashed:")
+    client = type("C", (), {"user_agent": "ua", "ip": "127.0.0.1", "device_id": None, "device_label": None})
+    raw_rt = await jwt_mod.issue_token(payload, "refresh_token", db=db, session_id="sess1", client=client)
+    assert isinstance(raw_rt, str) and raw_rt != auth.sessions["sess1"]
+    assert auth.sessions["sess1"] == jwt_mod.hash_refresh_token(raw_rt)
     assert auth.made_session_args[0] == "sess1"
 
 
@@ -88,18 +89,21 @@ async def test_issue_aT_rT_existing_session(jwt_mod):
     auth = DummyAuth()
     auth.sessions["sess-existing"] = "stub-hash"
     db = DummyDb(auth)
-    token_schema = type("TS", (), {"id": 1, "user_agent": "ua", "ip": "127.0.0.1"})
+    token_schema = type(
+        "TS", (), {"id": 1, "user_agent": "ua", "ip": "127.0.0.1", "device_id": "dev-1", "device_label": None}
+    )
     aT, rT = await jwt_mod.issue_aT_rT(db, token_schema)
     decoded = jwt.decode(aT, jwt_mod.env.JWTs.public_key, algorithms=[jwt_mod.env.JWTs.algorithm], leeway=10)
     assert decoded["sub"] == "1"
     assert decoded["s_id"]
-    assert isinstance(rT, str) and rT.startswith("hashed:")
+    assert isinstance(rT, str) and rT != auth.sessions["sess-existing"]
+    assert auth.sessions["sess-existing"] == jwt_mod.hash_refresh_token(rT)
 
 
 @pytest.mark.asyncio
 async def test_reissue_aT_success(jwt_mod):
     auth = DummyAuth()
-    auth.actual_rt = {"refresh_token": "stored"}
+    auth.actual_rt = {"refresh_token": jwt_mod.hash_refresh_token("stored")}
     db = DummyDb(auth)
     access = {"sub": "1", "s_id": "sess3", "role": "methodist"}
     new_at = await jwt_mod.reissue_aT(access, "stored", db)

@@ -39,8 +39,8 @@ async def user_with_subs(db_pool, sub_plan_seed, virtual_node_seed):
         # Создаём pay_order
         order_id = await conn.fetchval(
             """
-            INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
-            VALUES ($1, 2, NOW(), false, false, 500)
+            INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost)
+            VALUES (1, 1, $1, 2, NOW(), false, false, 500)
             RETURNING id
             """,
             user_id,
@@ -184,6 +184,40 @@ class TestUpdateUserSubs:
         async with db_pool.acquire() as conn:
             subs_count = await conn.fetchval("SELECT COUNT(*) FROM user_subs WHERE user_id = $1", user_id)
             assert subs_count == 2  # Было 1, стало 2
+
+        card = await client.get(f"/api/v1/private/users/{user_id}")
+        assert card.status_code == 200
+        subs = {s["user_sub_id"]: s for s in card.json()["subscriptions"]}
+        assert len(subs) == 2
+        manual = subs[data["added_subs_ids"][0]["user_sub_id"]]
+        assert manual["order_id"] is None
+        assert manual["sub_bought_at"] is None
+        paid = subs[user_with_subs["user_sub_id"]]
+        assert paid["order_id"] == user_with_subs["order_id"]
+        assert paid["sub_bought_at"] is not None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "changes, expected",
+        [
+            ({}, 500),
+            ({"traffic_limit_mb": 0}, 500),
+            ({"traffic_limit_mb": 700}, 700),
+            ({"traffic_limit_mb": None}, None),
+        ],
+    )
+    async def test_update_total_limit(self, client, user_with_subs, db_pool, changes, expected):
+        user_id = user_with_subs["user_id"]
+        sub_id = user_with_subs["user_sub_id"]
+        await db_pool.execute("UPDATE user_subs SET used_mb_limit = 500 WHERE id = $1", sub_id)
+        response = await client.put(
+            f"/api/v1/private/users/subs/{user_id}",
+            json={"user_subs_to_update": [{"user_sub_id": sub_id, "infinite_expire": True, **changes}]},
+        )
+        assert response.status_code == 200
+        assert await db_pool.fetchval("SELECT used_mb_limit FROM user_subs WHERE id = $1", sub_id) == expected
+        card = await client.get(f"/api/v1/private/users/{user_id}")
+        assert card.json()["subscriptions"][0]["traffic_limit_mb"] == expected
 
     @pytest.mark.asyncio
     async def test_add_subscription_without_flags_uses_defaults(self, client, user_with_subs, mock_arq, db_pool):
@@ -334,7 +368,7 @@ class TestUpdateUserSubs:
         # Создаём вторую подписку для update
         async with db_pool.acquire() as conn:
             order_id_2 = await conn.fetchval(
-                "INSERT INTO pay_orders (user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES ($1, 2, NOW(), false, false, 0) RETURNING id",
+                "INSERT INTO pay_orders (sub_plan_id, offer_id, user_id, status, timestamp, infinite_expire, infinite_traffic, cost) VALUES (1, 1, $1, 2, NOW(), false, false, 0) RETURNING id",
                 user_id,
             )
             user_sub_id_2 = await conn.fetchval(
@@ -397,3 +431,58 @@ class TestUpdateUserSubs:
             )
             # Должна быть хотя бы одна активная (первая) + новая
             assert active_subs >= 1
+
+    @pytest.mark.asyncio
+    async def test_add_archived_plan_rejected_and_existing_sub_works(self, client, user_with_subs, mock_arq, db_pool):
+        """Архивный план нельзя назначить вручную; существующая подписка на нём продолжает обновляться."""
+        user_id = user_with_subs["user_id"]
+        user_sub_id = user_with_subs["user_sub_id"]
+        plan_id_1 = user_with_subs["plan_id"]
+        plan_id_2 = user_with_subs["plan_id_2"]
+
+        # Архивируем оба плана: на plan_id_1 уже есть подписка, на plan_id_2 пытаемся добавить новую
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE sub_plans SET is_deleted = true WHERE id = ANY($1::int[])", [plan_id_1, plan_id_2]
+            )
+
+        # Попытка добавить подписку на архивный план отклоняется
+        response = await client.put(
+            f"/api/v1/private/users/subs/{user_id}",
+            json={
+                "user_subs_to_add": [
+                    {
+                        "b64_id": "archived_plan_token",
+                        "uuid": "eeeeeeee-ffff-0000-1111-222222222222",
+                        "sub_plan_id": plan_id_2,
+                        "expire_date": "2026-12-31T23:59:59Z",
+                        "infinite_traffic": False,
+                        "infinite_expire": False,
+                    }
+                ]
+            },
+        )
+        assert response.status_code in (404, 409)
+        async with db_pool.acquire() as conn:
+            assert (
+                await conn.fetchval(
+                    "SELECT COUNT(*) FROM user_subs WHERE user_id = $1 AND sub_plan_id = $2", user_id, plan_id_2
+                )
+                == 0
+            )
+            assert await conn.fetchval("SELECT COUNT(*) FROM sub_nodes_outbox") == 0
+
+        # Существующая подписка на архивном plan_id_1 продолжает обновляться
+        upd_response = await client.put(
+            f"/api/v1/private/users/subs/{user_id}",
+            json={
+                "user_subs_to_update": [
+                    {
+                        "user_sub_id": user_sub_id,
+                        "expire_date": "2027-01-01T00:00:00Z",
+                    }
+                ]
+            },
+        )
+        assert upd_response.status_code == 200
+        assert upd_response.json()["updated_subs_ids"] == [user_sub_id]

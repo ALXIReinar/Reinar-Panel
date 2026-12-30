@@ -11,6 +11,20 @@ from web.utils.anything import RecordDict
 def test_record_responses_describe_objects_and_lists(test_app):
     """В OpenAPI не должны исчезнуть данные или перепутаться запись и массив."""
     spec = test_app.openapi()
+    schemas = spec["components"]["schemas"]
+
+    def resolve(schema):
+        return schemas[schema["$ref"].split("/")[-1]] if "$ref" in schema else schema
+
+    for path, methods in spec["paths"].items():
+        if path.startswith(("/api/v1/private/", "/api/v1/public/")):
+            for method, operation in methods.items():
+                for status, response in operation["responses"].items():
+                    if status.startswith("2"):
+                        assert resolve(response["content"]["application/json"]["schema"]).get("properties"), (
+                            method,
+                            path,
+                        )
     endpoints = {
         ("post", "admins/seances"): {"seances": "array"},
         ("get", "admins/profile"): {"admin_info": "object"},
@@ -33,9 +47,11 @@ def test_record_responses_describe_objects_and_lists(test_app):
         assert "$ref" in schema, path
         fields = spec["components"]["schemas"][schema["$ref"].split("/")[-1]]["properties"]
         for name, kind in expected.items():
-            assert fields[name]["type"] == kind, path
+            field = resolve(fields[name])
+            assert field["type"] == kind, path
             if kind == "array":
-                assert fields[name]["items"]["type"] == "object", path
+                field = resolve(field["items"])
+            assert field.get("properties"), path
 
 
 @pytest.mark.asyncio

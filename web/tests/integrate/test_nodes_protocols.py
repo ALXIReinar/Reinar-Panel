@@ -3,11 +3,17 @@
 Тестируют CRUD операции с виртуальными нодами (протоколы на физических серверах)
 """
 
+import httpx
 import pytest
 
 from template_runner.client import TemplateClient
 from template_runner.server import TemplateServer
 from web.tests.conftest import FakeAiohttpSession
+
+
+@pytest.fixture
+def client_peer():
+    return '10.0.0.100'
 
 
 @pytest.fixture
@@ -28,6 +34,175 @@ async def yaml_template_runner(client, tmp_path):
         await runner.aclose()
         if listener is not None:
             await listener.wait_closed()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('peer', ['10.0.0.101', '10.0.0.199'])
+async def test_foreign_agent_denied(client, virtual_node_seed, db_pool, peer, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    seed = virtual_node_seed
+    render = AsyncMock(return_value='changed')
+    monkeypatch.setattr('web.api.nodes.nodes_protocols.generate_config_link_from_raw_content', render)
+    vnode = seed['vnode_id_2']
+    await db_pool.execute("UPDATE nodes_protocols SET config_link='original' WHERE id=$1", vnode)
+    transport = httpx.ASGITransport(app=client.app, client=(peer, 5555))
+    base = '/api/v1/server/nodes/'
+    async with httpx.AsyncClient(transport=transport, base_url='http://test') as agent:
+        startup = await agent.post(base + 'Test Physical Node 1/startup', json={'node_proto_ids': []})
+        register = await agent.post(
+            base + 'protocols/register',
+            json={
+                'node_id': seed['node_id_1'],
+                'proto_id': seed['tmp_id'],
+                'title': 'Unknown Agent',
+                'proto_port': 8445,
+            },
+        )
+        confirm = await agent.post(
+            base + 'protocols/confirm',
+            json={'node_proto_id': vnode, 'status': 2, 'title': 'Changed', 'config_content': '{}'},
+        )
+        assert [r.status_code for r in (startup, register, confirm)] == [404, 404, 404]
+        render.assert_not_awaited()
+        assert not client.app.state.cmd_center_aiohttp.calls
+        row = await db_pool.fetchrow('SELECT reg_status, config_link FROM nodes_protocols WHERE id=$1', vnode)
+        assert tuple(row) == (1, 'original')
+        assert not await db_pool.fetchval("SELECT id FROM nodes_protocols WHERE title='Unknown Agent'")
+
+
+@pytest.mark.asyncio
+async def test_owner_changes_while_confirm_waits(client, virtual_node_seed, db_pool):
+    import asyncio
+
+    seed = virtual_node_seed
+    vnode = seed['vnode_id_2']
+    async with db_pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute('UPDATE nodes_protocols SET node_id=$2 WHERE id=$1', vnode, seed['node_id_2'])
+            confirm = asyncio.create_task(
+                client.post(
+                    '/api/v1/server/nodes/protocols/confirm',
+                    json={'node_proto_id': vnode, 'status': 2, 'config_content': '{}'},
+                )
+            )
+            for _ in range(300):
+                if await conn.fetchval(
+                    'SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))'
+                ):
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail('Запрос не дождался блокировки строки')
+        assert (await confirm).status_code == 404
+        assert await conn.fetchval('SELECT reg_status FROM nodes_protocols WHERE id=$1', vnode) == 1
+        assert not client.app.state.cmd_center_aiohttp.calls
+
+
+@pytest.mark.asyncio
+async def test_second_agent_owns_only_its_config(client, virtual_node_seed, db_pool):
+    seed = virtual_node_seed
+    transport = httpx.ASGITransport(app=client.app, client=('10.0.0.101', 5555))
+    base = '/api/v1/server/nodes/'
+    await db_pool.execute('UPDATE nodes SET is_active=true WHERE id=$1', seed['node_id_2'])
+    async with httpx.AsyncClient(transport=transport, base_url='http://test') as agent:
+        response = await agent.post(
+            base + 'protocols/register',
+            json={
+                'node_id': seed['node_id_2'],
+                'proto_id': seed['tmp_id'],
+                'title': 'Second Agent',
+                'proto_port': 9443,
+                'config_path': '/tmp/second.json',
+            },
+        )
+        assert response.status_code == 200
+        own = response.json()['node_proto_id']
+        foreign = seed['vnode_id_1']
+        assert (
+            await agent.post(base + 'protocols/confirm', json={'node_proto_id': own, 'status': 2})
+        ).status_code == 200
+        response = await agent.post(base + 'Test Physical Node 2/startup', json={'node_proto_ids': [own, foreign]})
+        assert [n['node_proto_id'] for n in response.json()['nodes']] == [own]
+        assert response.json()['missing'] == [foreign]
+
+
+class TestGlobalNodeProtocols:
+    url = "/api/v1/private/nodes/protocols/all"
+
+    @pytest.mark.asyncio
+    async def test_agent_rejects_template_without_disclosing_config(self, client, virtual_node_seed, db_pool):
+        await db_pool.execute(
+            "UPDATE proto_templates SET url_tmp='scheme://{{ 1+2 }}' WHERE id=$1", virtual_node_seed['tmp_id']
+        )
+        client.app.state.cmd_center_aiohttp = FakeAiohttpSession({'message': 'секрет конфига'}, status=422)
+        await db_pool.execute(
+            "UPDATE nodes_protocols SET config_link='before' WHERE id=$1", virtual_node_seed['vnode_id_1']
+        )
+        result = await client.put(
+            '/api/v1/private/cmd_center/config_file/write',
+            json={'node_proto_id': virtual_node_seed['vnode_id_1'], 'file_content': '{}'},
+        )
+        assert result.status_code == 422
+        assert len(client.app.state.cmd_center_aiohttp.calls) == 1
+        assert 'секрет' not in result.text
+        assert 'шаблон' in result.text
+        assert (
+            await db_pool.fetchval(
+                'SELECT config_link FROM nodes_protocols WHERE id=$1', virtual_node_seed['vnode_id_1']
+            )
+            == 'before'
+        )
+
+    @pytest.mark.asyncio
+    async def test_global_list_without_config_secrets(self, client, db_pool, virtual_node_seed):
+        seed = virtual_node_seed
+        await db_pool.execute("UPDATE nodes_protocols SET config_link = 'secret' WHERE id = $1", seed["vnode_id_1"])
+        response = await client.get(self.url)
+        assert response.status_code == 200
+        rows = response.json()["protocols"]
+        assert [row["node_proto_id"] for row in rows] == [seed["vnode_id_1"], seed["vnode_id_2"], seed["vnode_id_3"]]
+        assert rows[0] == {
+            "node_proto_id": seed["vnode_id_1"],
+            "node_id": seed["node_id_1"],
+            "node_title": "Test Physical Node 1",
+            "node_ip": "192.168.1.100",
+            "node_private_ip": "10.0.0.100",
+            "api_port": 8100,
+            "node_is_active": True,
+            "country_code": None,
+            "tmp_id": seed["tmp_id"],
+            "template_title": "test-TestProtocol-1",
+            "core_id": 1,
+            "core_title": "Xray",
+            "title": "VNode1 With Ports",
+            "proto_port": 8443,
+            "metrics_port": 9090,
+            "reg_status": 2,
+            "user_visible": True,
+            "is_verified": False,
+            "verified_at": None,
+            "has_config_link": True,
+        }
+        assert rows[1]["has_config_link"] is False
+        assert rows[1]["proto_port"] is None
+        assert rows[2]["node_is_active"] is False
+
+    @pytest.mark.asyncio
+    async def test_filters(self, client, virtual_node_seed, proto_template_seed):
+        seed = virtual_node_seed
+        first, second, third = seed["vnode_id_1"], seed["vnode_id_2"], seed["vnode_id_3"]
+        for params, expected in [
+            ({"node_id": seed["node_id_1"]}, [first, second]),
+            ({"tmp_id": proto_template_seed["tmp_id_2"]}, []),
+            ({"reg_status": 1}, [second]),
+            ({"user_visible": False}, [second, third]),
+            ({"is_active": False}, [third]),
+            ({"is_active": True, "user_visible": False, "tmp_id": seed["tmp_id"]}, [second]),
+        ]:
+            response = await client.get(self.url, params=params)
+            assert response.status_code == 200
+            assert [row["node_proto_id"] for row in response.json()["protocols"]] == expected, params
 
 
 class TestGetNodeProtocols:
@@ -58,6 +233,7 @@ class TestGetNodeProtocols:
 
         # Проверяем структуру данных
         protocol = data["protocols"][0]
+        assert {"reg_status", "template_title", "config_link", "config_path"} <= protocol.keys()
         assert "node_proto_id" in protocol
         assert "tmp_id" in protocol
         assert "title" in protocol
@@ -96,11 +272,46 @@ class TestGetVirtualNodeById:
         data = response.json()
         assert "node_protocol" in data
         vnode = data["node_protocol"]
+        assert {
+            "tmp_id",
+            "template_title",
+            "reg_status",
+            "metrics_command",
+            "service_name",
+            "updated_at",
+        } <= vnode.keys()
+        assert vnode["node_proto_id"] == vnode_id
         assert vnode["title"] == "VNode1 With Ports"
         assert vnode["sub_node_address"] == "vnode1.example.com"
         assert vnode["metrics_port"] == 9090
         assert vnode["proto_port"] == 8443
         assert vnode["config_path"] == "/etc/test-proto/config1.json"
+
+    @pytest.mark.asyncio
+    async def test_invalid_numeric_metrics_command(self, client, virtual_node_seed):
+        url = f"/api/v1/private/nodes/protocols/{virtual_node_seed['vnode_id_1']}"
+        transport = httpx.ASGITransport(app=client.app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            assert (await http.put(url, json={"metrics_command": 1.0})).status_code == 422
+
+    @pytest.mark.asyncio
+    async def test_vnode_metrics_command(self, client, virtual_node_seed):
+        url = f"/api/v1/private/nodes/protocols/{virtual_node_seed['vnode_id_1']}"
+        for value, expected in [("metrics", "metrics"), (0, "metrics"), (None, None)]:
+            assert (await client.put(url, json={"metrics_command": value})).status_code == 200
+            assert (await client.get(url)).json()["node_protocol"].get("metrics_command") == expected
+
+    @pytest.mark.asyncio
+    async def test_vnode_without_template(self, client, db_pool, virtual_node_seed):
+        vnode_id = virtual_node_seed["vnode_id_1"]
+        await db_pool.execute("UPDATE nodes_protocols SET tmp_id = NULL WHERE id = $1", vnode_id)
+        detail = await client.get(f"/api/v1/private/nodes/protocols/{vnode_id}")
+        assert detail.status_code == 200
+        assert detail.json()["node_protocol"]["template_title"] is None
+        node_id = virtual_node_seed["node_id_1"]
+        response = await client.get(f"/api/v1/private/nodes/{node_id}/vnodes?limit=10")
+        vnode = next(item for item in response.json()["protocols"] if item["node_proto_id"] == vnode_id)
+        assert vnode["tmp_id"] is None
 
     @pytest.mark.asyncio
     async def test_get_vnode_not_found(self, client, db_seed):
@@ -405,7 +616,7 @@ class TestRegisterVirtualNode:
     ):
         """Регистрация с кастомными командами метрик и перезагрузки"""
         tmp_id = proto_template_seed["tmp_id"]
-        node_id = physical_node_seed["node_id_2"]
+        node_id = physical_node_seed["node_id_1"]
 
         response = await client.post(
             "/api/v1/server/nodes/protocols/register",
@@ -907,6 +1118,22 @@ class TestConfirmReinitPush:
 
     CONFIRM_URL = "/api/v1/server/nodes/protocols/confirm"
     REINIT_PATH = "/api/v1/server/node/reinit"
+
+    async def test_rejected_expression_preserves_link(self, client, virtual_node_seed, db_pool):
+        seed = virtual_node_seed
+        vnode = seed['vnode_id_2']
+        await db_pool.execute("UPDATE nodes_protocols SET config_link='old' WHERE id=$1", vnode)
+        await db_pool.execute(
+            "UPDATE proto_templates SET url_tmp='scheme://{{ 3 + 4 }}', config2json_script=NULL WHERE id=$1",
+            seed['tmp_id'],
+        )
+        response = await client.post(
+            self.CONFIRM_URL, json={'node_proto_id': vnode, 'status': 2, 'config_content': '{}'}
+        )
+        assert response.status_code == 422
+        row = await db_pool.fetchrow('SELECT reg_status, config_link FROM nodes_protocols WHERE id=$1', vnode)
+        assert tuple(row) == (1, 'old')
+        assert not client.app.state.cmd_center_aiohttp.calls
 
     async def test_invalid_hysteria_config_keeps_registration_pending(
         self, client, physical_node_seed, db_pool, yaml_template_runner
