@@ -9,8 +9,16 @@ import '@/i18n';
 import '@/styles/globals.css';
 
 import { App } from '@/App';
+import { tryReloadForChunkError } from '@/utils/chunkRecovery';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+
+// При выкладке нового SPA-бандла перехватываем устаревший чанк Vite и один раз перезагружаем вкладку
+window.addEventListener('vite:preloadError', (event) => {
+  if (tryReloadForChunkError()) {
+    event.preventDefault();
+  }
+});
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {

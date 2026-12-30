@@ -36,6 +36,7 @@ export function NodeFormFields({ register, control, errors, disabled }: NodeForm
             disabled={disabled}
             {...register('title')}
           />
+          <p className="text-xs text-muted">{t('nodes.form.titleHint')}</p>
           {errors.title ? (
             <p className="text-xs text-status-error">{errors.title.message}</p>
           ) : null}

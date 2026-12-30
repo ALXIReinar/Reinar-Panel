@@ -68,6 +68,9 @@ class OutboxEvent(DatabaseRow):
     node_proto_id: int
     operation: int
     is_retried: bool | None
+    retry_count: int = 0
+    next_retry_at: datetime | None = None
+    last_error: str | None = None
     created_at: datetime | None
 
 

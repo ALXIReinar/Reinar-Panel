@@ -1,8 +1,25 @@
-"""Тесты очистки устаревших templates_users_extractors в seed_data.py."""
+"""Тесты очистки устаревших templates_users_extractors в seed_data.py и корректности cli_cmds."""
+
+import json
+from pathlib import Path
 
 import pytest
 
 from web.db.seed_data import insert_proto_templates
+
+
+def test_seed_data_amneziawg_cli_cmds_do_not_duplicate_awg_quick_prefix():
+    """Ловит дубль awg-quick@{service_name}: conf-install.sh уже регистрирует service_name='awg-quick@<iface>.service'."""
+    seed_path = Path(__file__).resolve().parents[2] / 'db' / 'seed_data.json'
+    data = json.loads(seed_path.read_text(encoding='utf-8'))
+    bad = []
+    for tpl in data.get('proto_templates', []):
+        cmds = (tpl.get('cli_cmds') or {}).get('commands') or []
+        for item in cmds:
+            cmd = item.get('command', '') if isinstance(item, dict) else str(item)
+            if 'awg-quick@{service_name}' in cmd:
+                bad.append((tpl['title'], cmd))
+    assert bad == []
 
 
 @pytest.mark.asyncio

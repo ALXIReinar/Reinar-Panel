@@ -16,7 +16,9 @@ class DummyAuth:
         self.made_session_args = (session_id, sub, iat, exp, ua, ip, hashed_rT, device_id, device_label)
         self.sessions[session_id] = hashed_rT
 
-    async def check_exist_session(self, admin_id, user_agent, device_id=None):
+    async def check_exist_session(self, admin_id, device_id):
+        if not device_id:
+            return None
         for s_id in self.sessions:
             return {"session_id": s_id}
         return None
@@ -88,7 +90,7 @@ async def test_issue_aT_rT_existing_session(jwt_mod):
     auth.sessions["sess-existing"] = "stub-hash"
     db = DummyDb(auth)
     token_schema = type(
-        "TS", (), {"id": 1, "user_agent": "ua", "ip": "127.0.0.1", "device_id": None, "device_label": None}
+        "TS", (), {"id": 1, "user_agent": "ua", "ip": "127.0.0.1", "device_id": "dev-1", "device_label": None}
     )
     aT, rT = await jwt_mod.issue_aT_rT(db, token_schema)
     decoded = jwt.decode(aT, jwt_mod.env.JWTs.public_key, algorithms=[jwt_mod.env.JWTs.algorithm], leeway=10)

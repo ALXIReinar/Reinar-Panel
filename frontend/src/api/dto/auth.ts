@@ -12,6 +12,7 @@ const adminInfoSchema = z
 export const adminProfileResponseSchema = z
   .object({
     admin_info: adminInfoSchema,
+    sub_domain: z.string().nullable().optional(),
   })
   .passthrough();
 
@@ -41,5 +42,7 @@ export const authStatusResponseSchema = z
   })
   .passthrough();
 
-export type AdminInfo = z.infer<typeof adminInfoSchema>;
+export type AdminInfo = z.infer<typeof adminInfoSchema> & {
+  sub_domain?: string | null;
+};
 export type AdminSeance = z.infer<typeof adminSeanceSchema>;

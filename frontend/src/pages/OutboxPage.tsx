@@ -14,6 +14,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { formatDateTime, formatRelativeTime } from '@/utils/format';
 import {
   ArrowDownWideNarrow,
@@ -271,6 +272,8 @@ export default function OutboxPage() {
                   <th className="h-10 px-4">{t('outbox.columns.subscription')}</th>
                   <th className="h-10 px-4">{t('outbox.columns.instance')}</th>
                   <th className="h-10 px-4">{t('outbox.columns.state')}</th>
+                  <th className="h-10 px-4">{t('outbox.columns.retries')}</th>
+                  <th className="h-10 px-4">{t('outbox.columns.lastError')}</th>
                   <th className="h-10 px-4">{t('outbox.columns.createdAt')}</th>
                 </tr>
               </thead>
@@ -327,6 +330,32 @@ export default function OutboxPage() {
                             ? t('outbox.filters.retried')
                             : t('outbox.filters.pending')}
                         </Badge>
+                      </td>
+                      <td className="px-4 py-3 text-sm tabular-nums">
+                        <div className="font-mono text-primary">{ev.retry_count ?? 0}</div>
+                        {ev.next_retry_at ? (
+                          <div className="text-xs text-muted">
+                            {t('outbox.nextRetry', {
+                              time: formatRelativeTime(ev.next_retry_at),
+                            })}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="max-w-[260px] px-4 py-3 text-xs">
+                        {ev.last_error ? (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <div className="truncate font-mono text-status-error">
+                                {ev.last_error}
+                              </div>
+                            </TooltipTrigger>
+                            <TooltipContent className="max-w-md break-all font-mono text-xs">
+                              {ev.last_error}
+                            </TooltipContent>
+                          </Tooltip>
+                        ) : (
+                          <span className="text-muted">—</span>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-sm text-secondary tabular-nums">
                         <div>{formatRelativeTime(ev.created_at)}</div>

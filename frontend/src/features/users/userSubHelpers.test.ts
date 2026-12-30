@@ -1,6 +1,7 @@
 import type { UserSubscription } from '@/api/users';
 import {
   buildChangePlanPayload,
+  buildSubscriptionUrl,
   buildUserMetaDiff,
   buildUserSubUpdateItem,
   generateSubscriptionB64Id,
@@ -132,6 +133,25 @@ describe('userSubHelpers', () => {
       expect(cleared.item).toEqual({ user_sub_id: 10, note: null });
     }
   });
+
+  // Ловит "мёртвую" подписку: infinite_traffic=false при обоих пустых лимитах в sub_sql.py считается traffic_limited
+  it('rejects saving non-infinite subscription when both traffic limits are null', () => {
+    const broken = buildUserSubUpdateItem(sampleSub, {
+      b64Id: sampleSub.b64_id,
+      orderId: '42',
+      orderIdCleared: false,
+      trafficUsedMb: '500',
+      trafficUsedDayMb: '50',
+      trafficLimitMb: '',
+      trafficLimitCleared: true,
+      trafficLimitDayMb: '',
+      trafficLimitDayCleared: true,
+      infiniteTraffic: false,
+      expireDate: toDatetimeLocalValue(sampleSub.expire_date),
+      infiniteExpire: false,
+    });
+    expect(broken.ok).toBe(false);
+  });
 });
 
 describe('parseFocusedSubId', () => {
@@ -142,5 +162,17 @@ describe('parseFocusedSubId', () => {
     expect(parseFocusedSubId('-5')).toBeNull();
     expect(parseFocusedSubId('abc')).toBeNull();
     expect(parseFocusedSubId(null)).toBeNull();
+  });
+});
+
+describe('buildSubscriptionUrl', () => {
+  // Ловит подстановку admin-домена вместо runtime sub_domain из профиля и дубль слеша
+  it('предпочитает runtime subDomain из профиля и нормализует завершающий слеш', () => {
+    expect(buildSubscriptionUrl('abc123', 'https://subscription.example.com/')).toBe(
+      'https://subscription.example.com/sub/abc123',
+    );
+    expect(buildSubscriptionUrl('abc123', '  https://sub.example.com  ')).toBe(
+      'https://sub.example.com/sub/abc123',
+    );
   });
 });

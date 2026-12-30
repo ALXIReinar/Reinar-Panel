@@ -30,9 +30,11 @@ export function generateSubscriptionB64Id(byteLength = 27): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export function buildSubscriptionUrl(b64Id: string): string {
+export function buildSubscriptionUrl(b64Id: string, subDomain?: string | null): string {
+  const runtimeDomain = subDomain?.trim().replace(/\/+$/, '');
   const configured = import.meta.env.VITE_SUB_DOMAIN?.trim().replace(/\/+$/, '');
-  const origin = configured || (typeof window !== 'undefined' ? window.location.origin : '');
+  const origin =
+    runtimeDomain || configured || (typeof window !== 'undefined' ? window.location.origin : '');
   return `${origin}/sub/${b64Id}`;
 }
 
@@ -177,6 +179,18 @@ export function buildUserSubUpdateItem(
 
   if (draft.infiniteTraffic !== initial.infinite_traffic) {
     item.infinite_traffic = draft.infiniteTraffic;
+  }
+  const effectiveTotalLimit =
+    'traffic_limit_mb' in item ? (item.traffic_limit_mb ?? null) : initial.traffic_limit_mb;
+  const effectiveDayLimit =
+    'traffic_limit_day_mb' in item
+      ? (item.traffic_limit_day_mb ?? null)
+      : initial.traffic_limit_day;
+  if (!draft.infiniteTraffic && effectiveTotalLimit === null && effectiveDayLimit === null) {
+    return {
+      ok: false,
+      error: 'Enable Unlimited traffic or specify a total/daily traffic limit.',
+    };
   }
   if (draft.infiniteExpire !== initial.infinite_expire) {
     item.infinite_expire = draft.infiniteExpire;

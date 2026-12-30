@@ -3905,23 +3905,23 @@
         "commands": [
           {
             "title": "Запустить",
-            "command": "systemctl start awg-quick@{service_name}"
+            "command": "systemctl start {service_name}"
           },
           {
             "title": "Остановить",
-            "command": "systemctl stop awg-quick@{service_name}"
+            "command": "systemctl stop {service_name}"
           },
           {
             "title": "Перезапустить",
-            "command": "systemctl restart awg-quick@{service_name}"
+            "command": "systemctl restart {service_name}"
           },
           {
             "title": "Проверить статус",
-            "command": "systemctl is-active awg-quick@{service_name}"
+            "command": "systemctl is-active {service_name}"
           },
           {
             "title": "Показать логи",
-            "command": "journalctl -u awg-quick@{service_name} -n 100 --no-pager"
+            "command": "journalctl -u {service_name} -n 100 --no-pager"
           },
           {
             "title": "Добавить клиента (Peer)",
@@ -3987,23 +3987,23 @@
         "commands": [
           {
             "title": "Запустить",
-            "command": "systemctl start awg-quick@{service_name}"
+            "command": "systemctl start {service_name}"
           },
           {
             "title": "Остановить",
-            "command": "systemctl stop awg-quick@{service_name}"
+            "command": "systemctl stop {service_name}"
           },
           {
             "title": "Перезапустить",
-            "command": "systemctl restart awg-quick@{service_name}"
+            "command": "systemctl restart {service_name}"
           },
           {
             "title": "Проверить статус",
-            "command": "systemctl is-active awg-quick@{service_name}"
+            "command": "systemctl is-active {service_name}"
           },
           {
             "title": "Показать логи",
-            "command": "journalctl -u awg-quick@{service_name} -n 100 --no-pager"
+            "command": "journalctl -u {service_name} -n 100 --no-pager"
           },
           {
             "title": "Добавить клиента (Peer)",
@@ -4071,23 +4071,23 @@
         "commands": [
           {
             "title": "Запустить",
-            "command": "systemctl start awg-quick@{service_name}"
+            "command": "systemctl start {service_name}"
           },
           {
             "title": "Остановить",
-            "command": "systemctl stop awg-quick@{service_name}"
+            "command": "systemctl stop {service_name}"
           },
           {
             "title": "Перезапустить",
-            "command": "systemctl restart awg-quick@{service_name}"
+            "command": "systemctl restart {service_name}"
           },
           {
             "title": "Проверить статус",
-            "command": "systemctl is-active awg-quick@{service_name}"
+            "command": "systemctl is-active {service_name}"
           },
           {
             "title": "Показать логи",
-            "command": "journalctl -u awg-quick@{service_name} -n 100 --no-pager"
+            "command": "journalctl -u {service_name} -n 100 --no-pager"
           },
           {
             "title": "Добавить клиента (Peer)",
@@ -4153,23 +4153,23 @@
         "commands": [
           {
             "title": "Запустить",
-            "command": "systemctl start awg-quick@{service_name}"
+            "command": "systemctl start {service_name}"
           },
           {
             "title": "Остановить",
-            "command": "systemctl stop awg-quick@{service_name}"
+            "command": "systemctl stop {service_name}"
           },
           {
             "title": "Перезапустить",
-            "command": "systemctl restart awg-quick@{service_name}"
+            "command": "systemctl restart {service_name}"
           },
           {
             "title": "Проверить статус",
-            "command": "systemctl is-active awg-quick@{service_name}"
+            "command": "systemctl is-active {service_name}"
           },
           {
             "title": "Показать логи",
-            "command": "journalctl -u awg-quick@{service_name} -n 100 --no-pager"
+            "command": "journalctl -u {service_name} -n 100 --no-pager"
           },
           {
             "title": "Добавить клиента (Peer)",
@@ -4236,23 +4236,23 @@
         "commands": [
           {
             "title": "Запустить",
-            "command": "systemctl start awg-quick@{service_name}"
+            "command": "systemctl start {service_name}"
           },
           {
             "title": "Остановить",
-            "command": "systemctl stop awg-quick@{service_name}"
+            "command": "systemctl stop {service_name}"
           },
           {
             "title": "Перезапустить",
-            "command": "systemctl restart awg-quick@{service_name}"
+            "command": "systemctl restart {service_name}"
           },
           {
             "title": "Проверить статус",
-            "command": "systemctl is-active awg-quick@{service_name}"
+            "command": "systemctl is-active {service_name}"
           },
           {
             "title": "Показать логи",
-            "command": "journalctl -u awg-quick@{service_name} -n 100 --no-pager"
+            "command": "journalctl -u {service_name} -n 100 --no-pager"
           },
           {
             "title": "Добавить клиента (Peer)",
@@ -4319,23 +4319,23 @@
         "commands": [
           {
             "title": "Запустить",
-            "command": "systemctl start awg-quick@{service_name}"
+            "command": "systemctl start {service_name}"
           },
           {
             "title": "Остановить",
-            "command": "systemctl stop awg-quick@{service_name}"
+            "command": "systemctl stop {service_name}"
           },
           {
             "title": "Перезапустить",
-            "command": "systemctl restart awg-quick@{service_name}"
+            "command": "systemctl restart {service_name}"
           },
           {
             "title": "Проверить статус",
-            "command": "systemctl is-active awg-quick@{service_name}"
+            "command": "systemctl is-active {service_name}"
           },
           {
             "title": "Показать логи",
-            "command": "journalctl -u awg-quick@{service_name} -n 100 --no-pager"
+            "command": "journalctl -u {service_name} -n 100 --no-pager"
           },
           {
             "title": "Добавить клиента (Peer)",
@@ -4400,23 +4400,23 @@
         "commands": [
           {
             "title": "Запустить",
-            "command": "systemctl start awg-quick@{service_name}"
+            "command": "systemctl start {service_name}"
           },
           {
             "title": "Остановить",
-            "command": "systemctl stop awg-quick@{service_name}"
+            "command": "systemctl stop {service_name}"
           },
           {
             "title": "Перезапустить",
-            "command": "systemctl restart awg-quick@{service_name}"
+            "command": "systemctl restart {service_name}"
           },
           {
             "title": "Проверить статус",
-            "command": "systemctl is-active awg-quick@{service_name}"
+            "command": "systemctl is-active {service_name}"
           },
           {
             "title": "Показать логи",
-            "command": "journalctl -u awg-quick@{service_name} -n 100 --no-pager"
+            "command": "journalctl -u {service_name} -n 100 --no-pager"
           },
           {
             "title": "Добавить клиента (Peer)",
@@ -4483,23 +4483,23 @@
         "commands": [
           {
             "title": "Запустить",
-            "command": "systemctl start awg-quick@{service_name}"
+            "command": "systemctl start {service_name}"
           },
           {
             "title": "Остановить",
-            "command": "systemctl stop awg-quick@{service_name}"
+            "command": "systemctl stop {service_name}"
           },
           {
             "title": "Перезапустить",
-            "command": "systemctl restart awg-quick@{service_name}"
+            "command": "systemctl restart {service_name}"
           },
           {
             "title": "Проверить статус",
-            "command": "systemctl is-active awg-quick@{service_name}"
+            "command": "systemctl is-active {service_name}"
           },
           {
             "title": "Показать логи",
-            "command": "journalctl -u awg-quick@{service_name} -n 100 --no-pager"
+            "command": "journalctl -u {service_name} -n 100 --no-pager"
           },
           {
             "title": "Добавить клиента (Peer)",

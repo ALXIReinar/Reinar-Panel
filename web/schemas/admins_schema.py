@@ -135,3 +135,4 @@ class AdminSeancesResponseSchema(BaseModel):
 
 class AdminProfileResponseSchema(BaseModel):
     admin_info: AdminProfile
+    sub_domain: str | None = None

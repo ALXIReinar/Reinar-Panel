@@ -241,8 +241,11 @@
       "subscription": "Subscription",
       "instance": "Instance",
       "state": "State",
+      "retries": "Retries",
+      "lastError": "Last Error",
       "createdAt": "Created"
     },
+    "nextRetry": "next: {{time}}",
     "subLabel": "Sub #{{id}}",
     "instanceLabel": "Instance #{{id}}",
     "pagination": {
@@ -263,7 +266,15 @@
     "conflict": "Conflict with existing data",
     "validation": "Validation failed",
     "rateLimited": "Rate limit exceeded. Please wait before retrying.",
-    "serverError": "Internal server error"
+    "serverError": "Internal server error",
+    "boundary": {
+      "title": "Something went wrong",
+      "description": "An unexpected error occurred while rendering this view.",
+      "chunkTitle": "Application update available",
+      "chunkDescription": "A newer version of the Admin Console was deployed. Reload the page to load the latest assets.",
+      "reload": "Reload page",
+      "goHome": "Go to Overview"
+    }
   },
   "instances": {
     "title": "Instances",
@@ -358,6 +369,7 @@
       "editDescription": "Update server metadata or active state.",
       "titleLabel": "Node Title",
       "titlePlaceholder": "eu-de-1",
+      "titleHint": "Must strictly match NODE_TITLE in the node client .env file (.env.node.prod).",
       "countryLabel": "Country (ISO alpha-2)",
       "countryUnspecified": "Not specified",
       "ipLabel": "Public IP (IPv4 / IPv6)",
@@ -448,6 +460,7 @@
     "backToServer": "Back to Server",
     "editConfig": "Edit Core Config",
     "reloadInstance": "Reload Instance",
+    "reloadNotConfigured": "No reload command configured on this instance.",
     "reloading": "Reloading...",
     "reloadedJustNow": "Reloaded at {{time}}",
     "quickCli": "CLI Commands",
@@ -1097,6 +1110,8 @@
       "noAvailablePlans": "All plans are already assigned to this user.",
       "planRequired": "Please select a subscription plan.",
       "b64LengthError": "Subscription token must be at least 32 characters.",
+      "trafficQuotaRequired": "Enable Unlimited traffic or set a total/daily traffic limit.",
+      "noTrafficQuotaWarning": "Unlimited traffic is OFF and no traffic limits are set — subscription service treats this subscription as traffic-limited.",
       "tokenLabel": "Subscription Token",
       "regenerateUuid": "Regenerate UUID",
       "regenerateToken": "Regenerate subscription token",
@@ -1304,6 +1319,7 @@
       "invalidPrice": "Price must be a non-negative number.",
       "invalidTtl": "TTL days must be a non-negative integer.",
       "invalidLimitMb": "Traffic limit must be a non-negative integer.",
+      "trafficQuotaRequired": "Enable Unlimited traffic or set a total/daily traffic limit.",
       "offerErrorPrefix": "Offer #{{id}}: {{message}}",
       "partialLocationSaveFailed": "Plan settings were saved, but updating locations failed: {{message}}",
       "duplicateActivePositions": "Active offers cannot share position(s): {{positions}}."

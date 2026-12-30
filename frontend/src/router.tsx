@@ -1,3 +1,4 @@
+import { RouteErrorBoundary } from '@/components/common/RouteErrorBoundary';
 import { AppShell } from '@/components/layout/AppShell';
 import { Skeleton } from '@/components/ui/skeleton';
 import { type ReactNode, Suspense, lazy } from 'react';
@@ -40,10 +41,12 @@ export const router = createBrowserRouter([
   {
     path: '/login',
     element: withSuspense(<LoginPage />),
+    errorElement: <RouteErrorBoundary />,
   },
   {
     path: '/',
     element: <AppShell />,
+    errorElement: <RouteErrorBoundary />,
     children: [
       { index: true, element: withSuspense(<OverviewPage />) },
       { path: 'seances', element: withSuspense(<SeancesPage />) },

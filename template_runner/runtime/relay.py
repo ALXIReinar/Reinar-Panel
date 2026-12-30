@@ -79,6 +79,12 @@ async def unix_relay(path: Path, port: int):
     relay = Relay(lambda: asyncio.open_connection("127.0.0.1", port))
     listener = await asyncio.start_unix_server(relay.forward, path=path)
     try:
+        # Наследуем группу каталога сокета (например, reinar-node-templates при DynamicUser=true),
+        # чтобы изолированный template_runner мог подключиться к 0660-сокету, созданному от root.
+        parent_gid = os.stat(path.parent).st_gid
+        if os.stat(path).st_gid != parent_gid:
+            with suppress(PermissionError):
+                os.chown(path, -1, parent_gid)
         # Групповой IPC-сокет между node_client и template_runner без world-прав.
         os.chmod(path, 0o660)  # nosemgrep -- групповой доступ к сокету ретрансляции ядра (без world-прав)
         yield

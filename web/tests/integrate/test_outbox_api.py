@@ -36,8 +36,8 @@ async def test_outbox_filters_sort_and_user_id(client, sub_plan_seed, virtual_no
 
     e1 = await db_pool.fetchval(
         """
-        INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, node_proto_id, operation, is_retried)
-        VALUES ('21111111-1111-4111-8111-111111111111', $1, $2, 1, false)
+        INSERT INTO sub_nodes_outbox (user_uuid, user_sub_id, node_proto_id, operation, is_retried, retry_count, next_retry_at, last_error)
+        VALUES ('21111111-1111-4111-8111-111111111111', $1, $2, 1, false, 4, now() + interval '10 minutes', 'HTTP 428: Precondition Required')
         RETURNING id
         """,
         sub_1,
@@ -62,12 +62,15 @@ async def test_outbox_filters_sort_and_user_id(client, sub_plan_seed, virtual_no
         vnode_2,
     )
 
-    # Базовый порядок asc и наличие user_id
+    # Базовый порядок asc и наличие user_id + метаданных повторов/ошибки
     resp_asc = await client.get(OUTBOX, params={"sort_dir": "asc"})
     assert resp_asc.status_code == 200
     events_asc = resp_asc.json()["events"]
     assert [e["id"] for e in events_asc] == [e1, e2, e3]
     assert {e["id"]: e["user_id"] for e in events_asc} == {e1: user_1, e2: user_2, e3: user_1}
+    assert events_asc[0]["retry_count"] == 4
+    assert events_asc[0]["next_retry_at"] is not None
+    assert events_asc[0]["last_error"] == "HTTP 428: Precondition Required"
 
     # Порядок desc + курсор last_id
     resp_desc = await client.get(OUTBOX, params={"sort_dir": "desc"})

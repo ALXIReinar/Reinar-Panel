@@ -1,3 +1,4 @@
+import { useAdminProfile } from '@/api/auth';
 import {
   type BulkUserAction,
   type UserSubscription,
@@ -8,6 +9,7 @@ import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { CopyButton } from '@/components/common/CopyButton';
 import { QrCodeDialog } from '@/components/common/QrCodeDialog';
 import { StatusBadge } from '@/components/common/StatusBadge';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -18,6 +20,7 @@ import { buildSubscriptionUrl } from '@/features/users/userSubHelpers';
 import { cn } from '@/utils/cn';
 import { formatDateTime, formatTrafficMb } from '@/utils/format';
 import {
+  AlertTriangle,
   ArrowLeftRight,
   CalendarPlus,
   CheckCircle2,
@@ -55,6 +58,8 @@ export function UserSubscriptionsCard({
   focusedSubId = null,
 }: UserSubscriptionsCardProps) {
   const { t } = useTranslation();
+  const profileQuery = useAdminProfile();
+  const subDomain = profileQuery.data?.sub_domain;
   const actionMutation = useBulkSubAction(userId);
   const subsMutation = useUpdateUserSubs(userId);
   const [addOpen, setAddOpen] = useState(false);
@@ -142,7 +147,7 @@ export function UserSubscriptionsCard({
           </p>
         ) : (
           subscriptions.map((sub) => {
-            const subUrl = buildSubscriptionUrl(sub.b64_id);
+            const subUrl = buildSubscriptionUrl(sub.b64_id, subDomain);
             const cmdHref = `/cmd-center?tab=user-action&user_sub_id=${sub.user_sub_id}&uuid=${encodeURIComponent(sub.uuid)}`;
             const used = sub.traffic_used_mb ?? 0;
             const limit = sub.traffic_limit_mb;
@@ -276,6 +281,17 @@ export function UserSubscriptionsCard({
                     </Button>
                   </div>
                 </div>
+
+                {!sub.infinite_traffic &&
+                sub.traffic_limit_mb === null &&
+                sub.traffic_limit_day === null ? (
+                  <Alert variant="warn" className="py-2">
+                    <AlertTriangle className="size-4" aria-hidden="true" />
+                    <AlertDescription className="text-xs">
+                      {t('users.sub.noTrafficQuotaWarning')}
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
 
                 {sub.note ? (
                   <div className="flex items-start gap-2 rounded-md border border-border-subtle bg-surface/80 px-3 py-2 text-xs text-secondary">

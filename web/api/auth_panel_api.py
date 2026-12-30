@@ -3,7 +3,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.responses import JSONResponse
 
-from web.config_dir.config import encryption
+from web.config_dir.config import encryption, env
 from web.data.postgres import PgSqlDep
 from web.schemas.admins_schema import (
     AdminLogInSchema,
@@ -98,4 +98,4 @@ async def show_admin_profile(request: Request, db: PgSqlDep, _: JWTCookieDep):
         )
         raise HTTPException(status_code=404, detail={'success': False, 'message': 'Администратор не найден'})
     log_event(f'Выдан профиль | admin_id: \033[32m{request.state.admin_id}\033[0m', request=request)
-    return {'admin_info': db_admin}
+    return {'admin_info': db_admin, 'sub_domain': env.sub_domain}

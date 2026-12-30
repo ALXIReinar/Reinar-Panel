@@ -193,7 +193,7 @@ async def test_bulk_action_4xx_marks_dlq_but_428_retries(arq_ctx, db_pool, arq_t
     assert r_400['is_retried'] is True
     assert '400' in (r_400['last_error'] or '')
 
-    # 2. HTTP 428 -> НЕ DLQ, планируется retry
+    # 2. HTTP 428 -> НЕ DLQ, планируется retry и фиксируется last_error для диагностики в админке
     arq_ctx['aio_http'] = FakeAiohttpSession(status=428, json_data={'detail': 'reinit required'})
     await bulk_action_users_by_node(
         arq_ctx,
@@ -207,5 +207,6 @@ async def test_bulk_action_4xx_marks_dlq_but_428_retries(arq_ctx, db_pool, arq_t
     )
     assert mock_arq.enqueue_job.call_count == 1
     async with db_pool.acquire() as conn:
-        r_428 = await conn.fetchrow("SELECT is_retried FROM sub_nodes_outbox WHERE id = $1", ev_428)
+        r_428 = await conn.fetchrow("SELECT is_retried, last_error FROM sub_nodes_outbox WHERE id = $1", ev_428)
     assert r_428['is_retried'] is False
+    assert '428' in (r_428['last_error'] or '')

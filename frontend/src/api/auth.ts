@@ -23,7 +23,7 @@ interface LoginCredentials {
 async function fetchAdminProfile(): Promise<AdminInfo> {
   const result = await apiClient.GET('/api/v1/private/admins/profile');
   const data = unwrapApiResponse(result, adminProfileResponseSchema);
-  return data.admin_info;
+  return { ...data.admin_info, sub_domain: data.sub_domain ?? null };
 }
 
 async function fetchAdminSeances(): Promise<AdminSeance[]> {

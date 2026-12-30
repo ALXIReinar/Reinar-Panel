@@ -107,6 +107,17 @@ class OutboxQueries:
         '''
         await self.conn.execute(query, event_ids, error_text)
 
+    async def record_last_error(self, event_ids: list[int], error_text: str) -> None:
+        """Фиксирует текст последней ошибки для событий без перевода в DLQ."""
+        if not event_ids:
+            return
+        query = '''
+        UPDATE sub_nodes_outbox
+        SET last_error = $2
+        WHERE id = ANY($1::bigint[])
+        '''
+        await self.conn.execute(query, event_ids, error_text[:500])
+
     async def mark_dlq(self, event_ids: list[int], error_text: str) -> None:
         """Переводит события в DLQ при невосстановимой ошибке."""
         if not event_ids:

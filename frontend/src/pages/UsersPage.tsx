@@ -1,3 +1,4 @@
+import { useAdminProfile } from '@/api/auth';
 import { usePlansList } from '@/api/plans';
 import {
   type BulkUserAction,
@@ -82,6 +83,7 @@ export default function UsersPage() {
   });
   const bulkUpdate = useBulkUpdateUsers();
   const bulkDelete = useBulkDeleteUsers();
+  const profileQuery = useAdminProfile();
 
   const users = query.data?.users ?? [];
   const total = query.data?.total ?? 0;
@@ -107,7 +109,7 @@ export default function UsersPage() {
         toast.error(t('common.copyFailed'));
         return;
       }
-      const url = buildSubscriptionUrl(targetSub.b64_id);
+      const url = buildSubscriptionUrl(targetSub.b64_id, profileQuery.data?.sub_domain);
       await navigator.clipboard.writeText(url);
       setCopiedUserId(userId);
       toast.success(t('users.toasts.subLinkCopied', { plan: targetSub.sub_plan_title }), {

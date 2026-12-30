@@ -75,6 +75,10 @@ export function PlanOfferCreateDialog({
       setErrorMsg(t('plans.errors.invalidPosition'));
       return;
     }
+    if (!infiniteTraffic && !limitMb.trim() && !limitDayMb.trim()) {
+      setErrorMsg(t('plans.errors.trafficQuotaRequired'));
+      return;
+    }
     try {
       await mutation.mutateAsync({
         cost,

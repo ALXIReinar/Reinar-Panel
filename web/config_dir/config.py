@@ -102,6 +102,8 @@ class Settings(BaseSettings):
     nodes_private_network: list[IPv4Network | IPv6Network] | str
     node_client_secret: str
     domain: str
+    # Публичный домен сервиса подписок (для генерации клиентской ссылки и QR в админке)
+    sub_domain: str | None = None
 
     # ARQ Settings
     arq_queue_name: str
@@ -130,6 +132,19 @@ class Settings(BaseSettings):
         raw_items = v.split(',') if isinstance(v, str) else v
         # strict: '10.0.0.1/24' вместо '10.0.0.0/24' — ошибка настройки, а не молча расширенная сеть
         return [ip_network(item.strip()) for item in raw_items if str(item).strip()]
+
+    @field_validator('sub_domain', mode='before')
+    @classmethod
+    def sub_domain_validator(cls, v):
+        if v is None:
+            return None
+        cleaned = str(v).strip().rstrip('/')
+        if not cleaned:
+            return None
+        if cleaned.startswith(('http://', 'https://')):
+            return cleaned
+        scheme = 'http' if cleaned.startswith(('localhost', '127.0.0.1')) else 'https'
+        return f'{scheme}://{cleaned}'
 
     model_config = SettingsConfigDict(extra='allow', env_file_encoding='utf-8')
 

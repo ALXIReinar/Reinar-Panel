@@ -95,12 +95,14 @@ async def bulk_action_users_by_node(
                 'success': False,
                 'message': f'Не удалось прокинуть Бульк операцию пользователей в ядро. {err.status} от нод-клиента',
             }
+        await db.outbox.record_last_error(outbox_event_ids, f'HTTP {err.status}: {err.message}')
         log_event(
-            f'\033[31m[ARQ Bulk Action]\033[0m HTTP ошибка | action: \033[33m{operation}\033[0m; node_proto_id: \033[33m{node_proto_id}\033[0m; operation: \033[36mbulk-add\033[0m; status: \033[31m{err.status}\033[0m',
+            f'\033[31m[ARQ Bulk Action]\033[0m HTTP ошибка | action: \033[33m{operation}\033[0m; node_proto_id: \033[33m{node_proto_id}\033[0m; operation: \033[36mbulk-{CoreProtoActions.id2name[operation]}\033[0m; status: \033[31m{err.status}\033[0m',
             level='ERROR',
         )
 
     except Exception as e:
+        await db.outbox.record_last_error(outbox_event_ids, f'{type(e).__name__}: {e}')
         log_event(
             f'\033[31m[ARQ Bulk Action]\033[0m Ошибка запроса на \033[33m{CoreProtoActions.id2name[operation]}\033[0m. Ретрай | action: \033[33m{operation}\033[0m; node_proto_id: \033[33m{node_proto_id}\033[0m; users_len: {len(users)}; error: \033[36m{e}\033[0m',
             level='ERROR',

@@ -1165,6 +1165,8 @@ export interface components {
         /** AdminProfileResponseSchema */
         AdminProfileResponseSchema: {
             admin_info: components["schemas"]["AdminProfile"];
+            /** Sub Domain */
+            sub_domain?: string | null;
         };
         /** AdminSeancesResponseSchema */
         AdminSeancesResponseSchema: {
@@ -1972,6 +1974,15 @@ export interface components {
             operation: number;
             /** Is Retried */
             is_retried: boolean | null;
+            /**
+             * Retry Count
+             * @default 0
+             */
+            retry_count: number;
+            /** Next Retry At */
+            next_retry_at?: string | null;
+            /** Last Error */
+            last_error?: string | null;
             /** Created At */
             created_at: string | null;
         };

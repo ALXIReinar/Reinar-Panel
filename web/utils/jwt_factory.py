@@ -41,12 +41,13 @@ def get_jwt_decode_payload(
     return decoded
 
 
-def add_ttl_limit(data: dict, token_ttl: str):
+def add_ttl_limit(data: dict, token_ttl: TokenTypes | str):
     created_at = datetime.now(UTC)
     ttl = env.JWTs.ttl_aT
-    if Constants.token_types[token_ttl] == TokenTypes.refresh_token:
+    token_key = str(token_ttl)
+    if Constants.token_types[token_key] == TokenTypes.refresh_token:
         ttl = env.JWTs.ttl_rT
-    elif Constants.token_types[token_ttl] == TokenTypes.ws_token:
+    elif Constants.token_types[token_key] == TokenTypes.ws_token:
         ttl = env.JWTs.ttl_wT
     expired_at = created_at + ttl
 
@@ -63,7 +64,8 @@ async def issue_token(
 ):
     if Constants.token_types[token] == TokenTypes.refresh_token:
         assert session_id is not None
-        rT = add_ttl_limit(payload, token)
+        # Уникальный jti и привязка к session_id исключают коллизию refresh_token при логине в одну секунду
+        rT = add_ttl_limit({**payload, 's_id': session_id, 'jti': str(uuid4())}, token)
         raw_rT = set_jwt_encode(rT)
         rt_hash = hash_refresh_token(raw_rT)
         await db.auth.make_session(
@@ -79,17 +81,16 @@ async def issue_token(
         )
         return raw_rT
     elif Constants.token_types[token] == TokenTypes.access_token:
-        payload['s_id'] = session_id if not payload.get('s_id') else payload['s_id']
-        aT = add_ttl_limit(payload, token)
+        at_payload = {**payload}
+        at_payload['s_id'] = session_id if not at_payload.get('s_id') else at_payload['s_id']
+        aT = add_ttl_limit(at_payload, token)
         return set_jwt_encode(aT)
-    wT = add_ttl_limit(payload, token)
+    wT = add_ttl_limit({**payload}, token)
     return set_jwt_encode(wT)
 
 
 async def issue_aT_rT(db: PgSqlDep, token_schema: TokenPayloadSchema):
-    session_id = await db.auth.check_exist_session(
-        token_schema.id, token_schema.user_agent, device_id=token_schema.device_id
-    )
+    session_id = await db.auth.check_exist_session(token_schema.id, token_schema.device_id)
     if session_id:
         session_id = session_id['session_id']
         log_event('Существующая сессия: user_id: %s; s_id: %s; ip: %s', token_schema.id, session_id, token_schema.ip)

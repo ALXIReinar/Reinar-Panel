@@ -32,7 +32,7 @@ class CoreProtoActions:
         'add': 1,
         'delete': 2,
     }
-    id2name: dict[str, str] = {id: name for name, id in name2id.items()}
+    id2name: dict[int, str] = {id: name for name, id in name2id.items()}
 
     # Поле шаблона (proto_templates) с custom_params скрипта для каждой операции
     custom_params_field: dict[int, str] = {
@@ -62,9 +62,7 @@ class UserStatuses:
 
 @dataclass
 class NodeUris:
-    proto_core_bulk_action: str = (
-        '/api/v1/server/proto_core/user/bulk/action'  # Experimental. Ещё не добавлено  на нод клиент
-    )
+    proto_core_bulk_action: str = '/api/v1/server/proto_core/user/bulk/action'
 
     get_metrics: str = '/api/v1/server/node/metrics/v2'
     reinit: str = '/api/v1/server/node/reinit'

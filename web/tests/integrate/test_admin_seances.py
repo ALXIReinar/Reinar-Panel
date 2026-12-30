@@ -153,3 +153,57 @@ async def test_active_admin_seances(client, db_pool, db_seed):
         assert await db_pool.fetchval("SELECT EXISTS(SELECT 1 FROM sessions_admins WHERE admin_id=$1)", other)
     finally:
         await db_pool.execute("DELETE FROM admins WHERE id=$1", other)
+
+
+@pytest.mark.asyncio
+async def test_two_devices_with_same_ua_get_isolated_sessions_and_revocation_holds(db_pool, db_seed):
+    """Ловит склейку сессий разных устройств с одинаковым User-Agent через fallback без фильтра device_id IS NULL."""
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    app.state.pg_pool = db_pool
+    app.add_middleware(AuthUXASGIMiddleware)
+    app.add_middleware(ASGILoggingMiddleware)
+    transport = httpx.ASGITransport(app=app, client=("192.0.2.1", 5555))
+    creds = {"login": db_seed["admin_login"], "passw": db_seed["admin_pass"]}
+    same_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/159.0.0.0 Safari/537.36"
+
+    async with (
+        httpx.AsyncClient(transport=transport, base_url="https://test") as pc_owner,
+        httpx.AsyncClient(transport=transport, base_url="https://test") as pc_friend,
+    ):
+        assert (
+            await pc_owner.post("/api/v1/public/admins/login", json=creds, headers={"User-Agent": same_ua})
+        ).status_code == 200
+        assert (
+            await pc_friend.post("/api/v1/public/admins/login", json=creds, headers={"User-Agent": same_ua})
+        ).status_code == 200
+
+        assert pc_owner.cookies.get("device_id") != pc_friend.cookies.get("device_id")
+
+        seances = (await pc_friend.post("/api/v1/private/admins/seances")).json()["seances"]
+        assert len(seances) == 2
+        other_sessions = [s for s in seances if not s["is_current"]]
+        assert len(other_sessions) == 1
+
+        # Друг отзывает сессию владельца
+        owner_sid = other_sessions[0]["session_id"]
+        assert (await pc_friend.delete(f"/api/v1/private/admins/seances/{owner_sid}")).status_code == 200
+
+        # Сессия владельца не проходит ни по действующему aT, ни по silent refresh через rT
+        assert (await pc_owner.get("/api/v1/private/admins/profile")).status_code == 401
+        owner_rt = pc_owner.cookies["refresh_token"]
+        assert (
+            await pc_owner.get("/api/v1/private/admins/profile", headers={"Cookie": f"refresh_token={owner_rt}"})
+        ).status_code == 401
+
+        # Сессия друга продолжает работать
+        assert (await pc_friend.get("/api/v1/private/admins/profile")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_admin_profile_exposes_sub_domain(client, monkeypatch):
+    """Ловит отсутствие sub_domain в ответе GET /private/admins/profile для генерации QR и ссылки подписки."""
+    monkeypatch.setattr(env, "sub_domain", "https://subscription.example.com")
+    resp = await client.get("/api/v1/private/admins/profile")
+    assert resp.status_code == 200
+    assert resp.json()["sub_domain"] == "https://subscription.example.com"

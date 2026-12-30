@@ -1,11 +1,6 @@
 import type { VnodeVerifyResult } from '@/api/dto/nodes';
-import {
-  useDeleteVnode,
-  useNodeVnodes,
-  useReinitNode,
-  useVerifyVnode,
-  useVnodeDetail,
-} from '@/api/nodes';
+import { useDeleteVnode, useNodeVnodes, useVerifyVnode, useVnodeDetail } from '@/api/nodes';
+import { useRemoteExecute, useWhitelistAll } from '@/api/ops';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { CopyButton } from '@/components/common/CopyButton';
 import { CountryFlag } from '@/components/common/CountryFlag';
@@ -16,6 +11,8 @@ import { Badge, type BadgeVariant } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { isCommandAllowedByWhitelist } from '@/features/cmd-center/commandSafety';
 import { InstanceCliDrawer } from '@/features/nodes/InstanceCliDrawer';
 import { VnodeEditForm, type VnodeEditFormHandle } from '@/features/nodes/VnodeEditForm';
 import { VnodePortSyncDialog } from '@/features/nodes/VnodePortSyncDialog';
@@ -88,13 +85,15 @@ function VnodeDetailWorkspace({
   const siblingsQuery = useNodeVnodes(vnode?.node_id ?? null, 30, 0);
   const siblings = siblingsQuery.data ?? [];
   const deleteVnode = useDeleteVnode();
-  const reinitNode = useReinitNode();
+  const remoteExec = useRemoteExecute();
+  const whitelistQuery = useWhitelistAll();
   const verifyVnode = useVerifyVnode(validId, vnode?.node_id);
 
   const formRef = useRef<VnodeEditFormHandle | null>(null);
   const [formState, setFormState] = useState({ isDirty: false, isSaving: false });
   const [saveVersion, setSaveVersion] = useState(0);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
   const [portSyncOpen, setPortSyncOpen] = useState(false);
   const [cliOpen, setCliOpen] = useState(false);
   const [lastReloadTime, setLastReloadTime] = useState<string | null>(null);
@@ -123,22 +122,39 @@ function VnodeDetailWorkspace({
   const backTarget = fromServer ? `/nodes?server=${fromServer}` : '/instances';
   const backLabel = fromServer ? t('vnodes.backToServer') : t('vnodes.backToNodes');
 
-  async function handleReloadInstance() {
-    if (!vnode) return;
+  const reloadCmd = vnode?.reload_core_command?.trim() ?? '';
+  const wlCheck = reloadCmd
+    ? isCommandAllowedByWhitelist(reloadCmd, whitelistQuery.data ?? [])
+    : null;
+  const canQuickReload = Boolean(reloadCmd && vnode?.private_ip && wlCheck?.allowed);
+
+  async function handleReloadCore() {
+    if (!vnode || !reloadCmd || !vnode.private_ip) return;
     try {
-      await reinitNode.mutateAsync({ nodeId: vnode.node_id, nodeProtoIds: [validId] });
-      const timeStr = new Date().toLocaleTimeString([], {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
+      const res = await remoteExec.mutateAsync({
+        node_proto_id: validId,
+        private_ip: vnode.private_ip,
+        api_port: vnode.api_port,
+        cmd: reloadCmd,
       });
-      setLastReloadTime(timeStr);
-      toast.success(t('instances.reloadSuccess', { title: vnode.title }), { duration: 3500 });
+      if (res.success) {
+        const timeStr = new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        setLastReloadTime(timeStr);
+        toast.success(t('configEditor.reloadSuccess'), { duration: 3500 });
+      } else if (res.timed_out) {
+        toast.warning(res.message || t('configEditor.reloadTimedOut'), { duration: 6000 });
+      } else {
+        toast.error(res.stderr || res.message || t('configEditor.reloadError'), { duration: 6000 });
+      }
+      setReloadConfirmOpen(false);
     } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : t('instances.reloadFailed', { title: vnode.title }),
-        { duration: 6000 },
-      );
+      toast.error(err instanceof Error ? err.message : t('configEditor.reloadError'), {
+        duration: 6000,
+      });
     }
   }
 
@@ -201,19 +217,32 @@ function VnodeDetailWorkspace({
               {backLabel}
             </Link>
           </Button>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={reinitNode.isPending || !vnode.private_ip}
-            onClick={() => void handleReloadInstance()}
-          >
-            <RefreshCw
-              className={reinitNode.isPending ? 'size-4 animate-spin' : 'size-4'}
-              aria-hidden="true"
-            />
-            {reinitNode.isPending ? t('vnodes.reloading') : t('vnodes.reloadInstance')}
-          </Button>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={remoteExec.isPending || !canQuickReload}
+                  onClick={() => setReloadConfirmOpen(true)}
+                >
+                  <RefreshCw
+                    className={remoteExec.isPending ? 'size-4 animate-spin' : 'size-4'}
+                    aria-hidden="true"
+                  />
+                  {remoteExec.isPending ? t('vnodes.reloading') : t('vnodes.reloadInstance')}
+                </Button>
+              </span>
+            </TooltipTrigger>
+            {!canQuickReload ? (
+              <TooltipContent className="max-w-xs text-xs">
+                {!reloadCmd
+                  ? t('vnodes.reloadNotConfigured')
+                  : t('configEditor.reloadNotWhitelisted', { cmd: reloadCmd })}
+              </TooltipContent>
+            ) : null}
+          </Tooltip>
           <Button type="button" variant="secondary" size="sm" onClick={() => setCliOpen(true)}>
             <Terminal className="size-4" aria-hidden="true" />
             {t('vnodes.quickCli')}
@@ -488,6 +517,22 @@ function VnodeDetailWorkspace({
           setPortSyncOpen(false);
           navigate(`/vnodes/${validId}/config${fromServer ? `?fromServer=${fromServer}` : ''}`);
         }}
+      />
+
+      <ConfirmDialog
+        open={reloadConfirmOpen}
+        onOpenChange={setReloadConfirmOpen}
+        title={t('configEditor.reloadConfirmTitle')}
+        description={t('configEditor.reloadConfirmDescription', {
+          cmd: reloadCmd,
+          nodeTitle: nodeLabel,
+          privateIp: vnode.private_ip ?? '',
+          apiPort: vnode.api_port,
+        })}
+        confirmLabel={t('vnodes.reloadInstance')}
+        variant="default"
+        isPending={remoteExec.isPending}
+        onConfirm={handleReloadCore}
       />
 
       <ConfirmDialog

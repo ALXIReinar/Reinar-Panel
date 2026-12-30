@@ -86,21 +86,17 @@ class AuthQueries:
         res = await self.conn.fetch(query, admin_id, session_id)
         return res
 
-    async def check_exist_session(self, admin_id: int, user_agent: str, device_id: str | None = None):
-        if device_id:
-            query = '''
-            SELECT session_id FROM sessions_admins
-            WHERE admin_id = $1 AND device_id = $2
-            ORDER BY iat DESC
-            LIMIT 1
-            '''
-            res = await self.conn.fetchrow(query, admin_id, device_id)
-            if res:
-                return res
+    async def check_exist_session(self, admin_id: int, device_id: str | None):
+        """Ищет существующий сеанс устройства строго по device_id."""
+        if not device_id:
+            return None
         query = '''
-        SELECT session_id FROM sessions_admins WHERE admin_id = $1 AND user_agent = $2
+        SELECT session_id FROM sessions_admins
+        WHERE admin_id = $1 AND device_id = $2
+        ORDER BY iat DESC
+        LIMIT 1
         '''
-        return await self.conn.fetchrow(query, admin_id, user_agent)
+        return await self.conn.fetchrow(query, admin_id, device_id)
 
     async def is_session_active(self, admin_id: int, session_id: str) -> bool:
         """Проверить, что сеанс владельца JWT ещё действует."""

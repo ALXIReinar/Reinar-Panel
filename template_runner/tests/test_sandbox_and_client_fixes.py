@@ -377,3 +377,31 @@ async def test_client_retries_once_when_reused_idle_socket_fails_before_eof(tmp_
         client._idle.append((_BrokenReader(), broken_writer))  # type: ignore[arg-type]
         assert await client.run(source, "config2json", [42], deadline_seconds=2) == {"v": 42}
         assert broken_writer.closed is True
+
+
+@pytest.mark.asyncio
+async def test_unix_relay_inherits_parent_dir_group(tmp_path, monkeypatch):
+    """Ловит EACCES у DynamicUser template_runner: unix_relay обязан перевести группу core-*.sock на группу родителя."""
+    from types import SimpleNamespace
+
+    from template_runner.runtime import relay as relay_mod
+
+    sock_path = tmp_path / "core-gidtest.sock"
+    chown_calls: list[tuple[Path, int, int]] = []
+    real_stat = relay_mod.os.stat
+
+    def fake_stat(p, *args, **kwargs):
+        st = real_stat(p, *args, **kwargs)
+        if Path(p) == tmp_path:
+            return SimpleNamespace(st_gid=10001, st_mode=st.st_mode)
+        if Path(p) == sock_path:
+            return SimpleNamespace(st_gid=0, st_mode=st.st_mode)
+        return st
+
+    monkeypatch.setattr(relay_mod.os, "stat", fake_stat)
+    monkeypatch.setattr(relay_mod.os, "chown", lambda p, uid, gid: chown_calls.append((Path(p), uid, gid)))
+
+    async with relay_mod.unix_relay(sock_path, 19999):
+        pass
+
+    assert chown_calls == [(sock_path, -1, 10001)]

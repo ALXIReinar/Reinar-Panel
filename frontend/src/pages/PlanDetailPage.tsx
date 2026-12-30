@@ -209,6 +209,15 @@ function PlanEditorWorkspace({
           );
           return;
         }
+        if (!d.infiniteTraffic && parsedLimit === null && parsedDayLimit === null) {
+          setSaveError(
+            t('plans.errors.offerErrorPrefix', {
+              id: d.offer_id,
+              message: t('plans.errors.trafficQuotaRequired'),
+            }),
+          );
+          return;
+        }
         const patch: SubPlanOfferUpdate = {
           offer_id: d.offer_id,
           cost,

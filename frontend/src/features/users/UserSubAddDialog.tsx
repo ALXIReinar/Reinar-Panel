@@ -91,6 +91,10 @@ export function UserSubAddDialog({ open, onOpenChange, userId, plans }: UserSubA
       setErrorMsg(t('users.sub.b64LengthError'));
       return;
     }
+    if (!infiniteTraffic && !limitMb.trim() && !limitDayMb.trim()) {
+      setErrorMsg(t('users.sub.trafficQuotaRequired'));
+      return;
+    }
     let expireIso: string | null = null;
     if (!infiniteExpire && expireDate) {
       const parsed = new Date(expireDate);

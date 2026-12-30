@@ -64,7 +64,8 @@ class DashboardQueries:
         cmp_op, order_dir = outbox_sort_clause.get(sort_dir, outbox_sort_clause['asc'])
         return await self.conn.fetch(
             f"""
-            SELECT o.id, o.user_sub_id, us.user_id, o.node_proto_id, o.operation, o.is_retried, o.created_at
+            SELECT o.id, o.user_sub_id, us.user_id, o.node_proto_id, o.operation, o.is_retried,
+                   o.retry_count, o.next_retry_at, o.last_error, o.created_at
             FROM sub_nodes_outbox o
             LEFT JOIN user_subs us ON us.id = o.user_sub_id
             WHERE ($1::bigint IS NULL OR o.id {cmp_op} $1)
